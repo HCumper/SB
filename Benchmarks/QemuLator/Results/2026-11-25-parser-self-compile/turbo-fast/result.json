@@ -1,0 +1,10 @@
+{
+  "StartUtc": "2026-11-25T17:50:13.1107172Z",
+  "ParsedUtc": "2026-11-25T17:51:41.7257326Z",
+  "EndUtc": "2026-11-25T17:52:01.8395394Z",
+  "ParseSeconds": 88.615,
+  "CodegenSeconds": 20.114,
+  "TotalSeconds": 108.729,
+  "ObjectBytes": 354960,
+  "ObjectSha256": "8271D831821731853F0D303AD0AA888F6EE88D9A827EBA6A426D0A243A420138"
+}

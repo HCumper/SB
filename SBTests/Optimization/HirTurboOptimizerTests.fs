@@ -108,6 +108,16 @@ let ``constant slice bounds keep the shape the backend emits as a slice`` () =
     Assert.That(optimized.Main, Is.EqualTo<HirBlock>([ print (slice (number 1) (number 31)); print (call [ number 1; number 3 ]) ]))
     Assert.That(validate p optimized, Is.Empty)
 
+// Turbo's runtime scans the program at startup for "((TZ>>", the marker of in-built
+// extensions (lib537 L952-L961). Turbo's parser writes it as "((T"&"Z>>" (P 27234) so its
+// own code never holds it; folding would plant a false marker. Other literals still fold.
+[<Test>]
+let ``string literals never fold into the extension marker`` () =
+    let text value = Literal(ConstString value, HirType.String, pos)
+    let concat a b = Binary(Concat, text a, text b, HirType.String, pos)
+    Assert.That(transform (concat "((T" "Z>>"), Is.EqualTo(concat "((T" "Z>>"))
+    Assert.That(transform (concat "ab" "cd"), Is.EqualTo(text "abcd"))
+
 [<Test>]
 let ``multiplication by zero retains side effects and errors`` () =
     let expr = binary Multiply (CallFunc(SymbolId 1, [], HirType.Int, pos)) (number 0)

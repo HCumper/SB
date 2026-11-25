@@ -727,7 +727,8 @@ let ``unary minus negates untyped parameters`` (index:int,hir:bool,native:bool,r
         Assert.That(result.ExitCode, Is.Zero)
         Assert.That(result.Output, Is.EqualTo(expected)))
 
-// Constructs Turbo's own parser source uses, each compiled as Turbo compiles it.
+// Constructs Turbo's own parser source uses, each compiled as Turbo compiles it, with
+// --turbo-arguments as SB builds the parser.
 let turboDialectPrograms = [|
     // &&, || and ^^ are bitwise on integers at AND's and OR's priority, ~~ at NOT's;
     // AND stays logical.
@@ -741,10 +742,10 @@ let turboDialectPrograms = [|
     // callee indexing its caller's LOCal array; COMPILED; PRINT's leading newline '\'.
     "10 MANIFEST : m% = 4\n20 DIM e$(m%-1,8),p%(m%-1,1)\n30 p%(1,0)=5 : e$(1)=\"ab\"\n40 PRINT p%(1,0);e$(1);LEN(123);f$(7)\n50 a\n60 IF COMPILED THEN PRINT \"compiled\"\n70 PRINT \\\"next\"\n80 STOP\n100 DEFine PROCedure a\n110 LOCal x%(3)\n120 b\n130 PRINT x%(1)\n140 END DEFine\n200 DEFine PROCedure b\n210 x%(1)=9\n220 END DEFine\n300 DEFine FuNction f$(v)\n310 RETurn v+1\n320 END DEFine",
         "5ab38\n9\ncompiled\n\nnext\n"
-    // A variable of the formal's type is passed by reference; a float variable to an
-    // integer formal and an array element are passed by value, as Turbo passes them.
+    // Every formal that REFERENCE does not name takes a value, a plain variable included,
+    // as genuine Turbo 5.09 compiles p b%: the caller's b% stays 3 (P 21082-21086).
     "10 b%=3 : p b% : PRINT b%\n20 a=3 : p a : c%=a : PRINT c%\n30 DIM q%(2) : q%(1)=4 : p q%(1) : PRINT q%(1)\n40 STOP\n100 DEFine PROCedure p(x%)\n110 x%=x%*2 : PRINT x%\n120 END DEFine",
-        "6\n6\n6\n3\n8\n4\n"
+        "6\n3\n6\n3\n8\n4\n"
     // DEBUG 1 leaves lines out until DEBUG 0 while DEBUG_LEVEL is 0, as Turbo does.
     "10 PRINT \"a\"\n20 DEBUG 1\n30 NOSUCH_KEYWORD 5\n40 DEBUG 0\n50 PRINT \"b\"\n60 STOP",
         "a\nb\n"
@@ -752,6 +753,25 @@ let turboDialectPrograms = [|
     // optimization folds their lengths, rather than becoming resident MID$ calls.
     "10 MANIFEST : k% = 3\n20 a$=\"TURBO_TASK\"\n30 PRINT a$(1 TO 5);\" \";a$(k% TO k%+2);\" \";a$(7 TO);\" \";a$(2 TO 2)\n40 IF a$(1 TO 5)=\"TURBO\" THEN PRINT \"match\"\n50 a$=a$(1 TO 3) : PRINT a$;LEN(a$)\n60 STOP",
         "TURBO RBO TASK U\nmatch\nTUR3\n"
+    // A MANIFEST is a program-wide constant wherever it is written: Turbo's parser declares
+    // its constants inside a procedure (P 10286-10426) and uses them everywhere.
+    "10 setup\n20 PRINT k%*2\n30 DIM a(k%) : a(k%)=5 : PRINT a(k%)\n40 STOP\n100 DEFine PROCedure setup\n110 MANIFEST : k% = 4\n120 END DEFine",
+        "8\n5\n"
+    // A SELect clause listing several values, and a routine setting its caller's LOCal
+    // through dynamic scope, as Set_ref1 and Set_ref do for Ad_Hoc_Para_List$ (P 21494-27558).
+    "10 s 20648 : PRINT r1; : s 20657 : PRINT r1; : s 20659 : PRINT r1; : s 20660 : PRINT r1; \n20 PRINT\n30 a\n40 STOP\n100 DEFine PROCedure s(k)\n110 SELect ON k\n120 =20648,20657,20658,20660:r1=1\n130 =REMAINDER :r1=0\n140 END SELect\n150 END DEFine\n200 DEFine PROCedure a\n210 LOCal ref,ref1\n220 ref1=1 : ref=ref1 : c : PRINT ref\n230 END DEFine\n300 DEFine PROCedure c\n310 IF NOT ref : RETurn\n320 ref=0\n330 END DEFine",
+        "1101\n0\n"
+    // Four block IFs inside a SELect clause, closed on one line, as in Pre_Scan (P 14610-14682).
+    "10 FOR t%=1 TO 4 : s t%\n20 PRINT\n30 STOP\n100 DEFine PROCedure s(t%)\n110 SELect ON t%\n120 =1,2,3 : v%=(t%-1)*3\n130 IF v% = 0\n140 PRINT \"zero\";\n150 ELSE\n160 IF v% > 0\n170 IF v%=3\n180 PRINT \"three\";\n190 ELSE\n200 IF v%>4\n210 PRINT \"big\";\n220 END IF : END IF : END IF : END IF\n230 =4 : PRINT \"four\";\n240 END SELect\n250 PRINT \".\";\n260 END DEFine",
+        "zero.three.big.four.\n"
+    // A SELect clause with no statements still matches, so its values never reach
+    // REMAINDER: Set_ref keeps ref only for such clauses (P 27406-27438).
+    "10 FOR t%=1 TO 4 : FOR u%=1 TO 2 : s t%,u%\n20 PRINT\n30 STOP\n100 DEFine PROCedure s(t%,u%)\n110 r=1\n120 SELect ON t%\n130 =1,2\n140 =3\n150 SELect ON u%\n160 =1\n170 =REMAINDER :r=0\n180 END SELect\n190 =REMAINDER :r=0\n200 END SELect\n210 PRINT r;\n220 END DEFine",
+        "11111000\n"
+    // The separator after '#n' only ends the channel, whatever it is (Decode_Print_Input,
+    // P 21758-21762): PRINT #1\\"a" starts one new line, as Turbo's Warning prints.
+    "10 PRINT #1\\\\\"a\" : PRINT #1,\"b\" : PRINT #1;\"c\" : PRINT #1!\"d\"\n20 STOP",
+        "\na\nb\nc\nd\n"
 |]
 let turboDialectModes = [|
     for index in 0..turboDialectPrograms.Length-1 do
@@ -759,10 +779,21 @@ let turboDialectModes = [|
             for native,registers in [false,false;true,false;true,true] do
                 yield TestCaseData(index,hir,native,registers).SetName($"Turbo dialect {index} (HIR {hir}, native {native}, registers {registers})") |]
 
+// By default a plain variable of the formal's type is bound by reference, as the interpreter
+// binds it. With --turbo-arguments it is passed by value, as genuine Turbo compiles p b%.
+[<TestCase(false, "6\n6\n6\n3\n8\n4\n")>]
+[<TestCase(true, "6\n3\n6\n3\n8\n4\n")>]
+let ``--turbo-arguments passes plain variables by value as Turbo does`` (turbo: bool, expected: string) =
+    let source,_=turboDialectPrograms[3]
+    withCompiledProgramMode true ["--native-regions";"--regalloc";(if turbo then "--turbo-arguments" else "--no-turbo-arguments")] ".bas" source (fun executable ->
+        let result=run 2000000L executable
+        Assert.That(result.ExitCode, Is.Zero)
+        Assert.That(result.Output, Is.EqualTo(expected)))
+
 [<TestCaseSource(nameof turboDialectModes)>]
 let ``Turbo dialect constructs compile as Turbo compiles them`` (index:int,hir:bool,native:bool,registers:bool) =
     let source,expected=turboDialectPrograms[index]
-    withCompiledProgramMode hir [(if native then "--native-regions" else "--no-native-regions");(if registers then "--regalloc" else "--no-regalloc")] ".bas" source (fun executable ->
+    withCompiledProgramMode hir [(if native then "--native-regions" else "--no-native-regions");(if registers then "--regalloc" else "--no-regalloc");"--turbo-arguments"] ".bas" source (fun executable ->
         let result=run 2000000L executable
         Assert.That(result.ExitCode, Is.Zero)
         Assert.That(result.Output, Is.EqualTo(expected)))

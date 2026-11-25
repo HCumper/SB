@@ -326,11 +326,13 @@ and collectDeclarations (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
         | ImplicitStmt(_, decorator, names) ->
             do! State.put (updateImplicitTyping decorator (Set.ofList names) currentState)
 
+        // A MANIFEST is a program-wide constant wherever it is written, as in Turbo, whose
+        // name table is global: Turbo's parser declares its constants inside a procedure.
         | ManifestStmt(pos, items) ->
             let nextState =
                 items
                 |> List.fold (fun state (name, _) ->
-                    declareConstant mode state.CurrentScope name pos (inferredVariableType state state.CurrentScope name) None state) currentState
+                    declareConstant mode globalScope name pos (inferredVariableType state globalScope name) None state) currentState
             do! State.put nextState
 
         | ReferenceStmt _

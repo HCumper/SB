@@ -48,7 +48,7 @@ let private testSettings inputFile =
       ExecutionThrottleTargetStatementsPerSecond = 10000
       ExecutionThrottleMaxRunAheadMilliseconds = 2
       SyntaxChecking = Relaxed
-      TurboLocalRegisterAllocation = false; TurboNativeRegions = false; TurboHirOptimization = HirTurboOptimizer.defaultOptions; AppName = "Test"
+      TurboLocalRegisterAllocation = false; TurboArguments = false; TurboNativeRegions = false; TurboHirOptimization = HirTurboOptimizer.defaultOptions; AppName = "Test"
       Logger = LoggerConfiguration().CreateLogger() }
 
 /// The Turbo IR for an SB program.

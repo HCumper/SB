@@ -81,8 +81,9 @@ let ``lowerToHir preserves empty when condition and empty select clause body`` (
 
     let hir = lowerProgram ast
 
+    // An empty clause still matches its values, doing nothing (P 27406-27438).
     match hir.Main with
-    | [ WhenError([], _) ] -> ()
+    | [ If(_, [], None, _); WhenError([], _) ] -> ()
     | other -> Assert.Fail($"Unexpected main HIR: %A{other}")
 
 [<Test>]

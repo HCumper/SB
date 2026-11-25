@@ -80,6 +80,10 @@ type RuntimeSettings = {
     TurboHirOptimization: HirTurboOptimizer.Options
     TurboNativeRegions: bool
     TurboLocalRegisterAllocation: bool
+    /// Pass arguments as Turbo does: by value unless REFERENCE names the formal or it is an
+    /// array. Otherwise a plain variable of the formal's type is bound by reference, as the
+    /// interpreter binds it.
+    TurboArguments: bool
     AppName: string
     Logger: Core.Logger
 }
@@ -140,6 +144,7 @@ let getSettings argv : RuntimeSettings =
     let configSettings = buildConfig ()
     let mutable turboNativeRegions = configSettings.GetValue<bool>("AppSettings:TurboNativeRegions", true)
     let mutable turboLocalRegisterAllocation = configSettings.GetValue<bool>("AppSettings:TurboLocalRegisterAllocation", true)
+    let mutable turboArguments = configSettings.GetValue<bool>("AppSettings:TurboArguments", false)
     let mutable turboHirOptimization =
         { HirTurboOptimizer.defaultOptions with
             Enabled = configSettings.GetValue<bool>("AppSettings:TurboHirOptimization", true) }
@@ -157,6 +162,12 @@ let getSettings argv : RuntimeSettings =
                 false
             | "--no-native-regions" ->
                 turboNativeRegions <- false
+                false
+            | "--turbo-arguments" ->
+                turboArguments <- true
+                false
+            | "--no-turbo-arguments" ->
+                turboArguments <- false
                 false
             | "--no-hir-opt" ->
                 turboHirOptimization <- { turboHirOptimization with Enabled = false }
@@ -203,6 +214,7 @@ let getSettings argv : RuntimeSettings =
               TurboHirOptimization = turboHirOptimization
               TurboNativeRegions = turboNativeRegions
               TurboLocalRegisterAllocation = turboLocalRegisterAllocation
+              TurboArguments = turboArguments
               AppName = appName
               Logger = logger }
         | None ->
@@ -218,6 +230,7 @@ let getSettings argv : RuntimeSettings =
               TurboHirOptimization = turboHirOptimization
               TurboNativeRegions = turboNativeRegions
               TurboLocalRegisterAllocation = turboLocalRegisterAllocation
+              TurboArguments = turboArguments
               AppName = appName
               Logger = logger }
     | [| input; output; verbose; backendName; runtimeHostName |] ->
@@ -233,6 +246,7 @@ let getSettings argv : RuntimeSettings =
           TurboHirOptimization = turboHirOptimization
           TurboNativeRegions = turboNativeRegions
           TurboLocalRegisterAllocation = turboLocalRegisterAllocation
+          TurboArguments = turboArguments
           AppName = appName
           Logger = logger }
     | [| input; output; verbose; backendName |] ->
@@ -248,6 +262,7 @@ let getSettings argv : RuntimeSettings =
           TurboHirOptimization = turboHirOptimization
           TurboNativeRegions = turboNativeRegions
           TurboLocalRegisterAllocation = turboLocalRegisterAllocation
+          TurboArguments = turboArguments
           AppName = appName
           Logger = logger }
     | [| input; output; verbose |] ->
@@ -263,6 +278,7 @@ let getSettings argv : RuntimeSettings =
           TurboHirOptimization = turboHirOptimization
           TurboNativeRegions = turboNativeRegions
           TurboLocalRegisterAllocation = turboLocalRegisterAllocation
+          TurboArguments = turboArguments
           AppName = appName
           Logger = logger }
     | [| input |] ->
@@ -278,6 +294,7 @@ let getSettings argv : RuntimeSettings =
           TurboHirOptimization = turboHirOptimization
           TurboNativeRegions = turboNativeRegions
           TurboLocalRegisterAllocation = turboLocalRegisterAllocation
+          TurboArguments = turboArguments
           AppName = appName
           Logger = logger }
     | _ ->
@@ -293,6 +310,7 @@ let getSettings argv : RuntimeSettings =
           TurboHirOptimization = turboHirOptimization
           TurboNativeRegions = turboNativeRegions
           TurboLocalRegisterAllocation = turboLocalRegisterAllocation
+          TurboArguments = turboArguments
           AppName = appName
           Logger = logger }
 
@@ -798,8 +816,10 @@ let turboIrOptionsFromState (state: ProcessingState) =
         ImplicitStrings = rule |> Option.map _.Strings |> Option.defaultValue Set.empty
         ManifestConstants = manifests }
 
-let generateTurboIrFromLoweredHirWithNativeRegions optimization nativeRegions (state: ProcessingState) hirProgram =
-    let target = turboIrOptionsFromState state
+/// Turbo IR from lowered HIR, with the backend options derived from the program and then
+/// adjusted by configure (the CLI's --turbo-arguments, for example).
+let generateTurboIrWithTarget configure optimization nativeRegions (state: ProcessingState) hirProgram =
+    let target = configure (turboIrOptionsFromState state)
     match HirTurboOptimizer.optimize optimization target hirProgram with
     | Result.Error errors -> Result.Error errors
     | Result.Ok optimized ->
@@ -824,6 +844,9 @@ let generateTurboIrFromLoweredHirWithNativeRegions optimization nativeRegions (s
         |> Result.bind (TurboNativeStringOperands.select nativeRegions)
         |> Result.bind (TurboNativeRomMaths.select nativeRegions)
 
+let generateTurboIrFromLoweredHirWithNativeRegions optimization nativeRegions state hirProgram =
+    generateTurboIrWithTarget id optimization nativeRegions state hirProgram
+
 // Keep the existing programmatic entry points byte compatible. The CLI passes
 // the independent native-region setting explicitly through the new entry point.
 let generateTurboIrFromLoweredHirWithOptions optimization state hirProgram =
@@ -840,11 +863,17 @@ let turboTaskName (outputFileName: string) =
     if stem.Length > 12 then stem.Substring(0, 12) else stem
 
 /// The Turbo IR stream and the QDOS executable Turbo's code generator makes from it.
-let generateTurboExecutableFromLoweredHirWithRegisterAllocation optimization nativeRegions registerAllocation (state: ProcessingState) (taskName: string) hirProgram =
-    match generateTurboIrFromLoweredHirWithNativeRegions optimization nativeRegions state hirProgram with
+let generateTurboExecutableWithTarget configure optimization nativeRegions registerAllocation (state: ProcessingState) (taskName: string) hirProgram =
+    match generateTurboIrWithTarget configure optimization nativeRegions state hirProgram with
     | Result.Error errors -> Result.Error errors
     | Result.Ok ir ->
-        let options = { TurboCodegen.defaultCodegenOptions with TaskName = taskName; LocalRegisterAllocation = nativeRegions && registerAllocation; NativeIntegerForLoops = nativeRegions && registerAllocation; NativeForLoopProofs=ir.NativeForLoopProofs }
+        let intercom = HirTurboIrBackend.intercomDirectives hirProgram
+        let options =
+            { TurboCodegen.defaultCodegenOptions with
+                TaskName = taskName
+                DataspaceKiB = intercom.DataspaceKiB |> Option.defaultValue TurboCodegen.defaultCodegenOptions.DataspaceKiB
+                StackSize = intercom.StackSize
+                LocalRegisterAllocation = nativeRegions && registerAllocation; NativeIntegerForLoops = nativeRegions && registerAllocation; NativeForLoopProofs=ir.NativeForLoopProofs }
         match TurboCodegen.generateFromIr options ir.Bytes with
         | Result.Ok executable ->
             match optimization.DumpPrefix with
@@ -856,6 +885,9 @@ let generateTurboExecutableFromLoweredHirWithRegisterAllocation optimization nat
             | None -> ()
             Result.Ok(ir, executable)
         | Result.Error errors -> Result.Error errors
+
+let generateTurboExecutableFromLoweredHirWithRegisterAllocation optimization nativeRegions registerAllocation state taskName hirProgram =
+    generateTurboExecutableWithTarget id optimization nativeRegions registerAllocation state taskName hirProgram
 
 let generateTurboExecutableFromLoweredHirWithNativeRegions optimization nativeRegions state taskName hirProgram =
     generateTurboExecutableFromLoweredHirWithRegisterAllocation optimization nativeRegions false state taskName hirProgram
@@ -1121,6 +1153,7 @@ let loadRuntimeProgram syntaxChecking verbose logger inputFileName : Result<Runt
           TurboHirOptimization = HirTurboOptimizer.defaultOptions
           TurboNativeRegions = true
           TurboLocalRegisterAllocation = true
+          TurboArguments = false
           AppName = "SB"
           Logger = logger }
 

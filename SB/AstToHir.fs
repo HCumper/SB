@@ -417,11 +417,11 @@ let rec private lowerSelectClauses selector (clauses: LoweredSelectClause list) 
         | ranges when ranges |> List.exists (function Missing _ -> true | _ -> false) ->
             fail "SELECT" (Some clause.Position) "REMAINDER cannot share a clause with other ranges."
         | ranges ->
-            match clause.Body with
-            | Some body ->
-                lowerSelectClauses selector tail
-                |> map (fun rest -> [If(lowerSelectClauseCondition clause.Position selector ranges, body, (if rest.IsEmpty then None else Some rest), clause.Position)])
-            | None -> lowerSelectClauses selector tail
+            // A clause without statements still matches: its values do nothing rather than
+            // reach a later clause or REMAINDER. Turbo's parser relies on this (P 27406-27438).
+            let body = clause.Body |> Option.defaultValue []
+            lowerSelectClauses selector tail
+            |> map (fun rest -> [If(lowerSelectClauseCondition clause.Position selector ranges, body, (if rest.IsEmpty then None else Some rest), clause.Position)])
 
 let private captureSelector ctx pos selector =
     match selector with
@@ -938,6 +938,8 @@ let rec private lowerStmt ctx stmt =
     | SelectStmt(pos, selector, clauses) ->
         // A comma list (ON x = 1, 3 TO 5) arrives as one clause per range sharing one body.
         // Lower that body once and test its ranges together, so its lines are not duplicated.
+        // A clause the visitor could not read is a placeholder with no range and no body.
+        let clauses = clauses |> List.filter (function SelectClause(_, _, Identifier(_, _, ""), None) -> false | _ -> true)
         let groups =
             (([]: (SourcePosition * Expr list * Block option) list), clauses)
             ||> List.fold (fun acc (SelectClause(clausePos, _, rangeExpr, body)) ->

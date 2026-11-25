@@ -1,0 +1,11 @@
+{
+  "ProcessId": 3492,
+  "CreationDateUtc": "2026-11-25T17:15:38.0080030Z",
+  "Config": "C:\\Source\\codex-workspace\\.scratch\\parser-self-compile\\genuine\\turbo.QCF",
+  "Speed": "GoldCard",
+  "Ram": "1920K",
+  "WindowStyle": "Hidden",
+  "PowerThrottling": "execution speed and timer resolution disabled",
+  "ProcessorAffinity": "0xFFFF",
+  "PriorityClass": "High"
+}

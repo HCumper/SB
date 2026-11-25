@@ -59,6 +59,12 @@ let private validText (text: string) =
     | Ok bytes -> bytes.Length <= 32767
     | Error _ -> false
 
+/// Turbo's runtime scans the compiled program at startup for this 6-byte marker of in-built
+/// extensions (lib537 L952-L961) and initialises whatever follows it. Turbo's parser writes
+/// it as "((T"&"Z>>" (P 27234) so that its own code never contains it; folding the two
+/// literals into one would plant a false marker.
+let private extensionMarker = "((TZ>>"
+
 let private intPair = function
     | Literal(ConstInt a, _, _), Literal(ConstInt b, _, _) when fitsWord (int64 a) && fitsWord (int64 b) -> Some(int64 a, int64 b)
     | _ -> None
@@ -179,7 +185,8 @@ let private rewrite (target: TurboIrOptions) (program: HirProgram) =
                 | None ->
                     match op, lhs, rhs with
                     | Concat, Literal(ConstString a, _, _), Literal(ConstString b, _, _)
-                        when a.Length + b.Length <= 32767 && validText a && validText b -> literal original (ConstString(a + b))
+                        when a.Length + b.Length <= 32767 && validText a && validText b && not ((a + b).Contains extensionMarker) ->
+                        literal original (ConstString(a + b))
                     | (BitwiseAnd | BitwiseOr | BitwiseXor), Literal(a, _, _), Literal(b, _, _) ->
                         match truth a, truth b with
                         | Some a, Some b ->

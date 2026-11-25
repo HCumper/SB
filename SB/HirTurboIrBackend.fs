@@ -108,6 +108,10 @@ type TurboIrOptions = {
     Windows: TurboIrWindow list
     /// Emit 248 (runtime line number) at each numbered line, as Turbo's "Line Numbers" option.
     LineNumbers: bool
+    /// Pass arguments as Turbo does (--turbo-arguments): by value unless REFERENCE names the
+    /// formal or it is an array. Otherwise a plain variable of the formal's type and kind is
+    /// bound by reference, as the interpreter binds it.
+    TurboArguments: bool
     /// Maximum length for a LOCal string declared without a size (Turbo's string_default%).
     LocalStringLength: int
     /// Names typed by IMPLICIT%, IMPLICIT and IMPLICIT$ (normalized, unsuffixed).
@@ -159,6 +163,7 @@ let defaultOptions = {
     WindowCount = 3
     Windows = defaultWindows
     LineNumbers = false
+    TurboArguments = false
     // TURBO-IR ASSUMPTION: Turbo reads string_default% from its configuration block; 128 is
     // used here. A LOCal string given an explicit size is unaffected.
     LocalStringLength = 128
@@ -385,6 +390,12 @@ module private Op =
     let exitOp = 381
     let errNum = 383
     let errLin = 384
+    // Turbo compiles these Turbo Toolkit names to library templates, not resident calls
+    // (Turbo's name table, P 11666, 11882, 11902): OPTION_CMD$ reads the command string the
+    // job's runtime saved at startup, which the Toolkit's resident version cannot see.
+    let optionString = 291
+    let peekString = 379
+    let pokeString = 380
     let entry = 999
 
 // ---------------------------------------------------------------------------
@@ -1561,11 +1572,12 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
     member private this.EmitRoutineArguments(scope: Scope, routine: HirRoutine, args: HirCallArg list, pos: SourcePosition) =
         if args.Length > routine.Parameters.Length then
             fail pos $"'{routine.Name}' takes {routine.Parameters.Length} argument(s) but {args.Length} are given."
-        // A REFERENCE formal is always by reference, as in Turbo. A plain variable passed to
-        // another formal is bound by reference too, as the interpreter does, when its
-        // storage has the formal's type and kind; otherwise it is passed by value in the
-        // formal's type, as Turbo passes every formal that REFERENCE does not name
-        // (P 21386-21486, 24046). Array elements and expressions are values.
+        // A REFERENCE formal, or an array, is always passed by reference. With TurboArguments,
+        // as in Turbo, every other argument is a value in the formal's type (P 21082-21086,
+        // 21386-21486, 24046): genuine Turbo 5.09 compiles p b% so that a routine assigning its
+        // formal leaves b% unchanged, and Turbo's parser relies on this. By default a plain
+        // variable is instead bound by reference when its storage has the formal's type and
+        // kind, as the interpreter binds it. Array elements and expressions are values.
         let bindsVariable (parameter: HirParameter) target =
             let name =
                 match target with
@@ -1583,7 +1595,8 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             |> List.mapi (fun index parameter ->
                 let byReference =
                     this.IsReferenceFormal parameter
-                    || (match List.tryItem index args with Some(RefArg target) -> bindsVariable parameter target | _ -> false)
+                    || (not options.TurboArguments
+                        && match List.tryItem index args with Some(RefArg target) -> bindsVariable parameter target | _ -> false)
                 if byReference then Some parameter.Storage.Symbol else None)
             |> List.choose id
             |> Set.ofList
@@ -1693,9 +1706,20 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                 op0 Op.fills
             | _ -> this.ArityError(name, pos)
             TurboString
-        | "EOF", _ ->
-            // SB drops the '#' of EOF(#n); EOF's only argument is a channel.
+        | "OPTION_CMD$", [] ->
+            op0 Op.optionString
+            TurboString
+        | "PEEK$", _ ->
             match values with
+            | [ address; length ] ->
+                this.EmitAs(scope, TurboFloat, address)
+                this.EmitAs(scope, TurboInt, length)
+                op0 Op.peekString
+            | _ -> this.ArityError(name, pos)
+            TurboString
+        | "EOF", _ ->
+            // EOF's only argument is a channel, written with or without its '#'.
+            match values |> List.map (function Unary(Hash, channel, _, _) -> channel | value -> value) with
             | [] -> op0 Op.eofData
             | [ channel ] ->
                 this.EmitAs(scope, TurboInt, channel)
@@ -2002,12 +2026,6 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             match expr with
             | Literal(ConstString text, _, _) -> text = sentinel
             | _ -> false
-        // SB records the separator after '#n' as a PRINT comma; it separates the channel, as
-        // Explicit_Channel consumes it (P 21758-21766), so it prints nothing.
-        let args =
-            match channel, args with
-            | Some(ExplicitChannel _), first :: rest when isSentinel printCommaSentinel first -> rest
-            | _ -> args
         let items, keepCursor =
             match List.rev args with
             | last :: rest when isSentinel printContinueSentinel last -> List.rev rest, true
@@ -2102,6 +2120,13 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                 this.EmitAs(scope, TurboFloat, address)
                 this.EmitAs(scope, TurboFloat, value)
                 op0 (if name = "POKE" then Op.poke elif name = "POKE_W" then Op.pokeW else Op.pokeL)
+            | _ -> this.ArityError(name, pos)
+        | "POKE$" ->
+            match args with
+            | [ address; text ] ->
+                this.EmitAs(scope, TurboFloat, address)
+                this.EmitAs(scope, TurboString, text)
+                op0 Op.pokeString
             | _ -> this.ArityError(name, pos)
         | "RUN" ->
             fail pos "RUN has no Turbo IR equivalent in the specification."
@@ -2540,6 +2565,11 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             | true, count when count >= 0 && count <= 3 -> windowCount <- count
             | true, count -> fail pos $"TURBO_windo {count}: only windows #0 to #2 have startup definitions, so use 0 to 3."
             | _ -> fail pos "TURBO_windo needs a constant window count."
+        // intercomDirectives passes these to the code generator.
+        elif upper.StartsWith "TURBO_OBJDAT" || upper.StartsWith "TURBO_OBJSTK" then
+            match Int32.TryParse(upper.Substring("TURBO_OBJDAT".Length).Trim()) with
+            | true, _ -> ()
+            | _ -> fail pos $"{text.Trim().Substring(0, 12)} needs a constant integer."
         else
             warn ("directive:" + upper) $"{describe pos}: Turbo directive '{text}' configures Turbo's compiler or intercom block, not the IR, so it was not emitted."
 
@@ -2846,3 +2876,31 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
 /// IR form; warnings name every construct emitted with reduced fidelity.
 let generateTurboIrFromHir (options: TurboIrOptions) (program: HirProgram) : Result<TurboIrOutput, string list> =
     Emitter(options, program).Run()
+
+/// The compiled job's dataspace and stack. Turbo passes these to its code generator in the
+/// intercom block (P+2 and P+114, P 20454-20478), not in the IR.
+type TurboIntercom = { DataspaceKiB: int option; StackSize: int option }
+
+/// The TURBO_objdat (KiB) and TURBO_objstk (bytes) directives, applied as Turbo's parser applies
+/// them (P 14102-14106): the last of each wins and a negative value counts as 0. The stack is
+/// clamped to 32000, a stack below 350 becomes 348 (Stk_Set%, P 13914-13930) and an odd one
+/// rounds up (Ev, P 27282-27290). A directive without an integer constant is left out; the
+/// backend reports it.
+let intercomDirectives (program: HirProgram) =
+    let mutable intercom = { DataspaceKiB = None; StackSize = None }
+    let value (text: string) (name: string) =
+        match Int32.TryParse(text.Substring(name.Length).Trim()) with
+        | true, n -> Some(max 0 n)
+        | _ -> None
+    for block in program.Main :: (program.Routines |> List.map _.Body) do
+        block |> iterStatements (function
+            | Remark(text, _) ->
+                let upper = text.Trim().ToUpperInvariant()
+                if upper.StartsWith "TURBO_OBJDAT" then
+                    value upper "TURBO_OBJDAT" |> Option.iter (fun kib -> intercom <- { intercom with DataspaceKiB = Some kib })
+                elif upper.StartsWith "TURBO_OBJSTK" then
+                    value upper "TURBO_OBJSTK" |> Option.iter (fun bytes ->
+                        let bytes = if min bytes 32000 < 350 then 348 else min bytes 32000
+                        intercom <- { intercom with StackSize = Some(if bytes % 2 = 0 then bytes else bytes + 1) })
+            | _ -> ())
+    intercom

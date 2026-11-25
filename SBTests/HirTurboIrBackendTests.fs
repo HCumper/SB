@@ -117,7 +117,7 @@ let private testSettings inputFile =
       ExecutionThrottleTargetStatementsPerSecond = 10000
       ExecutionThrottleMaxRunAheadMilliseconds = 2
       SyntaxChecking = Relaxed
-      TurboLocalRegisterAllocation = false; TurboNativeRegions = false; TurboHirOptimization = HirTurboOptimizer.defaultOptions; AppName = "Test"
+      TurboLocalRegisterAllocation = false; TurboArguments = false; TurboNativeRegions = false; TurboHirOptimization = HirTurboOptimizer.defaultOptions; AppName = "Test"
       Logger = LoggerConfiguration().CreateLogger() }
 
 let private lowerFile (bytes: byte[]) =
@@ -1551,6 +1551,59 @@ let ``warnings name directives and extensions`` () =
     Assert.That(output.Warnings.Length, Is.EqualTo(2))
     Assert.That(output.Warnings[0], Does.Contain("TURBO_taskn"))
     Assert.That(output.Warnings[1], Does.Contain("'LEFT$' is not a QL ROM keyword"))
+
+// Turbo compiles OPTION_CMD$, PEEK$ and POKE$ to library templates 291, 379 and 380, not
+// resident calls (its name table, P 11666, 11882, 11902): the Toolkit's resident OPTION_CMD$
+// cannot see a compiled job's command string. A '#' on a resident function's argument is
+// marked in the argument's descriptor, as on a procedure's.
+[<Test>]
+let ``OPTION_CMD$, PEEK$ and POKE$ are library templates and a function's '#' is kept`` () =
+    let output = compile (source """
+        10 a$ = OPTION_CMD$
+        20 b$ = PEEK$(131072, 5)
+        30 POKE$ 131072, "abc"
+        40 c$ = INKEY$(#1)
+    """)
+
+    assertLines """
+        291
+        264 1 ; A$
+        377 2066 16384 ; 131072
+        106 5
+        379
+        264 2 ; B$
+        377 2066 16384 ; 131072
+        169 "abc"
+        380
+        106 1
+        224 1 4 [83] ; INKEY$
+        264 3 ; C$
+        220
+    """ (body output)
+    let residents = listingLines output |> List.filter (fun line -> line.StartsWith "261 " && not (line.StartsWith "261 -1"))
+    Assert.That(residents, Is.EqualTo<string list>([ "261 4 \"INKEY$\" ; INKEY$" ]))
+
+// Turbo passes these to its code generator in the intercom block, not in the IR
+// (P 14102-14106): the last of each wins, and Stk_Set% and Ev adjust the stack.
+[<Test>]
+let ``TURBO_objdat and TURBO_objstk give the job's dataspace and stack`` () =
+    let intercom text = intercomDirectives (snd (lowerSource (source text)))
+    Assert.That(intercom "10 PRINT 1", Is.EqualTo({ DataspaceKiB = None; StackSize = None }))
+    Assert.That(intercom "10 TURBO_objdat 100\n20 TURBO_objstk 351", Is.EqualTo({ DataspaceKiB = Some 100; StackSize = Some 352 }))
+    Assert.That(intercom "10 TURBO_objstk 400\n20 TURBO_objstk 200\n30 TURBO_objdat 5\n40 TURBO_objdat 7", Is.EqualTo({ DataspaceKiB = Some 7; StackSize = Some 348 }))
+    Assert.That(intercom "10 TURBO_objstk 40000", Is.EqualTo({ DataspaceKiB = None; StackSize = Some 32000 }))
+
+[<Test>]
+let ``TURBO_objdat sizes the executable's dataspace`` () =
+    let state, hir = lowerSource (source "10 TURBO_objdat 100\n20 PRINT 1")
+    match generateTurboExecutableFromLoweredHirWithRegisterAllocation HirTurboOptimizer.defaultOptions false false state "t" hir with
+    | Result.Ok(_, executable) -> Assert.That(executable.Dataspace, Is.EqualTo(100 * 1024))
+    | Result.Error errors -> failwith (String.concat "; " errors)
+
+[<Test>]
+let ``TURBO_objdat without a constant is an error`` () =
+    let errors = compileWith id (source "10 TURBO_objdat size%\n20 PRINT 1") |> expectErrors
+    Assert.That(errors, Has.Some.Contains("TURBO_objdat needs a constant integer"))
 
 [<Test>]
 let ``resident routine arguments keep TO, a leading TO and a later '#'`` () =

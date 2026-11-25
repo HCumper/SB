@@ -26,8 +26,10 @@ compare fairly.
 - Turbo's two runs agree to the millisecond and produced byte-identical object files. Its report
   gives 0 errors, 11 warnings ("only exists as a LOCAL") and a parse rate of 10,384
   statements per minute ([report](turbo-run3/p509_report.txt)).
-- Neither compiled parser was run. Both need the Turbo Toolkit, and SB's needs nothing else: its
-  29 resident names are all Turbo Toolkit routines from Turbo's own name table.
+- Both compiled parsers have since been run: each compiles `parser509` into exactly this object
+  file, SB's in 87.3 s of parsing and Turbo's FAST build in 88.6 s
+  ([self-compile](../2026-11-25-parser-self-compile/README.md)). That needed further SB fixes,
+  so SB's parser is now 148,712 bytes and calls 26 Turbo Toolkit residents.
 
 ### Earlier SB figures
 

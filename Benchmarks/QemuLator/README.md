@@ -1,5 +1,7 @@
 # Turbo FAST versus SB in Q-emuLator
 
+[Turbo's parser built by Turbo and by SB, compiling itself: identical object files, SB's parser 87.3 s and Turbo's FAST build 88.6 s at GoldCard speed, 25 November 2026](Results/2026-11-25-parser-self-compile/README.md)
+
 [Compiling Turbo's own parser: Turbo 94.9 s at GoldCard speed, SB 5.5 s on a PC, 24 November 2026](Results/2026-11-24-turbo-parser-compile/README.md)
 
 [Whole collection at GoldCard speed: SB faster than Turbo FAST on all nine workloads, and keeping the emulator in real time, 24 November 2026](Results/2026-11-24-goldcard-whole-collection/README.md)

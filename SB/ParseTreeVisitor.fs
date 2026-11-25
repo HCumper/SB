@@ -225,7 +225,8 @@ type ASTBuildingVisitor() =
                 Some(channelExpr, remainingArgs)
         | [] -> None
 
-    member private this.CollectPrintCallsFromStmtTail(pos: SourcePosition, name: string, mkStmt: Expr list -> Stmt, tail: SBParser.StmtTailContext) =
+    member private this.CollectPrintCallsFromStmtTail(pos: SourcePosition, name: string, mkStmt: Expr list -> Stmt, tail: SBParser.StmtTailContext, ?afterChannel: bool) =
+        let afterChannel = defaultArg afterChannel false
         let mutable groups : Expr list list = []
         let mutable currentGroup : Expr list = []
         let mutable endedWithExplicitBreak = false
@@ -240,6 +241,9 @@ type ASTBuildingVisitor() =
             let separatorText =
                 match segment.separator() with
                 | null -> None
+                // The separator after '#n' only ends the channel: Turbo's parser skips it whatever
+                // it is (Decode_Print_Input, P 21758-21762), so PRINT #n\\"x" starts one new line.
+                | _ when afterChannel && index = 0 -> None
                 // Turbo's parser takes the separator after 'TO n' as part of the TO (P 21798-21802),
                 // so it neither moves to a zone, prints a space nor starts a new line.
                 | _ when previousWasTo -> Some ";"
@@ -314,8 +318,10 @@ type ASTBuildingVisitor() =
         // Postfix arguments are one of the denser syntax areas in the grammar:
         // they can represent ordinary expressions, channel arguments, or slice/range
         // forms using TO. This helper normalizes those cases into the smaller Expr DU.
+        // A '#' argument keeps its '#', as in a statement (VisitStmtSegment): a resident
+        // function such as INKEY$(#1) needs it marked in the argument's descriptor.
         if not (isNull (ctx.chanArg())) then
-            this.SafeAcceptExpr(ctx.chanArg())
+            mkUnaryExpr p "#" (this.SafeAcceptExpr(ctx.chanArg().expr()))
         else
             match exprs with
             | [ a ] when not (isNull (ctx.To())) ->
@@ -669,7 +675,7 @@ type ASTBuildingVisitor() =
             match ctx.stmtTail() with
             | null -> single (StmtNode(ChannelProcedureCall(p, name, channel, [])))
             | tail when String.Equals(name, "PRINT", StringComparison.OrdinalIgnoreCase) ->
-                this.CollectPrintCallsFromStmtTail(p, name, (fun args -> ChannelProcedureCall(p, name, channel, args)), tail)
+                this.CollectPrintCallsFromStmtTail(p, name, (fun args -> ChannelProcedureCall(p, name, channel, args)), tail, afterChannel = true)
             | tail ->
                 let args = this.CollectStmtArgs(tail) |> this.NormalizeOpenArgs name
                 single (StmtNode(ChannelProcedureCall(p, name, channel, args)))
