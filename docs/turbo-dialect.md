@@ -76,6 +76,12 @@ The source is a configuration template: its settings are `DATA -4444` placeholde
 marker string (P 11030-11118), which Turbo's configuration step fills in the compiled program.
 A parser compiled from the source must be configured the same way before it runs.
 
+The 5.09 source on hand starts at P 10230, without the directives the 5.07 source has at
+P 10130-10190: BRIEF mode, a 200 KiB dataspace, a 600-byte stack, and six `IMPLICIT%` lines
+that make `token`, `tokval`, `ii`, `jj` and 23 other names integer. Turbo's own `parser_task`
+was built with them, and they decide its speed: see the
+[parser_task results](../Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/README.md).
+
 ## Limits
 
 - `$hex` literals are accepted, but the JS ROM's SuperBASIC does not load them; Minerva and

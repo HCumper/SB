@@ -1,0 +1,11 @@
+{
+  "ProcessId": 628,
+  "CreationDateUtc": "2026-11-27T02:27:55.7349680Z",
+  "Config": "C:\\Source\\codex-workspace\\.scratch\\parser-self-compile\\ds-brief_ds200\\turbo.QCF",
+  "Speed": "GoldCard",
+  "Ram": "1920K",
+  "WindowStyle": "Hidden",
+  "PowerThrottling": "execution speed and timer resolution disabled",
+  "ProcessorAffinity": "0xFFFF",
+  "PriorityClass": "High"
+}

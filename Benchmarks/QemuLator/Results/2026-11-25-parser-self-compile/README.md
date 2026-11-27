@@ -20,8 +20,12 @@ times of markers `s` (before the parser), `m` (between parser and code generator
 Host CPU medians were 7–30%.
 
 - SB's parser is 1.5% faster than Turbo's own FAST build of the same source, and 58% smaller.
-- Turbo's distributed `parser_task` is faster than both. It is 82,212 bytes, so it is not a
-  FAST build; how it was built is not known, and its 15 s lead is not explained here.
+- Turbo's distributed `parser_task` is faster than both. It is a BRIEF build of the same
+  source with a block of directives the source as found lacks; its `IMPLICIT%` lines make the
+  lexer's `token`, `tokval` and 25 other names integer
+  ([26 November](../2026-11-26-parser-task-origin/README.md)). With that block for every
+  compiler, Turbo's FAST build parses in 56.8 s and SB's in 73.5 s: SB's lead here holds only
+  for the source without it.
 - Code generation is the same genuine `codegen_task` in every run, so its 20.11 s is equal.
 
 ## Turbo's fastest settings

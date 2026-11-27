@@ -12,7 +12,7 @@ import hashlib, pathlib, shutil, sys
 
 SOURCE_SHA256 = "bc46254655d4adc253dc3fee46071eb1fec091d3d5123128b7fad14f369e2e57"
 turbo_run = pathlib.Path(r"C:\Source\codex-workspace\.scratch\turbo-parser-compile\run3")
-run, parser = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+run, parser = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2])
 if run.exists():
     raise SystemExit(f"Refusing to reuse {run}")
 source = (turbo_run / "drive" / "p509_bas").read_bytes()
