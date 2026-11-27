@@ -49,6 +49,12 @@ labels can name internal copy loops, such as `byte_table`, which contains code.
 ROM call tables include both boundary-entry counters and named service counters;
 those are overlapping observations and should not be added together.
 
+These recipes are pinned to older sources and no longer apply to the current code generator.
+Turbo's parser cannot run in this shim at all, because it reads its source from SuperBASIC's
+memory. [The parser profile](../QemuLator/Results/2026-11-27-parser-profile/README.md) runs it
+from a Q-emuLator memory snapshot instead. It uses its own text-anchored diagnostic copies and a
+68000 cycle estimate.
+
 Elapsed comparisons use the separate external Q-emuLator harness, executing the
 same files with the real QDOS environment. Keep profiling runs and other build/test
 work separate from those timing trials. See

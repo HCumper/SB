@@ -1,0 +1,1 @@
+  1987 The Turbo Team                          2007 George Gwilt V5.09TURBOTURBOPass: 0Line: 0Report $Object data:    K 100Structured> 64KOmit Nos   FAST TURBO buffer:    K 300Errors: 0Warnings: 0List:NO Auto     Set     windows   0sSound:YESObject: mdv1_p509tReport: mdv1_p509_reportPause: N/ATask: test_task ½½ COMPILE ¼¼10    12345678910112

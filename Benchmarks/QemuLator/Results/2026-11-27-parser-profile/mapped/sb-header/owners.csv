@@ -1,0 +1,229 @@
+owner,region,instructions,cycles,entries
+"startup",runtime library,400856,3692118,0
+"array-helper",own code,4389483,43877058,0
+"threaded jump_p",own code,406016,4060160,203008
+"threaded dispatch",own code,7550052,83050572,3775026
+"threaded dispatch",runtime library,137116,1302602,0
+"threaded fast",own code,1432232,11457856,1432232
+"threaded array_p",own code,385,3920,35
+"threaded simple_string_p",own code,154,1408,11
+"threaded retry_here",own code,24,336,4
+"threaded retry1_here",own code,24,336,4
+"threaded constant_int_p",own code,137250,1647000,137250
+"threaded gl_arr_str_1d_p",own code,600,5580,10
+"threaded long_float_p",own code,31008,465120,15504
+"threaded st_float_var_p",own code,128404,1861858,32101
+"threaded mark_stack",own code,819,9828,819
+"threaded rom_proc_p",own code,819,14742,819
+"threaded rom_proc_p",runtime library,96540,942348,0
+"threaded rom_proc_p",QL ROM,251515,2789098,0
+"threaded rom_proc_p",Toolkit II ROM,885,10924,0
+"threaded rom_proc_p",Turbo Toolkit,29317,305908,0
+"threaded rom_proc_p",heap,16,148,0
+"threaded gosub_p",own code,7339738,68761756,386302
+"threaded fch_float_var_p",own code,1218036,18879558,304509
+"threaded l_not_float",own code,102605,1343918,23171
+"threaded if_false_p",own code,6855618,60865254,1281821
+"threaded rom_fn_p",own code,62610,813930,31305
+"threaded rom_fn_p",runtime library,2548718,23508298,0
+"threaded rom_fn_p",QL ROM,2812308,30303400,0
+"threaded rom_fn_p",Turbo Toolkit,2196107,23345772,0
+"threaded prog_end",own code,1,10,1
+"threaded prog_end",runtime library,4,28,0
+"threaded local_float_p",own code,473525,5026650,36425
+"threaded loc_for_int_p",own code,74997,819198,5769
+"threaded b_or_int",own code,8596,85960,4298
+"threaded store_int_var_p",own code,267762,3391652,89254
+"threaded read_int",own code,1388,15268,694
+"threaded read_int",runtime library,14459,131078,0
+"threaded exit_p",own code,193448,1934480,96724
+"threaded restore_p",own code,27,360,9
+"threaded make_int_from_float",own code,401,7218,401
+"threaded make_int_from_float",runtime library,4871,44162,0
+"threaded read_float",own code,12,132,6
+"threaded read_float",runtime library,379,3422,0
+"threaded read_string",own code,706,7766,353
+"threaded read_string",runtime library,16990,160508,0
+"threaded st_str_var_1d_p",own code,58817,553408,2667
+"threaded st_str_var_1d_p",runtime library,166,1740,0
+"threaded glob_arr_int_p",own code,57019,494890,10
+"threaded sub_int_p",own code,24,228,6
+"threaded glob_arr_str_p",own code,582,5634,5
+"threaded glob_arr_fl_p",own code,94,908,1
+"threaded remember_end_p",own code,546,5460,273
+"threaded for_range_int_p",own code,30885,300106,273
+"threaded done_for_p",own code,271,1084,271
+"threaded fch_int_var_p",own code,367302,4652492,122434
+"threaded insert_int_p",own code,21188,283010,1051
+"threaded next_for_int_p",own code,10936,125764,2734
+"threaded quick_zero",own code,68776,687760,68776
+"threaded st_string_var_p",own code,2380,26428,62
+"threaded duplicate_int",own code,9,108,9
+"threaded insert_string_p",own code,360,2826,9
+"threaded return",own code,9735239,100307888,386305
+"threaded return",runtime library,826338,9009126,0
+"threaded local_int_p",own code,5333364,54222534,444447
+"threaded peek_l",own code,70,780,5
+"threaded peek_l",runtime library,119,1132,0
+"threaded fch_string_1d_p",own code,10590,121704,1326
+"threaded fch_string_1d_p",runtime library,28101,253488,0
+"threaded b_and_int",own code,180548,1805480,90274
+"threaded neq_int",own code,338340,3315642,50237
+"threaded l_a_str_1d_p",own code,162496,1564024,5078
+"threaded const_string_p",own code,275,2370,30
+"threaded const_string_p",runtime library,1063,10836,0
+"threaded poke_l",own code,96,998,5
+"threaded poke_w",own code,674754,7487454,35505
+"threaded pokes",own code,6034,55168,431
+"threaded pokes",runtime library,7272,69162,0
+"threaded peeks",own code,13716,143104,1143
+"threaded peeks",runtime library,33545,333204,0
+"threaded peek_w",own code,531245,5492830,48295
+"threaded eq_int",own code,96070,944328,14308
+"threaded geq_float",own code,575,5180,36
+"threaded l_or_float",own code,13925,177696,2603
+"threaded loc_arr_int_p",own code,882,8058,9
+"threaded short_string_p",own code,6382,64222,292
+"threaded str_len_1d_p",own code,25818,275392,4303
+"threaded extr_string_p",own code,194,1654,4
+"threaded option_string",own code,10,124,2
+"threaded option_string",runtime library,34,280,0
+"threaded len",own code,6,56,2
+"threaded neq_string",own code,5,54,1
+"threaded neq_string",runtime library,59,546,0
+"threaded neq_string",QL ROM,78,874,0
+"threaded gt_int",own code,10828,121984,1995
+"threaded less_float",own code,49,460,3
+"threaded upstring",own code,2713,48834,2713
+"threaded upstring",runtime library,40142,396808,0
+"threaded downstring",own code,42010,352366,2328
+"threaded chan_op_on",own code,720,10368,72
+"threaded print_string",own code,3744,38480,104
+"threaded b_xor_int",own code,298,2980,149
+"threaded inc_int_var_p",own code,25055,280616,5011
+"threaded extract_int_p",own code,181925,2508650,9575
+"threaded make_string_from_int",own code,405,3456,27
+"threaded make_string_from_int",QL ROM,819,11028,0
+"threaded print_slash",own code,336,2640,24
+"threaded pass_string_p",own code,14643,143748,385
+"threaded print_gosub_p",own code,72,714,3
+"threaded int_to_float",own code,15438,195548,5146
+"threaded int_to_float",runtime library,177656,1539356,0
+"threaded string_to_float",own code,36,318,3
+"threaded string_to_float",QL ROM,548,5616,0
+"threaded string_to_int",own code,60,530,5
+"threaded string_to_int",QL ROM,298,3624,0
+"threaded instr_string",own code,42983,327642,225
+"threaded dec_int_var_p",own code,19715,220808,3943
+"threaded next_repeat_p",own code,224840,2338336,44968
+"threaded l_and_float",own code,12485,146224,1832
+"threaded geq_int",own code,80,992,16
+"threaded add_int_p",own code,41888,397936,10472
+"threaded poke",own code,548,6336,32
+"threaded concat_string",own code,2488,23636,622
+"threaded add_float",own code,2976,37696,992
+"threaded add_float",runtime library,21212,208444,0
+"threaded peek",own code,1324850,13778440,132485
+"threaded power_float",own code,8958,94280,375
+"threaded power_float",QL ROM,426,6432,0
+"threaded times_float",own code,4260,41890,355
+"threaded loc_for_float_p",own code,6071,66314,467
+"threaded sub_float",own code,60,760,20
+"threaded sub_float",runtime library,1180,11722,0
+"threaded if_true_p",own code,572,5066,109
+"threaded global_int_p",own code,636,7208,212
+"threaded global_float_p",own code,396,4554,99
+"threaded global_for_int_p",own code,5,62,1
+"threaded last_global",own code,2,28,1
+"slow",own code,1432233,25780194,1432233
+"slow",runtime library,5735164,63077456,0
+"short_string",own code,75500,684500,4651
+"st_str_var_1d",own code,92718,857846,4286
+"st_str_var_1d",runtime library,14094,155986,0
+"long_float",own code,77324,1159860,38662
+"st_float_var",own code,560508,8968128,186836
+"native-block",own code,3817644,38051048,478920
+"code",own code,4,38,1
+"int_to_float",own code,208278,2638188,69426
+"int_to_float",runtime library,2488698,21768092,0
+"fch_float_var",own code,1125189,19503276,375063
+"add_float",own code,43575,551950,14525
+"add_float",runtime library,254729,2752062,0
+"eq_int",own code,5150648,50413902,763847
+"chrs",own code,13988,139880,3497
+"insert_string",own code,39,304,1
+"const_string",own code,37,350,4
+"const_string",runtime library,163,1772,0
+"sub_float",own code,7206,91276,2402
+"sub_float",runtime library,75089,763424,0
+"divide_float",own code,11046,114640,531
+"divide_float",QL ROM,39061,371316,0
+"gt_float",own code,543276,4889984,33955
+"rom_fn",own code,7056,77616,3528
+"rom_fn",runtime library,268128,2526048,0
+"rom_fn",QL ROM,501846,5406250,0
+"make_int_from_float",own code,11738,211284,11738
+"make_int_from_float",runtime library,154686,1592734,0
+"less_int",own code,846941,9233558,151770
+"store_int_var",own code,277322,3882508,138661
+"less_float",own code,810,7712,52
+"geq_int",own code,296142,3340644,54624
+"fch_int_var",own code,2188220,30635080,1094110
+"insert_int_p",own code,57584,978928,28792
+"quick_zero",own code,86296,862960,86296
+"increment4_float",own code,123315,1561990,41105
+"increment4_float",runtime library,698785,6659010,0
+"increment2_float",own code,390963,4952198,130321
+"increment2_float",runtime library,2215298,21111410,0
+"leq_float",own code,224627,2152168,14251
+"constant_int",own code,749101,8989212,749101
+"1537",own code,50820,393008,1694
+"1538",own code,56,522,2
+"1538",runtime library,27,282,0
+"fch_string_1d",own code,31317,359562,4717
+"fch_string_1d",runtime library,67480,616820,0
+"concat_string",own code,9120,86640,2280
+"gt_int",own code,284162,2948228,48841
+"neq_int",own code,1084247,11024376,167036
+"neq_float",own code,47196,529800,5784
+"times_float",own code,38474,410442,3374
+"times_float",QL ROM,8298,132112,0
+"l_or_float",own code,932962,11179578,170004
+"duplicate_int",own code,1317,15804,1317
+"extr_string",own code,13986,113664,365
+"extr_string",runtime library,32,320,0
+"neq_string",own code,1368,17784,342
+"neq_string",runtime library,17417,149766,0
+"neq_string",QL ROM,26814,301704,0
+"1532",own code,22,200,2
+"eq_string",own code,12011,132966,2476
+"eq_string",runtime library,144340,1369236,0
+"eq_string",QL ROM,347635,3573002,0
+"l_and_float",own code,543400,6453954,103401
+"mosteq_string",own code,30,324,6
+"mosteq_string",runtime library,395,3782,0
+"mosteq_string",QL ROM,500,5584,0
+"eq_float",own code,37413,440846,4420
+"geq_float",own code,105293,1037592,7193
+"make_string_from_int",own code,60,512,4
+"make_string_from_int",QL ROM,164,2416,0
+"extract_int_p",own code,453702,7712934,226851
+"string_to_int",own code,12,106,1
+"string_to_int",QL ROM,80,996,0
+"float_to_string",own code,9,162,9
+"float_to_string",runtime library,240,2310,0
+"float_to_string",QL ROM,294,4504,0
+"l_not_float",own code,18796,263610,4545
+"inc_int_var_p",own code,80358,1125012,26786
+"leq_int",own code,309857,3761198,60846
+"minus_float",own code,4903,56396,732
+"dec_int_var_p",own code,14220,199080,4740
+"increment_float",own code,156009,1976114,52003
+"increment_float",runtime library,872125,8376906,0
+"add_int_p",own code,2328,22116,582
+"minus_int_p",own code,3590,39490,1795
+"1539",own code,10615,86850,965
+"1539",QL ROM,620760,7220228,0
+"1535",own code,10164,81312,1694
+"sub_int_p",own code,112,1064,28
+"l_not_int",own code,60992,522158,15455
