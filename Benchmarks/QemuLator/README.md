@@ -1,5 +1,7 @@
 # Turbo FAST versus SB in Q-emuLator
 
+[Native calls: SB's build of Turbo's parser parses in 50.86 s, 10.4% faster than Turbo FAST's, 27 November 2026](Results/2026-11-27-native-calls/README.md)
+
 [Native IF: SB's build of Turbo's parser parses in 57.29 s, 0.5 s behind Turbo FAST's, 27 November 2026](Results/2026-11-27-native-if/README.md)
 
 [Testing a SELect variable directly: SB's parser 69.48 s, 27 November 2026](Results/2026-11-27-select-selectors/README.md)

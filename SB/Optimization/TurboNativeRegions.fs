@@ -1,9 +1,9 @@
 module TurboNativeRegions
 
 // A deliberately small, deny-by-default audit over the emitted Turbo IR. Select
-// runs of audited operations, IF TRUE/FALSE and jumps, and the labels only those
-// branches name. Calls, loops, handlers, every other label and all unlisted
-// instructions stay in P mode. The fall-through edges of every run use the
+// runs of audited operations, IF TRUE/FALSE, jumps, calls and RETurn, and the
+// labels only those records name. FOR loops, handlers, every other label and all
+// unlisted instructions stay in P mode. The fall-through edges of every run use the
 // library's own FAST/SLOW bridges; a branch between modes uses lib537's own
 // mixed-mode forms, as Turbo's code generator emits them.
 open HirTurboIrBackend
@@ -42,16 +42,20 @@ let internal nativeRomFunction (maths:Set<int>) = function
 let private ordinaryLabel label =
     label >= TurboIrLabels.firstControl && (label < TurboIrLabels.data || label > TurboIrLabels.afterLinkage)
 
-/// Labels that no record other than IF FALSE (239), a jump (242) or IF TRUE (245) names.
-/// lib537 reaches a label in either mode from either mode with these: natively, through
-/// native_to_p, or through jump_p's P-to-native form and the second entry of if_false_p and
-/// if_true_p. Such a label may therefore stand inside a native run. A label any other record
-/// names, such as a GO SUB, FOR, EXIT, ON, RESTORE or WHEN ERROR record, stays threaded.
+/// Records whose label may be defined in either mode. lib537 reaches it from either mode:
+/// - IF FALSE (239), jumps (242) and IF TRUE (245) natively, through native_to_p, or through
+///   jump_p's P-to-native form and the second entry of if_false_p and if_true_p;
+/// - GO SUB and calls (236), calls inside PRINT (356) and a REPeat's NEXT (238) through a
+///   typed label, whose bit 0 marks threaded code and which both of their templates test.
+let private flexibleReferences = set [236; 238; 239; 242; 245; 356]
+
+/// Labels that only those records name. Such a label may stand inside a native run. A label
+/// any other record names, such as a FOR, an ON, a RESTORE or a WHEN ERROR, stays threaded.
 let internal branchLabels (items:IrItem seq) =
     let pinned=System.Collections.Generic.HashSet<int>()
     for item in items do
         match item with
-        | Instruction((239|242|245),[LabelRef _],_) -> ()
+        | Instruction(op,[LabelRef _],_) when flexibleReferences.Contains op -> ()
         | Instruction(_,operands,_) -> for operand in operands do (match operand with LabelRef label -> pinned.Add label |> ignore | _ -> ())
         | LabelDef _ -> ()
     fun label -> not(pinned.Contains label)
@@ -107,6 +111,18 @@ let private saving (facts:Facts) item =
     // and jump to a label in either mode. The startup's own jumps stay threaded; the jump to the
     // linkage ends the body.
     | 239 | 242 | 245 when (match item with Instruction(_,[LabelRef label],_) -> ordinaryLabel label | _ -> false) -> Some 2
+    // GO SUB and calls, RETurn and a REPeat's NEXT. Native gosub records a native return point
+    // where gosub_p records an odd thread address; both RETurn templates test that bit, and
+    // gosub, gosub_p and both NEXT templates test the target's. The frame on the data stack is
+    // the same, so a call and its RETurn may each run in either mode.
+    | 236 -> Some 3
+    | 238 | 244 -> Some 2
+    // LOCal integer and float declarations: local_int and local_float are local_int_p and
+    // local_float_p with the vector slot patched in instead of read from the thread.
+    | 110 | 142 -> Some 2
+    // PEEK, PEEK_W, PEEK_L, POKE, POKE_W, POKE_L and the bitwise integer operators: one
+    // template for both modes, which reads nothing from the thread.
+    | 271 | 272 | 276 | 278 | 279 | 280 | 3 | 16 | 17 | 18 -> Some 2
     | _ -> None
 
 /// Checked lowering shared by straight runs and memory-counter loops.
@@ -131,7 +147,7 @@ let private completesValue opcode =
     | 1 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 20 | 111 | 112 | 118 | 143 | 144 | 150 | 320 | 334 | 1334
     | 33 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 | 46 | 47 | 53 | 54 | 55 | 224
     | 84 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 310 | 312 | 317 | 333 | 269 | 270 | 273 | 264 | 374 | 175 | 176 | 182
-    | 239 | 242 | 245 -> true
+    | 239 | 242 | 245 | 236 | 238 | 244 | 110 | 142 | 271 | 272 | 276 | 278 | 279 | 280 | 3 | 16 | 17 | 18 -> true
     | _ -> false
 
 /// Vectors bound only to the ROM resident named ABS.
@@ -186,14 +202,24 @@ let private regionBenefit facts (items:IrItem array) =
             index<-index+1
     benefit
 
+/// Every EXIT becomes a jump. lib537's exit and exit_p are the code of jump and jump_p, kept
+/// for labels that a 378 record may define again, but the code generator resolves both to the
+/// label's last definition. Neither EXIT template tests the label's mode; the code generator's
+/// jump reaches the label in either mode.
+let private exitsAsJumps (items:IrItem list) =
+    items |> List.map (function
+        | Instruction(381,[LabelRef label],_) -> Instruction(242,[LabelRef label],"EXIT as a jump")
+        | item -> item)
+
 /// Select audited native runs after HIR optimization and IR lowering. Disabled
 /// selection returns the original output unchanged, including listing comments.
 let select enabled (output: TurboIrOutput) : Result<TurboIrOutput, string list> =
     if not enabled then Ok output
     else
         let items = ResizeArray<IrItem>()
-        let facts = { Maths=mathsVectors output.Items; Ranks=ranks output.Items }
-        let branchTargets = branchLabels output.Items
+        let source = exitsAsJumps output.Items
+        let facts = { Maths=mathsVectors source; Ranks=ranks source }
+        let branchTargets = branchLabels source
         // A unit is one selectable item and the original records it replaces.
         // Only an integer ABS unit differs; threaded code keeps its records.
         let pending = ResizeArray<IrItem * IrItem list>()
@@ -218,7 +244,7 @@ let select enabled (output: TurboIrOutput) : Result<TurboIrOutput, string list> 
                     items.AddRange(pending |> Seq.skip finish |> threaded)
                 else items.AddRange(threaded pending)
                 pending.Clear()
-        for item,originals in units output.Items do
+        for item,originals in units source do
             match item with
             | Instruction _ when body && not sourceNative && (saving facts item).IsSome ->
                 pending.Add((item,originals))

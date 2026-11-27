@@ -855,14 +855,31 @@ let pinnedLabelModes = [|
             yield TestCaseData(hir,native,registers).SetName($"Labels other records name (HIR {hir}, native {native}, registers {registers})") |]
 
 [<TestCaseSource(nameof pinnedLabelModes)>]
-let ``labels that GO SUB, FOR, REPeat, EXIT and ON name stay threaded`` (hir:bool,native:bool,registers:bool) =
-    // The code at each label is native integer work, so only the label's other references keep
-    // it threaded: their P templates cannot enter native code.
+let ``labels that FOR and ON name stay threaded`` (hir:bool,native:bool,registers:bool) =
+    // The code at each label is native integer work. GO SUB, a REPeat's NEXT and its EXIT reach
+    // a label in either mode, so theirs may be native; FOR's and ON's P templates cannot enter
+    // native code, so only those references keep their labels threaded.
     let source = "10 x%=1 : y%=2 : z%=x%+y% : GO SUB 100 : PRINT z%;\n15 FOR i%=1 TO 3 : z%=z%+i% : END FOR i%\n20 REPeat r\n30 x%=x%+1 : y%=y%+x%\n40 IF x%>4 THEN EXIT r\n50 IF x%=3 THEN NEXT r\n60 z%=z%+y%\n70 END REPeat r\n80 ON x%-3 GO TO 200,300\n90 STOP\n100 z%=z%*2 : y%=z%+1 : RETurn\n200 PRINT \"wrong\" : STOP\n300 z%=z%+x% : y%=y%-z% : PRINT z%;y%\n310 STOP"
     withCompiledProgramMode hir [(if native then "--native-regions" else "--no-native-regions");(if registers then "--regalloc" else "--no-regalloc")] ".bas" source (fun executable ->
         let result=run 2000000L executable
         Assert.That(result.ExitCode, Is.Zero)
         Assert.That(result.Output, Is.EqualTo("642-21\n")))
+
+let nativeCallModes = [|
+    for hir in [false;true] do
+        for native,registers in [false,false;true,false;true,true] do
+            yield TestCaseData(hir,native,registers).SetName($"Native calls, LOCal, REPeat and PEEK/POKE (HIR {hir}, native {native}, registers {registers})") |]
+
+[<TestCaseSource(nameof nativeCallModes)>]
+let ``calls, returns, LOCal, REPeat and PEEK/POKE give the same results in native code`` (hir:bool,native:bool,registers:bool) =
+    // Procedures with LOCal integers, a function returning a LOCal float, integer recursion, a
+    // REPeat with NEXT and EXIT, POKE_W and PEEK_W at free memory, and &&. Calls inside PRINT
+    // stay threaded and reach callees that may be native. The test CPU has no ROM floating point.
+    let source = "10 POKE_W 983040,0 : total%=0\n20 FOR i%=1 TO 4 : add i% : END FOR i%\n30 r%=0\n40 REPeat r\n50 r%=r%+1 : IF r%=2 THEN NEXT r\n60 IF r%>5 THEN EXIT r\n70 total%=total%+twice%(r%)\n80 END REPeat r\n90 POKE_W 983040,total% : x%=PEEK_W(983040) : y%=x% && 15\n100 PRINT total%;\":\";x%;\":\";fact%(5);\":\";PEEK(983041);\":\";y%\n110 STOP\n200 DEFine PROCedure add(n%)\n210 LOCal t%\n220 t%=n%*n% : total%=total%+t%\n230 END DEFine\n300 DEFine FuNction twice%(k%)\n310 LOCal u\n320 u=k%*2\n330 RETurn u\n340 END DEFine\n400 DEFine FuNction fact%(m%)\n410 IF m%<=1 THEN RETurn 1\n420 RETurn m%*fact%(m%-1)\n430 END DEFine"
+    withCompiledProgramMode hir [(if native then "--native-regions" else "--no-native-regions");(if registers then "--regalloc" else "--no-regalloc")] ".bas" source (fun executable ->
+        let result=run 2000000L executable
+        Assert.That(result.ExitCode, Is.Zero)
+        Assert.That(result.Output, Is.EqualTo("56:56:120:56:8\n")))
 
 [<Test>]
 let ``a DEBUG_LEVEL at or above DEBUG keeps the lines`` () =

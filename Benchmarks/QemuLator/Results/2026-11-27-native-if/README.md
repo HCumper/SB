@@ -65,7 +65,8 @@ cause is found, the estimate flatters SB by about 3% against Turbo FAST.
 Switching and threaded dispatch still cost 82.2 M cycles. SB leaves native code 555,453
 times, most often before `return` (24%), a loop's `exit` (15%), `gosub` (14%),
 `next_repeat` (8%) and `PEEK`/`POKE` (20%). The full attribution is in
-[comparison.txt](comparison.txt).
+[comparison.txt](comparison.txt). [Native calls](../2026-11-27-native-calls/README.md), the
+same day, removed most of these exits: SB's parser then parsed in 50.86 s.
 
 ## The change
 

@@ -1,0 +1,200 @@
+[
+  {
+    "Benchmark": "integer_arithmetic",
+    "Tag": "b00",
+    "OriginalSourceUnchanged": true,
+    "OrdinaryExecutableIdentical": true,
+    "ExecutableSha256": "EA3DCC641C8F70285556BCEA03126274A79E9F94FC1278A41334A8E87324196B",
+    "ReferenceSha256": "EA3DCC641C8F70285556BCEA03126274A79E9F94FC1278A41334A8E87324196B",
+    "Coverage": {
+      "NativeForSelected": 1,
+      "NativeForRejected": 1,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 4,
+      "ProvenArrayAccesses": 0
+    },
+    "ReferenceCoverage": {
+      "NativeForSelected": 1,
+      "NativeForRejected": 1,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 4,
+      "ProvenArrayAccesses": 0
+    }
+  },
+  {
+    "Benchmark": "sieve",
+    "Tag": "b01",
+    "OriginalSourceUnchanged": true,
+    "OrdinaryExecutableIdentical": true,
+    "ExecutableSha256": "9AA7F0CF6DA22478E6A1F2C2E6BEBB130C4F62BEB595F8DB4FA5FC67834E277A",
+    "ReferenceSha256": "9AA7F0CF6DA22478E6A1F2C2E6BEBB130C4F62BEB595F8DB4FA5FC67834E277A",
+    "Coverage": {
+      "NativeForSelected": 3,
+      "NativeForRejected": 2,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 1,
+      "ProvenArrayAccesses": 6
+    },
+    "ReferenceCoverage": {
+      "NativeForSelected": 3,
+      "NativeForRejected": 2,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 1,
+      "ProvenArrayAccesses": 6
+    }
+  },
+  {
+    "Benchmark": "matrix_multiply",
+    "Tag": "b02",
+    "OriginalSourceUnchanged": true,
+    "OrdinaryExecutableIdentical": true,
+    "ExecutableSha256": "E67B0AEB583384FD19F1F3887FFE65918EAB88D6333568BD05138720E51A546E",
+    "ReferenceSha256": "E67B0AEB583384FD19F1F3887FFE65918EAB88D6333568BD05138720E51A546E",
+    "Coverage": {
+      "NativeForSelected": 3,
+      "NativeForRejected": 5,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 7,
+      "ProvenArrayAccesses": 6
+    },
+    "ReferenceCoverage": {
+      "NativeForSelected": 3,
+      "NativeForRejected": 5,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 7,
+      "ProvenArrayAccesses": 6
+    }
+  },
+  {
+    "Benchmark": "string_operations",
+    "Tag": "b03",
+    "OriginalSourceUnchanged": true,
+    "OrdinaryExecutableIdentical": true,
+    "ExecutableSha256": "09AA05EF2B55A523BE9764B86CA73E954F05BBCCA351265926E62B6CC39870AF",
+    "ReferenceSha256": "09AA05EF2B55A523BE9764B86CA73E954F05BBCCA351265926E62B6CC39870AF",
+    "Coverage": {
+      "NativeForSelected": 0,
+      "NativeForRejected": 1,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 0,
+      "ProvenArrayAccesses": 0
+    },
+    "ReferenceCoverage": {
+      "NativeForSelected": 0,
+      "NativeForRejected": 1,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 0,
+      "ProvenArrayAccesses": 0
+    }
+  },
+  {
+    "Benchmark": "float_polynomial",
+    "Tag": "b04",
+    "OriginalSourceUnchanged": true,
+    "OrdinaryExecutableIdentical": true,
+    "ExecutableSha256": "66D72B793A62B975BB25E8C65FFF79B82AA9BCF72DCF992272358E33F74B4329",
+    "ReferenceSha256": "66D72B793A62B975BB25E8C65FFF79B82AA9BCF72DCF992272358E33F74B4329",
+    "Coverage": {
+      "NativeForSelected": 0,
+      "NativeForRejected": 1,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 0,
+      "ProvenArrayAccesses": 0
+    },
+    "ReferenceCoverage": {
+      "NativeForSelected": 0,
+      "NativeForRejected": 1,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 0,
+      "ProvenArrayAccesses": 0
+    }
+  },
+  {
+    "Benchmark": "float_transcendentals",
+    "Tag": "b05",
+    "OriginalSourceUnchanged": true,
+    "OrdinaryExecutableIdentical": true,
+    "ExecutableSha256": "9943D4ED520D8DEBC307C58F0B4AA02A443CC7DAC080E0FBA50A48B9E7450F8C",
+    "ReferenceSha256": "9943D4ED520D8DEBC307C58F0B4AA02A443CC7DAC080E0FBA50A48B9E7450F8C",
+    "Coverage": {
+      "NativeForSelected": 0,
+      "NativeForRejected": 1,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 2,
+      "ProvenArrayAccesses": 0
+    },
+    "ReferenceCoverage": {
+      "NativeForSelected": 0,
+      "NativeForRejected": 1,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 2,
+      "ProvenArrayAccesses": 0
+    }
+  },
+  {
+    "Benchmark": "eight_queens",
+    "Tag": "b06",
+    "OriginalSourceUnchanged": true,
+    "OrdinaryExecutableIdentical": true,
+    "ExecutableSha256": "31A9AEC13C23E7D5B2EBEB4E1D39045C475B546B0CCF34CD997E05893D86C206",
+    "ReferenceSha256": "31A9AEC13C23E7D5B2EBEB4E1D39045C475B546B0CCF34CD997E05893D86C206",
+    "Coverage": {
+      "NativeForSelected": 4,
+      "NativeForRejected": 2,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 7,
+      "ProvenArrayAccesses": 23
+    },
+    "ReferenceCoverage": {
+      "NativeForSelected": 4,
+      "NativeForRejected": 2,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 7,
+      "ProvenArrayAccesses": 23
+    }
+  },
+  {
+    "Benchmark": "route_planner",
+    "Tag": "b07",
+    "OriginalSourceUnchanged": true,
+    "OrdinaryExecutableIdentical": true,
+    "ExecutableSha256": "196E5058DA7495FF82F80BCC7EEBDDCC0BEE104991357A6327A0E50F9CDD99C7",
+    "ReferenceSha256": "196E5058DA7495FF82F80BCC7EEBDDCC0BEE104991357A6327A0E50F9CDD99C7",
+    "Coverage": {
+      "NativeForSelected": 5,
+      "NativeForRejected": 5,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 6,
+      "ProvenArrayAccesses": 18
+    },
+    "ReferenceCoverage": {
+      "NativeForSelected": 5,
+      "NativeForRejected": 5,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 6,
+      "ProvenArrayAccesses": 18
+    }
+  },
+  {
+    "Benchmark": "concordance",
+    "Tag": "b08",
+    "OriginalSourceUnchanged": true,
+    "OrdinaryExecutableIdentical": true,
+    "ExecutableSha256": "DD31A6376BCDDAC842B6BAE459BBA54149FDD902369EAE61187541AC80DFEA29",
+    "ReferenceSha256": "DD31A6376BCDDAC842B6BAE459BBA54149FDD902369EAE61187541AC80DFEA29",
+    "Coverage": {
+      "NativeForSelected": 0,
+      "NativeForRejected": 4,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 3,
+      "ProvenArrayAccesses": 0
+    },
+    "ReferenceCoverage": {
+      "NativeForSelected": 0,
+      "NativeForRejected": 4,
+      "ArithmeticProofsEnabled": true,
+      "ProvenExpressions": 3,
+      "ProvenArrayAccesses": 0
+    }
+  }
+]

@@ -1,0 +1,15 @@
+{
+  "PowerThrottling": "execution speed and timer resolution disabled",
+  "ProcessorAffinity": "0xFFFF",
+  "PriorityClass": "High",
+  "ProcessId": 52536,
+  "Executable": "C:\\Program Files (x86)\\Q-emuLator\\QemuLator.exe",
+  "CommandLine": "\"C:\\Program Files (x86)\\Q-emuLator\\QemuLator.exe\" \"C:\\Source\\codex-workspace\\.scratch\\sb-native-calls-goldcard\\run-a\\benchmark.QCF\"",
+  "CreationDateUtc": "2026-11-27T18:46:30.8721240Z",
+  "WindowStyle": "Hidden",
+  "Config": "C:\\Source\\codex-workspace\\.scratch\\sb-native-calls-goldcard\\run-a\\benchmark.QCF",
+  "ConfigSha256": "57AEDBCD1C95E7D80322BCF4E2DF83600C3D50482053BBAE0C3B581AE4687A14",
+  "Speed": "GoldCard",
+  "FullSuiteCompletedBeforeLaunch": true,
+  "CompilerSha256": "2DCA56F69C5C4D1C879764118A1382FB8C07F106208A8CE729F14E760130FFC2"
+}

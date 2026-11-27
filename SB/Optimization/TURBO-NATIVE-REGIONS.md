@@ -34,10 +34,12 @@ Numeric array loads and stores use shared checked native helpers (1111/1112
 and 1143/1144), with eight-byte call sites. See
 [compact numeric arrays](TURBO-NATIVE-ARRAYS.md) for bounds, alias, stack and error
 semantics. String operations, floating arithmetic, allocation, ROM routines,
-calls, returns, loops, handlers and retry markers also remain threaded pending
-separate audits. IF TRUE, IF FALSE and jumps join a run, as do the labels only
-they name; see [IF, jumps and labels](#if-jumps-and-labels). Every other label
-stays threaded, and every selected run returns to threaded execution before an
+FOR loops, handlers and retry markers also remain threaded pending separate
+audits. IF TRUE, IF FALSE and jumps join a run, as do the labels only branches
+name; see [IF, jumps and labels](#if-jumps-and-labels). So do calls, returns,
+LOCal declarations, a REPeat's NEXT, EXIT, and PEEK and POKE; see
+[calls, returns and LOCal](#calls-returns-and-local). Every other label stays
+threaded, and every selected run returns to threaded execution before an
 unsupported instruction. Startup, DATA, linkage and resident-name records are
 unchanged.
 
@@ -45,7 +47,8 @@ unchanged.
 
 A run continues through IF FALSE (239), IF TRUE (245) and jumps (242), using
 the native templates Turbo FAST compiles every branch with. It also continues
-through a label that no record other than these three names. Such a label is
+through a label that only branches name: these three, and the calls and NEXT
+[below](#calls-returns-and-local). Such a label is
 then defined in native code, so the branches to it from the run stay native,
 and [fused conditions](TURBO-NATIVE-CONDITIONS.md) test and branch in one step.
 Branches between the modes use lib537's own mixed-mode forms, which Turbo's
@@ -58,9 +61,9 @@ code generator already emits:
 | threaded IF | native | `if_false_p` or `if_true_p` entered at its second test, which jumps natively |
 | threaded jump | native | the thread word for `p_to_native`, followed by the label |
 
-A label that a GO SUB, FOR, NEXT or EXIT of a REPeat, ON, RESTORE or WHEN ERROR
-record names stays threaded, because those P templates cannot enter native
-code. A run that ends at a label, before threaded code, leaves the label
+A label that a FOR, ON, RESTORE or WHEN ERROR record names stays threaded,
+because those P templates cannot enter native code. A run that ends at a label,
+before threaded code, leaves the label
 threaded too, as it leaves a trailing operand. The startup's jumps, and the
 body's last jump to the linkage, stay threaded.
 
@@ -73,6 +76,45 @@ jumps and IF TRUE always does. Turbo's own builds never branch from threaded
 code to a native label, so this never showed. SB's code generator uses byte 12.
 Byte-for-byte comparisons with the genuine generator therefore hold only for
 streams without such branches.
+
+## Calls, returns and LOCal
+
+A run also continues through these records, each with the native template
+Turbo FAST uses:
+
+- **GO SUB and calls (236).** Native `gosub` records its own end as the return
+  point; `gosub_p` records the thread address plus one. Both test bit 0 of the
+  target's typed label and enter it in its own mode, and both build the same
+  frame on the data stack. A routine's entry may therefore be in either mode,
+  whichever mode its callers are in.
+- **RETurn (244).** `return` and `return_p` unwind the same frame and both test
+  bit 0 of the return point, so either returns to a caller in either mode.
+- **A REPeat's NEXT (238).** `next_repeat` and `next_repeat_p` also test their
+  typed label's bit 0.
+- **EXIT (381).** lib537's `exit` and `exit_p` are the code of `jump` and
+  `jump_p`, kept for labels that a 378 record may define again, such as a FOR's
+  end. The code generator resolves both to the label's last definition, but
+  neither EXIT template tests the label's mode. Every EXIT therefore becomes a
+  jump (242) when native regions are selected, and the code generator's jump
+  reaches the label in either mode.
+- **LOCal integers and floats (110, 142).** `local_int` and `local_float` are
+  `local_int_p` and `local_float_p` with the vector slot patched in. LOCal FOR
+  variables (102, 134) stay threaded: their native and P templates store
+  different default NEXT addresses.
+- **PEEK, PEEK_W, PEEK_L, POKE, POKE_W, POKE_L and the bitwise integer
+  operators (271, 272, 276, 278, 279, 280, 3, 16, 17, 18).** Each has one
+  template for both modes, which reads nothing from the thread.
+
+Calls inside PRINT and INPUT (356) stay threaded, but `print_gosub` tests its
+label's bit 0 too, so the labels of every call may be native. Native leaves,
+fused conditions and register-pinned FOR loops never span a call: a call ends
+a leaf like any other unsupported record.
+
+Native templates are larger than thread words. A native `gosub` is 62 bytes
+and `return` 58, against 6 and 2, so programs with many calls grow: SB's build
+of Turbo's parser went from 135,880 to 256,790 bytes. lib537 scans the whole
+compiled program for its `((TZ>>` marker at startup, so startup takes longer
+in proportion.
 
 ## Floating arithmetic and ROM maths functions
 

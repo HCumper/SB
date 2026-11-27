@@ -1,0 +1,89 @@
+Estimated cycles against measured parse time
+  parser               instructions         cycles measured s   cycles/s
+  turbo-brief           147,337,392  1,541,892,312     107.97     14.28M
+  sb-threaded           128,084,786  1,387,929,392      94.60     14.67M
+  turbo-fast            119,391,478  1,246,336,576      88.61     14.06M
+  sb-full               117,461,983  1,255,928,468      87.27     14.39M
+  sb-ii-jj              110,732,369  1,187,021,450      82.66     14.36M
+  turbo-brief-header     99,462,573  1,074,265,620      74.82     14.36M
+  parser-task            99,312,705  1,072,843,778      74.73     14.36M
+  sb-header              97,358,436  1,030,829,016      73.46     14.03M
+  turbo-fast-header      73,297,180    798,577,044      56.78     14.06M
+  median 14.36M cycles per second, range 14.03-14.67M
+
+SB 679.2M cycles, Turbo FAST 798.6M: gap -119.4M, -8.3 s at the measured rate (measured gap -5.9 s)
+
+Where the cycles run (M cycles)
+  own code              501.5    621.3   -119.8
+  runtime library       103.9    109.3     -5.5
+  QL ROM                 50.1     44.6     +5.5
+  Turbo Toolkit          23.7     23.3     +0.3
+  Toolkit II ROM          0.0      0.0     +0.0
+  heap                    0.0      0.0     +0.0
+  Runtime library, ROM and Toolkit time is charged below to the template that called it.
+
+The gap by kind of work (M cycles; seconds at the measured rate)
+                                                          SB    FAST     gap      s
+  switching between native and threaded code             3.3     0.0    +3.3  +0.23
+  threaded dispatch after each template                  2.6     0.0    +2.6  +0.18
+  strings                                                4.2     3.1    +1.0  +0.07
+  SELect selector copies declared LOCal (SB only)        0.0     0.0    +0.0  +0.00
+  startup and other                                      6.0     7.4    -1.5  -0.10
+  calls, returns, LOCal and resident routines          270.2   271.8    -1.5  -0.11
+  straight-line work (variables, arrays, arithmetic)   314.6   339.9   -25.3  -1.76
+  conditions and branches                               78.3   176.3   -98.0  -6.83
+  total                                                679.2   798.6  -119.4  -8.32
+
+SELect copies: 0 declarations, run 0 times: 0.0M cycles declaring and 0.0M unwinding at 86 cycles a local.
+
+SB leaves native code 45,866 times; the threaded record that follows:
+  fch_float_var       16,329  35.6%
+  fch_int_var         14,549  31.7%
+  constant_int         4,913  10.7%
+  downstring           2,310   5.0%
+  upstring             2,253   4.9%
+  peeks                1,142   2.5%
+  next_for_int           935   2.0%
+  str_len_1d             868   1.9%
+  mark_stack             721   1.6%
+  loc_for_float          467   1.0%
+
+Largest differences by template (M cycles, inclusive; executions)
+  extract_int          SB     8.0 (  236,426)  FAST    59.9 (  236,426)    -51.8
+  array-helper         SB    45.6 (        0)  FAST     0.0 (        0)    +45.6
+  native-condition     SB    45.4 (  799,421)  FAST     0.0 (        0)    +45.4
+  fch_int_var          SB    14.5 (  511,432)  FAST    54.2 (1,936,432)    -39.7
+  if_false             SB    18.5 (  413,527)  FAST    53.8 (1,272,336)    -35.3
+  mosteq_int           SB     0.0 (        0)  FAST    29.6 (  447,809)    -29.6
+  native-block         SB    18.3 (  210,041)  FAST     0.0 (        0)    +18.3
+  constant_int         SB     3.7 (  304,758)  FAST    15.2 (1,265,694)    -11.5
+  neq_int              SB     4.3 (   64,483)  FAST    14.3 (  217,273)    -10.1
+  divide_int           SB     0.0 (        0)  FAST     9.7 (   50,014)     -9.7
+  1539                 SB     7.3 (      965)  FAST     0.0 (        0)     +7.3
+  store_int_var        SB     9.1 (  324,372)  FAST    15.9 (  569,171)     -6.9
+  insert_int           SB     1.1 (   29,843)  FAST     7.6 (   29,843)     -6.6
+  int_to_float         SB    26.1 (   74,568)  FAST    32.5 (  103,400)     -6.4
+  less_int             SB     3.4 (   55,024)  FAST     9.2 (  151,770)     -5.9
+  eq_int               SB    14.9 (  225,220)  FAST    20.3 (  307,466)     -5.4
+  rom_fn               SB    86.0 (   34,833)  FAST    90.9 (   37,278)     -5.0
+  rom_proc             SB     4.1 (      819)  FAST     0.8 (      239)     +3.3
+  add_int              SB     0.0 (      960)  FAST     2.9 (  104,275)     -2.9
+  slow                 SB     2.8 (   45,866)  FAST     0.0 (        4)     +2.8
+  gt_int               SB     0.5 (    7,820)  FAST     3.1 (   50,836)     -2.6
+  dispatch             SB     2.6 (  117,218)  FAST     0.0 (      318)     +2.6
+  exit                 SB     0.0 (        0)  FAST     2.5 (   96,724)     -2.5
+  sub_int              SB     0.0 (       34)  FAST     2.3 (   83,404)     -2.3
+
+Routines with the largest gap (M cycles), of 255 called routines
+  LITGEN                   SB     4.9  FAST     1.7     +3.1
+  DECODE_NUMLIT            SB    20.8  FAST    19.9     +0.9
+  TYPE_OFFSET%             SB    11.3  FAST    10.7     +0.6
+  PUT_BLOCKER              SB    12.5  FAST    12.1     +0.3
+  CLOSE_ALL_GLOBALS        SB     5.5  FAST     5.3     +0.2
+  SUBSTITUTE_MANIFEST      SB     5.9  FAST     5.7     +0.2
+  PARSE_FNS                SB     4.7  FAST     4.6     +0.1
+  IDENT_CLASS              SB     4.8  FAST     4.6     +0.1
+  PARSE_DIRECTIVE          SB     5.6  FAST     5.5     +0.1
+  CODEGEN_STR              SB     1.0  FAST     0.9     +0.1
+  PARSE_KEY_REMARK         SB     2.2  FAST     2.1     +0.1
+  SEP_TYPE$                SB     1.2  FAST     1.2     +0.0
