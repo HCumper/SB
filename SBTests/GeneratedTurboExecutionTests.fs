@@ -768,6 +768,10 @@ let turboDialectPrograms = [|
     // REMAINDER: Set_ref keeps ref only for such clauses (P 27406-27438).
     "10 FOR t%=1 TO 4 : FOR u%=1 TO 2 : s t%,u%\n20 PRINT\n30 STOP\n100 DEFine PROCedure s(t%,u%)\n110 r=1\n120 SELect ON t%\n130 =1,2\n140 =3\n150 SELect ON u%\n160 =1\n170 =REMAINDER :r=0\n180 END SELect\n190 =REMAINDER :r=0\n200 END SELect\n210 PRINT r;\n220 END DEFine",
         "11111000\n"
+    // A routine selecting on a global, as Getsym selects on token (P 24858): each clause
+    // reads the variable itself.
+    "10 FOR t%=0 TO 5 : token%=t% : g\n20 PRINT\n30 STOP\n100 DEFine PROCedure g\n110 SELect ON token%\n120 =0 : PRINT \"zero\";\n130 =1 TO 3,5 : PRINT \"low\";\n140 =REMAINDER : PRINT \"other\";\n150 END SELect\n160 END DEFine",
+        "zerolowlowlowotherlow\n"
     // The separator after '#n' only ends the channel, whatever it is (Decode_Print_Input,
     // P 21758-21762): PRINT #1\\"a" starts one new line, as Turbo's Warning prints.
     "10 PRINT #1\\\\\"a\" : PRINT #1,\"b\" : PRINT #1;\"c\" : PRINT #1!\"d\"\n20 STOP",
@@ -797,6 +801,22 @@ let ``Turbo dialect constructs compile as Turbo compiles them`` (index:int,hir:b
         let result=run 2000000L executable
         Assert.That(result.ExitCode, Is.Zero)
         Assert.That(result.Output, Is.EqualTo(expected)))
+
+// A clause value that calls a function tests the selector's value from the start of the
+// SELect, even when the function assigns it: here f sets k to 5, a global in s and t's LOCal in
+// t, and both still match =3.
+let selectCallModes = [|
+    for hir in [false;true] do
+        for native,registers in [false,false;true,false;true,true] do
+            yield TestCaseData(hir,native,registers).SetName($"SELect with a call in a clause value (HIR {hir}, native {native}, registers {registers})") |]
+
+[<TestCaseSource(nameof selectCallModes)>]
+let ``a clause value's call cannot change what SELect tests`` (hir:bool,native:bool,registers:bool) =
+    let source = "10 k=3 : s : t\n20 PRINT k\n30 STOP\n100 DEFine PROCedure s\n110 SELect ON k\n120 =f : PRINT \"f\";\n130 =3 : PRINT \"three\";\n140 END SELect\n150 END DEFine\n200 DEFine PROCedure t\n210 LOCal k\n220 k=3\n230 SELect ON k\n240 =f : PRINT \"f\";\n250 =3 : PRINT \"three\";\n260 END SELect\n270 END DEFine\n300 DEFine FuNction f\n310 k=5 : RETurn 5\n320 END DEFine"
+    withCompiledProgramMode hir [(if native then "--native-regions" else "--no-native-regions");(if registers then "--regalloc" else "--no-regalloc");"--turbo-arguments"] ".bas" source (fun executable ->
+        let result=run 2000000L executable
+        Assert.That(result.ExitCode, Is.Zero)
+        Assert.That(result.Output, Is.EqualTo("threethree5\n")))
 
 [<Test>]
 let ``a DEBUG_LEVEL at or above DEBUG keeps the lines`` () =

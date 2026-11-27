@@ -1,12 +1,13 @@
 """Compare the emulated profiles of SB's and Turbo FAST's parsers and report where SB's cycles go.
 
-Usage: python compare-profiles.py <runs dir> <mapped dir> <maps dir> <runtime-map.json>
+Usage: python compare-profiles.py <runs dir> <mapped dir> <maps dir> <runtime-map.json> [SB parse s]
 
 <runs dir> holds one Profile-Parser.fsx run per timed parser (summary.json), <mapped dir> the
 runs of sb-header and turbo-fast-header made with code maps (owners.csv, ir-records.csv,
 pc-counts.csv), and <maps dir> their maps (sb-header.segments.json and .records.tsv, and the
 same for turbo-fast-header). Cycles are the profiler's 68000 estimate. Seconds use the measured
 GoldCard rate the nine timed parsers give (estimated cycles over measured parse seconds).
+[SB parse s] is the mapped SB build's measured parse time, 73.46 s by default.
 """
 import bisect, collections, csv, json, pathlib, re, statistics, sys
 
@@ -50,8 +51,9 @@ sb, sb_regions = owners("sb-header")
 fast, fast_regions = owners("turbo-fast-header")
 sb_total, fast_total = sum(sb_regions.values()), sum(fast_regions.values())
 gap = sb_total - fast_total
+sb_seconds = float(sys.argv[5]) if len(sys.argv) > 5 else measured["sb-header"]
 print(f"SB {sb_total / M:.1f}M cycles, Turbo FAST {fast_total / M:.1f}M: gap {gap / M:.1f}M, "
-      f"{gap / rate:.1f} s at the measured rate (measured gap {73.46 - 56.781:.1f} s)\n")
+      f"{gap / rate:.1f} s at the measured rate (measured gap {sb_seconds - measured['turbo-fast-header']:.1f} s)\n")
 print("Where the cycles run (M cycles)")
 for region in sorted(set(sb_regions) | set(fast_regions), key=lambda r: -sb_regions[r]):
     if sb_regions[region] or fast_regions[region]:
@@ -64,6 +66,11 @@ sb_dynamic = {int(r["irOffset"]): (int(r["cycles"]), int(r["entries"])) for r in
 select_declarations = [(o, t) for o, _, t in sb_records if "__SB_SELECT" in t and t.split()[0] in ("110", "142", "102", "134")]
 select_cycles = sum(sb_dynamic.get(o, (0, 0))[0] for o, _ in select_declarations)
 select_runs = sum(sb_dynamic.get(o, (0, 0))[1] for o, _ in select_declarations)
+# A declaration's IR record includes the dispatch that ends its template, which the dispatch row
+# already counts.
+dispatch = next(r for r in csv.DictReader(open(mapped / "sb-header" / "owners.csv"))
+                if r["owner"] == "threaded dispatch" and r["region"] == "own code")
+select_cycles -= select_runs * int(dispatch["cycles"]) / int(dispatch["entries"])
 # return's forget_local1 loop, per local unwound, from the per-instruction counts.
 segments = json.loads((maps / "sb-header.segments.json").read_text())
 ret = next(s for s in segments if s["Kind"] == "shared-P:244")

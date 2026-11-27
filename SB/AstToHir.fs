@@ -423,9 +423,23 @@ let rec private lowerSelectClauses selector (clauses: LoweredSelectClause list) 
             lowerSelectClauses selector tail
             |> map (fun rest -> [If(lowerSelectClauseCondition clause.Position selector ranges, body, (if rest.IsEmpty then None else Some rest), clause.Position)])
 
-let private captureSelector ctx pos selector =
+/// True when evaluating the expression may call a function, which can assign a variable.
+let rec private mayCall expr =
+    match expr with
+    | CallFunc _ -> true
+    | ReadArrayElem(_, indexes, _, _) | DynamicReadArrayElem(_, indexes, _, _) -> List.exists mayCall indexes
+    | ReadStringChar(_, inner, _, _) | DynamicReadStringChar(_, inner, _, _) | Unary(_, inner, _, _) -> mayCall inner
+    | Binary(_, left, right, _, _) -> mayCall left || mayCall right
+    | Literal _ | ReadVar _ | DynamicReadVar _ | Missing _ -> false
+
+/// The selector each clause tests, and the statements that save it first. A plain variable is
+/// read again by each clause, as SuperBASIC's SELect ON and Turbo read it: only clause values run
+/// between two reads, and without a function call none of them can assign it. A copy would cost
+/// a LOCal declaration on every call of the routine and its unwinding at RETurn.
+let private captureSelector ctx pos selector ranges =
     match selector with
     | Literal _ -> [], selector
+    | ReadVar _ | DynamicReadVar _ when not (List.exists mayCall ranges) -> [], selector
     | _ ->
         let index = ctx.NextGeneratedId.Value
         ctx.NextGeneratedId.Value <- index + 1
@@ -957,7 +971,8 @@ let rec private lowerStmt ctx stmt =
             |> map (fun (loweredRanges, loweredBody) -> { Ranges = loweredRanges; Body = loweredBody; Position = clausePos })
         zip (lowerExpr ctx selector) (groups |> List.map lowerClause |> collectResults)
         |> bind (fun (loweredSelector, loweredClauses) ->
-            let prefix, saved = captureSelector ctx pos loweredSelector
+            let ranges = loweredClauses |> List.collect (fun clause -> clause.Ranges)
+            let prefix, saved = captureSelector ctx pos loweredSelector ranges
             lowerSelectClauses saved loweredClauses |> map (fun body -> prefix @ body))
     | WhenStmt(pos, condition, body) ->
         let loweredCondition =

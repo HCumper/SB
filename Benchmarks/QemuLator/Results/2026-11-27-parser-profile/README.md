@@ -10,9 +10,9 @@ makes of `SELect` selectors:**
 |---|---:|---:|---:|---:|
 | Switching between native and threaded code | 100.3 | 0 | +100.3 | +7.0 |
 | Threaded dispatch after each template | 84.4 | 0 | +84.3 | +5.9 |
-| `SELect` selector copies declared LOCal | 53.7 | 0 | +53.7 | +3.7 |
+| `SELect` selector copies declared LOCal | 48.5 | 0 | +48.5 | +3.4 |
 | Conditions and branches | 189.4 | 176.3 | +13.1 | +0.9 |
-| Calls, returns, LOCal and resident routines | 274.7 | 271.8 | +3.0 | +0.2 |
+| Calls, returns, LOCal and resident routines | 279.9 | 271.8 | +8.1 | +0.6 |
 | Straight-line work (variables, arrays, arithmetic) | 320.4 | 339.9 | −19.5 | −1.4 |
 | Strings, startup and other | 7.9 | 10.5 | −2.6 | −0.2 |
 | **Total** | **1,030.8** | **798.6** | **+232.3** | **+16.2** |
@@ -113,7 +113,8 @@ there against Turbo's 150. Turbo tests the variable itself (`fch_int_var TOKEN` 
   - SB evaluates a clause's list of values as a full `OR` chain (`l_or_float`, 172,607 runs
     against Turbo's 57,186), where Turbo branches on the first match (`if_true`).
   - The threaded `if_false_p` costs 47.5 cycles against FAST's 42.3.
-- Calls and returns are level, apart from threaded `return` and the `SELect` copies.
+- Calls and returns, apart from the `SELect` copies, cost 8 M cycles more, mostly in threaded
+  `return`.
 - Straight-line work is 19.5 M cycles cheaper in SB:
   - Register allocation leaves 1,216,544 integer variable fetches against Turbo's 1,936,432.
   - Array reads go through SB's helpers (43.9 M cycles with their callers) instead of
@@ -134,8 +135,9 @@ The next largest gaps are:
 
 Not done here; estimates from the counts above:
 
-- **Not copying a plain-variable selector** would remove the 54 M cycles (3.7 s) of LOCal
-  declarations and unwinding, and the stores to the copies.
+- **Not copying a plain-variable selector** would remove the 48.5 M cycles (3.4 s) of LOCal
+  declarations and unwinding, their dispatches and the stores to the copies.
+  [Done the same day](../2026-11-27-select-selectors/README.md): 58.0 M cycles fewer.
 - **Native `IF`.** Comparing and branching in native code without leaving the region, as fused
   conditions already do inside native loops, would save most of 70 cycles on each of about a
   million `if_false` exits. It would also save the 66-cycle float Boolean (`eq_int`) that each

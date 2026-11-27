@@ -1,0 +1,10 @@
+Turbo IR warning: line 1 (1:2): Turbo directive 'TURBO_objfil"mdv1_p509t"' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 2 (2:2): Turbo directive 'TURBO_repfil"mdv1_p509_report"' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 3 (3:2): Turbo directive 'TURBO_optim2' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 4 (4:2): Turbo directive 'TURBO_model">"' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 5 (5:2): Turbo directive 'TURBO_diags0' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 9 (9:2): Turbo directive 'TURBO_buffersz200' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 10 (10:3): Turbo directive 'TURBO_list0' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 11 (11:3): Turbo directive 'TURBO_struct1' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 12 (12:3): Turbo directive 'TURBO_taskn"Turbo 5.09"' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 13 (13:3): Turbo directive 'TURBO_locstr0' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.

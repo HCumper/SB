@@ -26,15 +26,15 @@ The gap by kind of work (M cycles; seconds at the measured rate)
                                                           SB    FAST     gap      s
   switching between native and threaded code           100.3     0.0  +100.3  +6.99
   threaded dispatch after each template                 84.4     0.0   +84.3  +5.88
-  SELect selector copies declared LOCal (SB only)       53.7     0.0   +53.7  +3.74
+  SELect selector copies declared LOCal (SB only)       48.5     0.0   +48.5  +3.38
   conditions and branches                              189.4   176.3   +13.1  +0.91
-  calls, returns, LOCal and resident routines          274.7   271.8    +3.0  +0.21
+  calls, returns, LOCal and resident routines          279.9   271.8    +8.1  +0.56
   strings                                                4.2     3.1    +1.0  +0.07
   startup and other                                      3.7     7.4    -3.7  -0.26
   straight-line work (variables, arrays, arithmetic)   320.4   339.9   -19.5  -1.36
   total                                               1030.8   798.6  +232.3 +16.18
 
-SELect copies: 51 declarations, run 233,343 times: 33.6M cycles declaring and 20.1M unwinding at 86 cycles a local.
+SELect copies: 51 declarations, run 233,343 times: 28.5M cycles declaring and 20.1M unwinding at 86 cycles a local.
 
 SB leaves native code 1,432,233 times; the threaded record that follows:
   if_false         1,002,971  70.0%

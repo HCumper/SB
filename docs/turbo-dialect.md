@@ -26,6 +26,9 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
   statements.
 - A `SELect` clause with no statements still matches: `=1,2` on a line of its own does nothing
   for 1 and 2 rather than letting them reach a later clause or `REMAINDER` (P 27406-27438).
+- `SELect ON` a plain variable tests the variable itself at each clause, as Turbo does, rather
+  than a copy declared LOCal on every call of the routine (Getsym, P 24858). The selector is
+  copied only when it is not a plain variable or a clause value calls a function.
 - In `PRINT`, a leading `\` is the newline separator: `PRINT \"text"`. After a channel, the
   first separator only ends the channel, whatever it is: `PRINT #1\\"text"` starts one new line
   and `PRINT #1,"text"` does not move to a zone (P 21758-21762).

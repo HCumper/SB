@@ -112,7 +112,7 @@ loops, strings and ROM routines stay threaded
 everything in line. In a parser that is mostly branches and calls on integers, those threaded
 parts are the difference. The [27 November profile](../2026-11-27-parser-profile/README.md)
 confirms this: switching in and out of native code, mostly around `IF`, and threaded dispatch
-account for 12.9 s of the 16.7 s, and copies SB makes of `SELect` selectors for 3.7 s.
+account for 12.9 s of the 16.7 s, and copies SB makes of `SELect` selectors for 3.4 s.
 
 Turbo's BRIEF build of `IMPLICIT% ii,jj` alone compiled ([run](turbo-brief-ii-jj-compile))
 but was not timed.

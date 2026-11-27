@@ -1,0 +1,36 @@
+Turbo IR warning: line 1 (1:2): Turbo directive 'TURBO_objfil"mdv1_p509t"' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 2 (2:2): Turbo directive 'TURBO_repfil"mdv1_p509_report"' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 3 (3:2): Turbo directive 'TURBO_optim2' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 4 (4:2): Turbo directive 'TURBO_model">"' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 5 (5:2): Turbo directive 'TURBO_diags0' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 9 (9:2): Turbo directive 'TURBO_buffersz200' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 10 (10:3): Turbo directive 'TURBO_list0' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 11 (11:3): Turbo directive 'TURBO_struct1' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 12 (12:3): Turbo directive 'TURBO_taskn"Turbo 5.09"' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: line 13 (13:3): Turbo directive 'TURBO_locstr0' configures Turbo's compiler or intercom block, not the IR, so it was not emitted.
+Turbo IR warning: 'SYS_VARS' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'BASIC_L' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'FREE_MEMORY' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'BASIC_INDEX%' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'ALLOCATION' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'DEALLOCATE' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'CURSOR_ON' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'CURSOR_OFF' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'SET_PRIORITY' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'EDIT$' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'DEVICE_STATUS' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'EDIT%' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'BASIC_POINTER' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'BASIC_NAME$' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'BASIC_TYPE%' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'FLOAT$' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'STRING$' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'BASIC_W%' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'CHANNEL_ID' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'SUSPEND_TASK' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'PEEK_F' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'MOVE_MEMORY' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'BASIC_B%' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'POSITION' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'SET_POSITION' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.
+Turbo IR warning: 'INTEGER$' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.

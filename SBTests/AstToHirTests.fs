@@ -134,16 +134,56 @@ let ``parse and lower compact select on clauses with comma separated matches`` (
 
         match hir.Main with
         | [ LineNumber(10, _)
-            Assign(WriteVar(_, _, _), Literal(ConstInt 1, Int, _), _)
+            Assign(WriteVar(selector, _, _), Literal(ConstInt 1, Int, _), _)
             LineNumber(20, _)
-            Assign(WriteVar(savedSelector, _, _), ReadVar(originalSelector, _, _), _)
-            // The range list =1,5 is one test of both ranges, so line 40 is lowered once.
+            // The range list =1,5 is one test of both ranges, so line 40 is lowered once. Each
+            // test reads e itself, as SuperBASIC and Turbo do.
             If(Binary(BitwiseOr, Binary(Equal, ReadVar(firstMatch, _, _), Literal(ConstInt 1, _, _), _, _), Binary(Equal, ReadVar(secondMatch, _, _), Literal(ConstInt 5, _, _), _, _), _, _), [ LineNumber(40, _); Goto(Literal(ConstInt 100, Int, _), _) ], Some [ If(Binary(Equal, ReadVar(thirdMatch, _, _), Literal(ConstInt 2, _, _), _, _), [ LineNumber(60, _); Goto(Literal(ConstInt 200, Int, _), _) ], None, _) ], _) ] ->
-            Assert.That(savedSelector, Is.Not.EqualTo(originalSelector))
-            Assert.That([firstMatch; secondMatch; thirdMatch], Is.All.EqualTo(savedSelector))
-            Assert.That(hir.Globals |> List.exists (fun storage -> storage.Symbol = savedSelector), Is.True)
+            Assert.That([firstMatch; secondMatch; thirdMatch], Is.All.EqualTo(selector))
+            Assert.That(hir.Globals |> List.exists (fun storage -> storage.Name.StartsWith "__sb_select_"), Is.False)
         | other -> Assert.Fail($"Unexpected comma-separated compact SELECT HIR: %A{other}")
     | other -> Assert.Fail($"Unexpected comma-separated compact SELECT AST: %A{other}")
+
+let private selectCopies (storages: HirStorage list) =
+    storages |> List.filter (fun storage -> storage.Name.StartsWith "__sb_select_")
+
+[<Test>]
+let ``a routine selecting on a global reads it with no LOCal copy`` () =
+    // As Getsym selects on token: a copy would be declared LOCal on every call.
+    let hir = lowerProgram (parseProgram "10 e=4 : t\n20 STOP\n100 DEFine PROCedure t\n110 SELect ON e\n120 =1 TO 3 : PRINT 1\n130 =4 : PRINT 4\n140 END SELect\n150 END DEFine\n")
+    let routine = hir.Routines |> List.find (fun routine -> routine.Name = "t")
+    Assert.That(selectCopies routine.Locals, Is.Empty)
+    match routine.Body |> List.filter (function LineNumber _ -> false | _ -> true) with
+    | [ If(Binary(BitwiseAnd, Binary(GreaterThanOrEqual, DynamicReadVar("E", _, _), _, _, _), Binary(LessThanOrEqual, DynamicReadVar("E", _, _), _, _, _), _, _), _,
+           Some [ If(Binary(Equal, DynamicReadVar("E", _, _), _, _, _), _, None, _) ], _) ] -> ()
+    | other -> Assert.Fail($"Unexpected SELECT HIR: %A{other}")
+
+// A clause value that calls a function could assign the selector between two clause tests,
+// so the selector is copied first, wherever the call is.
+[<TestCase("=f")>]
+[<TestCase("=-f")>]
+[<TestCase("=1 TO f")>]
+[<TestCase("=f TO 9")>]
+[<TestCase("=x(f)")>]
+[<TestCase("=a$(f)")>]
+let ``a selector is copied when a clause value calls a function`` (clause: string) =
+    let source = $"10 DIM x(9) : k=3 : a$=\"123456789\"\n20 SELect ON k\n30 {clause} : PRINT 1\n40 =3 : PRINT 3\n50 END SELect\n60 t\n70 STOP\n100 DEFine PROCedure t\n110 SELect ON k\n120 {clause} : PRINT 1\n130 END SELect\n140 END DEFine\n200 DEFine FuNction f\n210 k=5 : RETurn 5\n220 END DEFine\n"
+    let hir = lowerProgram (parseProgram source)
+    let copies = selectCopies hir.Globals
+    Assert.That(copies, Has.Length.EqualTo 1)
+    Assert.That(hir.Main |> List.exists (function Assign(WriteVar(symbol, _, _), ReadVar _, _) -> symbol = copies.Head.Symbol | _ -> false), Is.True)
+    // In a routine, k and x are read dynamically.
+    let routine = hir.Routines |> List.find (fun routine -> routine.Name = "t")
+    Assert.That(selectCopies routine.Locals, Has.Length.EqualTo 1)
+
+// Any other selector is evaluated once: a function must not be called again for each clause.
+[<TestCase("f")>]
+[<TestCase("x(1)")>]
+[<TestCase("k+1")>]
+let ``a selector that is not a plain variable is copied`` (selector: string) =
+    let source = $"10 DIM x(9) : k=3\n20 SELect ON {selector}\n30 =1 : PRINT 1\n40 =3 : PRINT 3\n50 END SELect\n60 STOP\n200 DEFine FuNction f\n210 RETurn 3\n220 END DEFine\n"
+    let hir = lowerProgram (parseProgram source)
+    Assert.That(selectCopies hir.Globals, Has.Length.EqualTo 1)
 
 [<Test>]
 let ``parse and lower for sequence with discrete prefix range and suffix`` () =
