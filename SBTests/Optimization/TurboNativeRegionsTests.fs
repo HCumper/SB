@@ -55,7 +55,7 @@ let ``scalar assignments form a validated native region`` () =
     Assert.That((select after).Bytes, Is.EqualTo(box after.Bytes), "Selection must be idempotent.")
 
 [<Test>]
-let ``unproven arithmetic becomes explicitly checked while branch targets stay threaded`` () =
+let ``unproven arithmetic becomes explicitly checked while loops and their labels stay threaded`` () =
     let after = emit "10 a%=1:b%=2:c%=3\n20 FOR i%=1 TO 5\n30 c%=a%+b%:c%=c%*b%:c%=c%-b%:c%=-c%\n40 IF c%>0 THEN GO TO 60\n50 END FOR i%\n60 PRINT c%\n70 STOP" |> select
     Assert.That(starts after, Is.GreaterThan(0))
     Assert.That(after.Items |> List.exists(function Instruction((1001|1005|1006|1007),_,_) -> true | _ -> false), Is.True)
@@ -64,10 +64,47 @@ let ``unproven arithmetic becomes explicitly checked while branch targets stay t
         match item with
         | Instruction(254,_,_) -> native <- true
         | Instruction(255,_,_) -> native <- false
-        | Instruction((1001|1005|1006|1007),_,_) -> Assert.That(native, Is.True, $"{item}")
-        | Instruction((26|230|239|242|312|220),_,_) -> Assert.That(native, Is.False, $"{item}")
+        // The startup's jumps, and the body's last jump to the linkage, stay threaded. The IF and
+        // its GO TO follow native arithmetic, so they join its run.
+        | Instruction(242,[LabelRef label],_) when label>=TurboIrLabels.data && label<=TurboIrLabels.afterLinkage ->
+            Assert.That(native, Is.False, $"{item}")
+        | Instruction((1001|1005|1006|1007|239|242),_,_) -> Assert.That(native, Is.True, $"{item}")
+        | Instruction((26|230|312|220),_,_) -> Assert.That(native, Is.False, $"{item}")
+        // FOR names its body label, and line 60's label is followed by threaded PRINT.
         | LabelDef(label,_) when label>=20000 || label=TurboIrLabels.body -> Assert.That(native, Is.False, $"Label {label}")
         | _ -> ()
+
+[<Test>]
+let ``the body's jump to the linkage stays threaded after native code`` () =
+    let output = emit "10 a%=1:b%=2:c%=3"
+    // The body always ends with threaded end-of-program records. Without them the native
+    // assignments run up to the jump to the linkage, which must still end the body.
+    let items = List.toArray output.Items
+    let jump = items |> Array.findIndex (function Instruction(242,[LabelRef label],_) -> label=TurboIrLabels.afterLinkage | _ -> false)
+    let last = items[..jump-1] |> Array.findIndexBack (function Instruction(118,_,_) -> true | _ -> false)
+    let trimmed = Array.append items[..last] items[jump..] |> List.ofArray
+    let after = select {output with Items=trimmed; Bytes=serialize trimmed; Listing=formatListing trimmed}
+    // From that jump on, every record is startup or linkage, and none of them changes.
+    let tail items = items |> List.skipWhile (function Instruction(242,[LabelRef label],_) -> label<>TurboIrLabels.afterLinkage | _ -> true)
+    Assert.That(starts after, Is.EqualTo(1))
+    Assert.That(tail after.Items, Is.EqualTo(box (tail trimmed)))
+
+[<Test>]
+let ``an IF, its ELSE and their labels join one native run`` () =
+    let after = emit "10 a%=1:b%=2\n20 IF a%>b% THEN c%=1:ELSE c%=2\n30 d%=c%+a%:e%=d%*2\n40 PRINT e%\n50 STOP" |> select
+    Assert.That(starts after, Is.EqualTo(1))
+    let mutable native = true
+    let mutable labels = 0
+    for item in after.Items do
+        match item with
+        | Instruction(254,_,_) -> native <- true
+        | Instruction(255,_,_) -> native <- false
+        | Instruction((239|242),[LabelRef label],_) when label<TurboIrLabels.data -> Assert.That(native, Is.True, $"{item}")
+        | LabelDef(label,_) when label<TurboIrLabels.data -> Assert.That(native, Is.True, $"Label {label}"); labels <- labels+1
+        | _ -> ()
+    Assert.That(labels, Is.EqualTo(2), "the ELSE and END IF labels")
+    Assert.That(validate after.Bytes, Is.Empty)
+    Assert.That((select after).Bytes, Is.EqualTo(box after.Bytes), "Selection must be idempotent.")
 
 [<Test>]
 let ``native selection keeps the checked increment peephole together`` () =

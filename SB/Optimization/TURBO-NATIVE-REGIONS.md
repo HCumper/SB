@@ -34,11 +34,45 @@ Numeric array loads and stores use shared checked native helpers (1111/1112
 and 1143/1144), with eight-byte call sites. See
 [compact numeric arrays](TURBO-NATIVE-ARRAYS.md) for bounds, alias, stack and error
 semantics. String operations, floating arithmetic, allocation, ROM routines,
-calls, returns, loops, jumps,
-handlers and retry markers also remain threaded pending separate audits.
-Every label stays in its original mode, and every selected run returns to
-threaded execution before a control-flow or unsupported instruction. Startup,
-DATA, linkage and resident-name records are unchanged.
+calls, returns, loops, handlers and retry markers also remain threaded pending
+separate audits. IF TRUE, IF FALSE and jumps join a run, as do the labels only
+they name; see [IF, jumps and labels](#if-jumps-and-labels). Every other label
+stays threaded, and every selected run returns to threaded execution before an
+unsupported instruction. Startup, DATA, linkage and resident-name records are
+unchanged.
+
+## IF, jumps and labels
+
+A run continues through IF FALSE (239), IF TRUE (245) and jumps (242), using
+the native templates Turbo FAST compiles every branch with. It also continues
+through a label that no record other than these three names. Such a label is
+then defined in native code, so the branches to it from the run stay native,
+and [fused conditions](TURBO-NATIVE-CONDITIONS.md) test and branch in one step.
+Branches between the modes use lib537's own mixed-mode forms, which Turbo's
+code generator already emits:
+
+| Branch | Label | Form |
+|---|---|---|
+| native IF or jump | native | `MOVE.L #label,D0; JMP 0(A6,D0.L)` |
+| native IF or jump | threaded | `JSR native_to_p(A6)` followed by the label |
+| threaded IF | native | `if_false_p` or `if_true_p` entered at its second test, which jumps natively |
+| threaded jump | native | the thread word for `p_to_native`, followed by the label |
+
+A label that a GO SUB, FOR, NEXT or EXIT of a REPeat, ON, RESTORE or WHEN ERROR
+record names stays threaded, because those P templates cannot enter native
+code. A run that ends at a label, before threaded code, leaves the label
+threaded too, as it leaves a trailing operand. The startup's jumps, and the
+body's last jump to the linkage, stay threaded.
+
+**A Turbo code generator bug.** codegen410 enters a threaded IF that jumps to
+a native label at byte 14 of `if_false_p` or `if_true_p` (`if_p_to_n_offset`).
+lib537 starts that second test at byte 12, two bytes earlier than SuperCharge's
+library did (lib537 L8172). Byte 14 skips the test's `TST.W (A1)`, so the
+branch tests the flags left by the dispatcher's `MOVE.W (A5)+,D0`: IF FALSE never
+jumps and IF TRUE always does. Turbo's own builds never branch from threaded
+code to a native label, so this never showed. SB's code generator uses byte 12.
+Byte-for-byte comparisons with the genuine generator therefore hold only for
+streams without such branches.
 
 ## Floating arithmetic and ROM maths functions
 

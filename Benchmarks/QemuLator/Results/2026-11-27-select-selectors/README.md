@@ -32,7 +32,8 @@ GETSYM, the lexer, went from 276.7 M cycles to 226.1 M; Turbo FAST's takes 167.9
 
 The remaining gap, 174.2 M cycles, is almost all switching between native and threaded code
 (100.3 M, 7.0 s) and threaded dispatch (79.2 M, 5.5 s). Native `IF`, which the profile
-describes, is the next step. The full attribution is in [comparison.txt](comparison.txt).
+describes, is the next step ([done the same day](../2026-11-27-native-if/README.md)). The
+full attribution is in [comparison.txt](comparison.txt).
 
 The profile's first table gave the copies 53.7 M cycles (3.7 s). It counted each
 declaration's dispatch twice: in the copies' row and again in the dispatch row. Corrected,

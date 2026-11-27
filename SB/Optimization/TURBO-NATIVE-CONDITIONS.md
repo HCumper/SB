@@ -12,8 +12,10 @@ unchanged; the plan exists only inside code generation.
 
 `TurboNativeConditions.plan` runs after whole-loop planning and before ordinary
 leaf allocation. A candidate is an IF TRUE/FALSE in native mode whose label is
-defined later in native mode. Today such branches occur in memory-counter
-native FOR bodies, including the recursive call regions. Working backwards from
+defined later, in either mode. Such branches occur in memory-counter native FOR
+bodies, including the recursive call regions, and in straight-line native runs,
+which [include IF, jumps and their labels](TURBO-NATIVE-REGIONS.md#if-jumps-and-labels).
+Working backwards from
 the branch, it takes the shortest suffix that produces the tested value from an
 untouched maths stack, using only:
 
@@ -56,11 +58,13 @@ runtime handlers, as for every other native leaf.
 ## Branch encoding
 
 Each branch follows its leaf, after the leaf's spill frame has been released
-with `LEA`, which preserves the flags. A branch to the label is a 4-byte
-`Bcc.W`. If the label is out of word range, code generation is repeated with
-that condition's label branches given 12-byte slots: an inverted `Bcc.S` over
-lib537's own 10-byte native long jump (`MOVE.L #label,D0; JMP 0(A6,D0.L)`), or
-its native-to-P jump for a P label. Each retry fixes one more condition, so
+with `LEA`, which preserves the flags. A branch to a native label is a 4-byte
+`Bcc.W`. A branch to a P label takes a 12-byte slot from the start: an
+inverted `Bcc.S` over lib537's native-to-P jump (`JSR native_to_p(A6)`, then
+the label). If a native label is out of word range, code generation is
+repeated with that condition's label branches given 12-byte slots, here an
+inverted `Bcc.S` over lib537's own 10-byte native long jump
+(`MOVE.L #label,D0; JMP 0(A6,D0.L)`). Each retry fixes one more condition, so
 generation terminates. An early exit to the end of the condition is always a
 `Bcc.W`; conditions are limited so that it is always in range.
 

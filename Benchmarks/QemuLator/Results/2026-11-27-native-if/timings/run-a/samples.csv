@@ -1,0 +1,145 @@
+sequence,benchmark,compiler,trial,passes,expected,checksum,ticks,seconds,hostJobSeconds,behindRealTime,stdout,status
+r001,integer_arithmetic,SB,0,20,6430,6430,15,0.3,0.3193995952606201,False,"integer_arithmetic:6430
+",passed
+r002,integer_arithmetic,Turbo FAST,0,20,6430,6430,41,0.82,0.8203544616699219,False,"integer_arithmetic:6430
+",passed
+r003,sieve,Turbo FAST,0,5,840,840,26,0.52,0.5259997844696045,False,"sieve:840
+",passed
+r004,sieve,SB,0,5,840,840,9,0.18,0.19465303421020508,False,"sieve:840
+",passed
+r005,matrix_multiply,SB,0,10,1094,1094,13,0.26,0.2861499786376953,False,"matrix_multiply:1094
+",passed
+r006,matrix_multiply,Turbo FAST,0,10,1094,1094,23,0.46,0.46884751319885254,False,"matrix_multiply:1094
+",passed
+r007,string_operations,Turbo FAST,0,80,880,880,30,0.6,0.6282534599304199,False,"string_operations:880
+",passed
+r008,string_operations,SB,0,80,880,880,30,0.6,0.5980794429779053,False,"string_operations:880
+",passed
+r009,float_polynomial,SB,0,4,9252,9252,103,2.06,2.0664443969726562,False,"float_polynomial:9252
+",passed
+r010,float_polynomial,Turbo FAST,0,4,9252,9252,104,2.08,2.085137367248535,False,"float_polynomial:9252
+",passed
+r011,float_transcendentals,Turbo FAST,0,5,1280,1280,156,3.12,3.1260488033294678,False,"float_transcendentals:1280
+",passed
+r012,float_transcendentals,SB,0,5,1280,1280,137,2.74,2.7396352291107178,False,"float_transcendentals:1280
+",passed
+r013,eight_queens,SB,0,1,4962,4962,46,0.92,0.9200241565704346,False,"eight_queens:4962
+",passed
+r014,eight_queens,Turbo FAST,0,1,4962,4962,128,2.56,2.5537526607513428,False,"eight_queens:4962
+",passed
+r015,route_planner,Turbo FAST,0,1,4701,4701,230,4.6,4.6135218143463135,False,"route_planner:4701
+",passed
+r016,route_planner,SB,0,1,4701,4701,95,1.9,1.9063847064971924,False,"route_planner:4701
+",passed
+r017,concordance,SB,0,4,7936,7936,252,5.04,5.045706033706665,False,"concordance:7936
+",passed
+r018,concordance,Turbo FAST,0,4,7936,7936,390,7.8,7.815016508102417,False,"concordance:7936
+",passed
+r019,integer_arithmetic,Turbo FAST,1,20,6430,6430,40,0.8,0.8190140724182129,False,"integer_arithmetic:6430
+",passed
+r020,integer_arithmetic,SB,1,20,6430,6430,15,0.3,0.31348681449890137,False,"integer_arithmetic:6430
+",passed
+r021,sieve,SB,1,5,840,840,9,0.18,0.19228887557983398,False,"sieve:840
+",passed
+r022,sieve,Turbo FAST,1,5,840,840,26,0.52,0.5323081016540527,False,"sieve:840
+",passed
+r023,matrix_multiply,Turbo FAST,1,10,1094,1094,23,0.46,0.46570587158203125,False,"matrix_multiply:1094
+",passed
+r024,matrix_multiply,SB,1,10,1094,1094,14,0.28,0.27967166900634766,False,"matrix_multiply:1094
+",passed
+r025,string_operations,SB,1,80,880,880,30,0.6,0.5928926467895508,False,"string_operations:880
+",passed
+r026,string_operations,Turbo FAST,1,80,880,880,30,0.6,0.6198985576629639,False,"string_operations:880
+",passed
+r027,float_polynomial,Turbo FAST,1,4,9252,9252,104,2.08,2.0946953296661377,False,"float_polynomial:9252
+",passed
+r028,float_polynomial,SB,1,4,9252,9252,103,2.06,2.065852165222168,False,"float_polynomial:9252
+",passed
+r029,float_transcendentals,SB,1,5,1280,1280,137,2.74,2.7460720539093018,False,"float_transcendentals:1280
+",passed
+r030,float_transcendentals,Turbo FAST,1,5,1280,1280,156,3.12,3.1267168521881104,False,"float_transcendentals:1280
+",passed
+r031,eight_queens,Turbo FAST,1,1,4962,4962,128,2.56,2.5592503547668457,False,"eight_queens:4962
+",passed
+r032,eight_queens,SB,1,1,4962,4962,46,0.92,0.9205286502838135,False,"eight_queens:4962
+",passed
+r033,route_planner,SB,1,1,4701,4701,95,1.9,1.9001805782318115,False,"route_planner:4701
+",passed
+r034,route_planner,Turbo FAST,1,1,4701,4701,230,4.6,4.606103181838989,False,"route_planner:4701
+",passed
+r035,concordance,Turbo FAST,1,4,7936,7936,391,7.82,7.8142619132995605,False,"concordance:7936
+",passed
+r036,concordance,SB,1,4,7936,7936,252,5.04,5.046107530593872,False,"concordance:7936
+",passed
+r037,integer_arithmetic,SB,2,20,6430,6430,15,0.3,0.3058960437774658,False,"integer_arithmetic:6430
+",passed
+r038,integer_arithmetic,Turbo FAST,2,20,6430,6430,41,0.82,0.8205158710479736,False,"integer_arithmetic:6430
+",passed
+r039,sieve,Turbo FAST,2,5,840,840,26,0.52,0.5262389183044434,False,"sieve:840
+",passed
+r040,sieve,SB,2,5,840,840,9,0.18,0.18647384643554688,False,"sieve:840
+",passed
+r041,matrix_multiply,SB,2,10,1094,1094,14,0.28,0.2939138412475586,False,"matrix_multiply:1094
+",passed
+r042,matrix_multiply,Turbo FAST,2,10,1094,1094,23,0.46,0.4740943908691406,False,"matrix_multiply:1094
+",passed
+r043,string_operations,Turbo FAST,2,80,880,880,30,0.6,0.6194772720336914,False,"string_operations:880
+",passed
+r044,string_operations,SB,2,80,880,880,30,0.6,0.5996952056884766,False,"string_operations:880
+",passed
+r045,float_polynomial,SB,2,4,9252,9252,103,2.06,2.0649542808532715,False,"float_polynomial:9252
+",passed
+r046,float_polynomial,Turbo FAST,2,4,9252,9252,104,2.08,2.085240602493286,False,"float_polynomial:9252
+",passed
+r047,float_transcendentals,Turbo FAST,2,5,1280,1280,156,3.12,3.12566876411438,False,"float_transcendentals:1280
+",passed
+r048,float_transcendentals,SB,2,5,1280,1280,137,2.74,2.747023582458496,False,"float_transcendentals:1280
+",passed
+r049,eight_queens,SB,2,1,4962,4962,46,0.92,0.9249958992004395,False,"eight_queens:4962
+",passed
+r050,eight_queens,Turbo FAST,2,1,4962,4962,128,2.56,2.560609817504883,False,"eight_queens:4962
+",passed
+r051,route_planner,Turbo FAST,2,1,4701,4701,230,4.6,4.605969429016113,False,"route_planner:4701
+",passed
+r052,route_planner,SB,2,1,4701,4701,95,1.9,1.9057352542877197,False,"route_planner:4701
+",passed
+r053,concordance,SB,2,4,7936,7936,252,5.04,5.0516815185546875,False,"concordance:7936
+",passed
+r054,concordance,Turbo FAST,2,4,7936,7936,391,7.82,7.813992023468018,False,"concordance:7936
+",passed
+r055,integer_arithmetic,Turbo FAST,3,20,6430,6430,40,0.8,0.820141077041626,False,"integer_arithmetic:6430
+",passed
+r056,integer_arithmetic,SB,3,20,6430,6430,15,0.3,0.31392955780029297,False,"integer_arithmetic:6430
+",passed
+r057,sieve,SB,3,5,840,840,9,0.18,0.18876028060913086,False,"sieve:840
+",passed
+r058,sieve,Turbo FAST,3,5,840,840,26,0.52,0.527764081954956,False,"sieve:840
+",passed
+r059,matrix_multiply,Turbo FAST,3,10,1094,1094,23,0.46,0.466123104095459,False,"matrix_multiply:1094
+",passed
+r060,matrix_multiply,SB,3,10,1094,1094,14,0.28,0.28657078742980957,False,"matrix_multiply:1094
+",passed
+r061,string_operations,SB,3,80,880,880,30,0.6,0.5996029376983643,False,"string_operations:880
+",passed
+r062,string_operations,Turbo FAST,3,80,880,880,31,0.62,0.6200428009033203,False,"string_operations:880
+",passed
+r063,float_polynomial,Turbo FAST,3,4,9252,9252,104,2.08,2.081346035003662,False,"float_polynomial:9252
+",passed
+r064,float_polynomial,SB,3,4,9252,9252,103,2.06,2.0668423175811768,False,"float_polynomial:9252
+",passed
+r065,float_transcendentals,SB,3,5,1280,1280,137,2.74,2.7462167739868164,False,"float_transcendentals:1280
+",passed
+r066,float_transcendentals,Turbo FAST,3,5,1280,1280,156,3.12,3.126363754272461,False,"float_transcendentals:1280
+",passed
+r067,eight_queens,Turbo FAST,3,1,4962,4962,127,2.54,2.5591330528259277,False,"eight_queens:4962
+",passed
+r068,eight_queens,SB,3,1,4962,4962,46,0.92,0.925734281539917,False,"eight_queens:4962
+",passed
+r069,route_planner,SB,3,1,4701,4701,95,1.9,1.9049057960510254,False,"route_planner:4701
+",passed
+r070,route_planner,Turbo FAST,3,1,4701,4701,231,4.62,4.613354682922363,False,"route_planner:4701
+",passed
+r071,concordance,Turbo FAST,3,4,7936,7936,390,7.8,7.812732219696045,False,"concordance:7936
+",passed
+r072,concordance,SB,3,4,7936,7936,252,5.04,5.052094459533691,False,"concordance:7936
+",passed

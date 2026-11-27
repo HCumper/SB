@@ -35,6 +35,9 @@ type CompiledCondition = {
     EndOffset:int
     /// The original IF TRUE/IF FALSE label.
     Target:int
+    /// Whether that label is defined in native code. A threaded label is reached through
+    /// lib537's native-to-P jump, so its branches take the long slot from the start.
+    TargetNative:bool
     /// In order. The last segment always exits to Target; it falls through otherwise.
     Segments:Segment list
     Comparisons:int
@@ -132,8 +135,8 @@ let private compileLeaf maxFrameBytes vectorTableOffset first finish (items:IrIt
                 ir,allocation,TurboNativeIr.emit vectorTableOffset allocation,trueCondition))
     with :? ArgumentException -> None
 
-/// Candidates end at a native IF TRUE/FALSE whose label is defined later in
-/// native mode with no intervening label. The condition is the shortest suffix
+/// Candidates end at a native IF TRUE/FALSE whose label is defined later, in
+/// either mode, with no intervening label. The condition is the shortest suffix
 /// producing the tested value; preceding complete straight-line statements join
 /// it so their stored words stay in registers. Excluded ranges belong to other
 /// plans. Allocation failures keep the original templates.
@@ -161,7 +164,7 @@ let plan maxFrameBytes vectorTableOffset (excluded:(int*int) list) bytes : Resul
         for branch in 0..items.Length-1 do
             match items[branch] with
             | Instruction((239|245 as op),[LabelRef target],_) when available branch ->
-                let forward=definitions.TryFind target |> Option.exists(fun t -> t>branch && modes[t])
+                let forward=definitions.TryFind target |> Option.exists(fun t -> t>branch)
                 let mutable last=branch-1
                 let mutable flips=0
                 while last>=floor && available last && (match items[last] with Instruction(36,[],_) -> true | _ -> false) do
@@ -226,7 +229,7 @@ let plan maxFrameBytes vectorTableOffset (excluded:(int*int) list) bytes : Resul
                     match segments with
                     | Some segments when segments |> List.sumBy(fun s -> s.Code.Length+longSlotBytes)<32000 ->
                         let ir=segments |> List.collect(fun s -> s.Ir.Instructions)
-                        conditions.Add {StartOffset=offsets[first];EndOffset=offsets[branch+1];Target=target;Segments=segments
+                        conditions.Add {StartOffset=offsets[first];EndOffset=offsets[branch+1];Target=target;TargetNative=modes[definitions[target]];Segments=segments
                                         Comparisons=ir |> List.sumBy(function TurboNativeIr.CompareWord _ -> 1 | _ -> 0)
                                         Logical=ir |> List.sumBy(function TurboNativeIr.Binary(_,(TurboNativeIr.AndWord|TurboNativeIr.OrWord),_,_) -> 1 | _ -> 0)}
                         floor<-branch+1
@@ -245,7 +248,8 @@ let format report =
     let line (s:string) = text.AppendLine s |> ignore
     line $"Fused native conditions: selected={report.Conditions.Length}; rejected={report.RejectedConditions}; extra-stack={report.StackExtraBytes} bytes"
     for c in report.Conditions do
-        line $"Condition IR bytes {c.StartOffset}..{c.EndOffset}: label {c.Target}; segments={c.Segments.Length}; comparisons={c.Comparisons}; AND/OR={c.Logical}"
+        let mode=if c.TargetNative then "" else " (threaded)"
+        line $"Condition IR bytes {c.StartOffset}..{c.EndOffset}: label {c.Target}{mode}; segments={c.Segments.Length}; comparisons={c.Comparisons}; AND/OR={c.Logical}"
         for s in c.Segments do
             let exit=match s.Exit with ToTarget -> $"label {c.Target}" | ToEnd -> "end"
             line $"  segment: B{conditionName s.Condition} to {exit}; body bytes={s.Code.Length}; spill slots={s.Allocation.SpillSlots}"

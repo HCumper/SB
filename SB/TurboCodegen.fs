@@ -111,7 +111,12 @@ let private minStack = 350
 let private maxStack = 9998
 let private initLabInc = 0x8008 // base register A6 is the code start + 32760
 let private maxTwoByteDestination = 0xFFFE - 16000
-let private ifPToNOffset = 14
+// A P mode IF TRUE/FALSE to a native label enters the template at its second test. codegen410
+// says 14 (if_p_to_n_offset), but lib537's if_false_p and if_true_p start that test at byte 12
+// ("Entry point 2 earlier than with S/Charge", lib537 L8172): byte 14 skips the TST.W, so the
+// branch would test the flags of the dispatching MOVE.W. Turbo never branches from P code to a
+// native label; SB's native regions do.
+let private ifPToNOffset = 12
 let private pToNOffset = 18
 let private pToPOffset = 8
 let private forOffset = 22
@@ -1167,7 +1172,7 @@ type private Generator(sourceLibrary: byte[], options: TurboCodegenOptions, sour
     /// needs a native label within range; otherwise a retry uses the same long
     /// jumps as lib537's native conditional templates.
     member private this.Condition(condition: TurboNativeConditions.CompiledCondition) =
-        let long=longConditions.Contains condition.StartOffset
+        let long=longConditions.Contains condition.StartOffset || not condition.TargetNative
         let total=TurboNativeConditions.size long condition
         if pass<>0 then
             let finish=objCode+total

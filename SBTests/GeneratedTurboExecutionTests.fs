@@ -447,16 +447,20 @@ let ``in-place string comparison failures match threaded code`` (index:int) =
 // Integer IF conditions inside memory-counter loops become one native branch.
 // The last value is the number of fused conditions in the --dump-hir report.
 let fusedConditionPrograms = [|
-    // Five queens: three checked/proven array zero tests joined by AND.
-    "10 DIM col%(5),up%(10),dn%(10):count%=0:place (1)\n20 PRINT count%\n30 STOP\n100 DEFine PROCedure place(row%)\n110 LOCal c%\n120 IF row%=6 THEN count%=count%+1:RETurn\n130 FOR c%=1 TO 5\n140 IF col%(c%)=0 AND up%(row%+c%)=0 AND dn%(row%-c%+5)=0 THEN\n150 col%(c%)=1:up%(row%+c%)=1:dn%(row%-c%+5)=1\n160 place (row%+1)\n170 col%(c%)=0:up%(row%+c%)=0:dn%(row%-c%+5)=0\n180 END IF\n190 END FOR c%\n200 END DEFine", "10\n", 1
+    // Five queens: three checked/proven array zero tests joined by AND, and the row test
+    // before the loop.
+    "10 DIM col%(5),up%(10),dn%(10):count%=0:place (1)\n20 PRINT count%\n30 STOP\n100 DEFine PROCedure place(row%)\n110 LOCal c%\n120 IF row%=6 THEN count%=count%+1:RETurn\n130 FOR c%=1 TO 5\n140 IF col%(c%)=0 AND up%(row%+c%)=0 AND dn%(row%-c%+5)=0 THEN\n150 col%(c%)=1:up%(row%+c%)=1:dn%(row%-c%+5)=1\n160 place (row%+1)\n170 col%(c%)=0:up%(row%+c%)=0:dn%(row%-c%+5)=0\n180 END IF\n190 END FOR c%\n200 END DEFine", "10\n", 2
     // Every integer comparison, OR, NOT, == and a truth test, in a string body.
     "10 DIM a$(40)\n20 FOR i%=1 TO 12\n30 IF i%<4 OR i%>=10 THEN a$=a$ & \"a\"\n40 IF NOT(i%<>6) THEN a$=a$ & \"b\"\n50 IF i% MOD 3 THEN a$=a$ & \"c\"\n60 IF (i%<=2 AND i%>0) OR i%==11 THEN a$=a$ & \"d\"\n70 END FOR i%\n80 PRINT a$\n90 STOP", "acdacdaccbccacacda\n", 4
     // ELSE arms, an assignment before the test and a value used by both arms.
     "10 DIM a$(20)\n20 FOR i%=-3 TO 3\n30 j%=i%*i%-2\n40 IF j%>0 AND i%<0 THEN\n50 a$=a$ & \"n\"\n60 ELSE\n70 IF j%<=0 THEN a$=a$ & \"z\" : ELSE a$=a$ & \"p\"\n80 END IF\n90 END FOR i%\n100 PRINT a$;\":\";j%\n110 STOP", "nnzzzpp:7\n", 2
-    // A condition over a callee-written shared array, re-read after each call.
-    "10 DIM seen%(4):total%=0:walk (3)\n20 PRINT total%;\":\";seen%(1);seen%(2);seen%(3)\n30 STOP\n100 DEFine PROCedure walk(depth%)\n110 LOCal i%\n120 IF depth%=0 THEN RETurn\n130 FOR i%=1 TO 3\n140 IF seen%(i%)<depth% OR i%=depth% THEN seen%(i%)=seen%(i%)+1:total%=total%+i%\n150 walk (depth%-1)\n160 END FOR i%\n170 END DEFine", "30:1153\n", 1
+    // A condition over a callee-written shared array, re-read after each call, and the depth
+    // test before the loop.
+    "10 DIM seen%(4):total%=0:walk (3)\n20 PRINT total%;\":\";seen%(1);seen%(2);seen%(3)\n30 STOP\n100 DEFine PROCedure walk(depth%)\n110 LOCal i%\n120 IF depth%=0 THEN RETurn\n130 FOR i%=1 TO 3\n140 IF seen%(i%)<depth% OR i%=depth% THEN seen%(i%)=seen%(i%)+1:total%=total%+i%\n150 walk (depth%-1)\n160 END FOR i%\n170 END DEFine", "30:1153\n", 2
     // Proven reads short-circuit: AND exits to the IF label, OR to the THEN arm.
     "10 DIM a%(4),b%(4),r$(20)\n20 a%(1)=1:a%(3)=1:b%(2)=1:b%(3)=1\n30 FOR i%=0 TO 4\n40 IF a%(i%)=0 AND b%(i%)=0 THEN r$=r$ & \"n\"\n50 IF a%(i%)=1 OR b%(i%)=1 THEN r$=r$ & \"o\"\n60 END FOR i%\n70 PRINT r$\n80 STOP", "nooon\n", 2
+    // Straight-line IFs, outside any loop: the region runs through both branches and labels.
+    "10 t 5\n20 t 1\n30 STOP\n100 DEFine PROCedure t(a%)\n110 LOCal b%,c%\n120 IF a%>3 THEN b%=1:ELSE b%=2\n130 IF a%<3 OR b%=1 THEN c%=b%+4\n140 PRINT b%;\":\";c%\n150 END DEFine", "1:5\n2:6\n", 2
 |]
 let fusedConditionModes = [|
     for index in 0..fusedConditionPrograms.Length-1 do
@@ -817,6 +821,48 @@ let ``a clause value's call cannot change what SELect tests`` (hir:bool,native:b
         let result=run 2000000L executable
         Assert.That(result.ExitCode, Is.Zero)
         Assert.That(result.Output, Is.EqualTo("threethree5\n")))
+
+let mixedBranchModes = [|
+    for hir in [false;true] do
+        for native,registers in [false,false;true,false;true,true] do
+            yield TestCaseData(hir,native,registers).SetName($"Threaded IF to a native label (HIR {hir}, native {native}, registers {registers})") |]
+
+[<TestCaseSource(nameof mixedBranchModes)>]
+let ``a threaded IF reaches a native label only when it should`` (hir:bool,native:bool,registers:bool) =
+    // Each IF tests a function's result, so it stays threaded, while the integer statements at
+    // its label are native. Line 20 is IF FALSE; line 40 becomes IF TRUE to line 70.
+    let source = "10 x%=1\n20 IF f THEN PRINT \"wrong\";\n30 x%=x%*3 : y%=x%+1 : z%=y%*2 : PRINT x%;y%;z%;\n40 IF f THEN GO TO 70\n50 PRINT \"right\"\n60 STOP\n70 x%=x%+1 : y%=y%*x% : z%=z%-y% : PRINT \"wrong\"\n100 DEFine FuNction f\n110 RETurn 0\n120 END DEFine"
+    withCompiledProgramMode hir [(if native then "--native-regions" else "--no-native-regions");(if registers then "--regalloc" else "--no-regalloc")] ".bas" source (fun executable ->
+        let result=run 2000000L executable
+        Assert.That(result.ExitCode, Is.Zero)
+        Assert.That(result.Output, Is.EqualTo("348right\n")))
+
+[<Test>]
+let ``many fused conditions branch to threaded labels in one code generation`` () =
+    // Each IF's label is followed by a threaded call, so its fused branch goes through
+    // native_to_p. Those branches take the long slot from the start: retrying code generation
+    // once for each of them would overflow the stack.
+    let ifs = [ for k in 1..300 do yield $"{10+2*k} IF a%%={k} THEN b%%=b%%+1\n{11+2*k} t" ]
+    let source = "10 a%=5:b%=0:c%=0\n" + String.concat "\n" ifs + "\n1000 PRINT b%;\":\";c%\n1010 STOP\n2000 DEFine PROCedure t\n2010 c%=c%+1\n2020 END DEFine"
+    withCompiledProgramMode false ["--native-regions";"--regalloc"] ".bas" source (fun executable ->
+        let result=run 20000000L executable
+        Assert.That(result.ExitCode, Is.Zero)
+        Assert.That(result.Output, Is.EqualTo("1:300\n")))
+
+let pinnedLabelModes = [|
+    for hir in [false;true] do
+        for native,registers in [false,false;true,false;true,true] do
+            yield TestCaseData(hir,native,registers).SetName($"Labels other records name (HIR {hir}, native {native}, registers {registers})") |]
+
+[<TestCaseSource(nameof pinnedLabelModes)>]
+let ``labels that GO SUB, FOR, REPeat, EXIT and ON name stay threaded`` (hir:bool,native:bool,registers:bool) =
+    // The code at each label is native integer work, so only the label's other references keep
+    // it threaded: their P templates cannot enter native code.
+    let source = "10 x%=1 : y%=2 : z%=x%+y% : GO SUB 100 : PRINT z%;\n15 FOR i%=1 TO 3 : z%=z%+i% : END FOR i%\n20 REPeat r\n30 x%=x%+1 : y%=y%+x%\n40 IF x%>4 THEN EXIT r\n50 IF x%=3 THEN NEXT r\n60 z%=z%+y%\n70 END REPeat r\n80 ON x%-3 GO TO 200,300\n90 STOP\n100 z%=z%*2 : y%=z%+1 : RETurn\n200 PRINT \"wrong\" : STOP\n300 z%=z%+x% : y%=y%-z% : PRINT z%;y%\n310 STOP"
+    withCompiledProgramMode hir [(if native then "--native-regions" else "--no-native-regions");(if registers then "--regalloc" else "--no-regalloc")] ".bas" source (fun executable ->
+        let result=run 2000000L executable
+        Assert.That(result.ExitCode, Is.Zero)
+        Assert.That(result.Output, Is.EqualTo("642-21\n")))
 
 [<Test>]
 let ``a DEBUG_LEVEL at or above DEBUG keeps the lines`` () =

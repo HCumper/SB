@@ -1,0 +1,6 @@
+{
+  "CompilerDll": "C:\\Source\\SB\\SB\\bin\\Debug\\net10.0\\SB.dll",
+  "CompilerSha256": "22E2C4FF95E0A074EB57965AF907DA3873BBA61F88EC1850520CD21D156EF9BD",
+  "Flags": "--hir-opt --native-regions --regalloc",
+  "RecordedUtc": "2026-11-27T16:41:47.2083544Z"
+}

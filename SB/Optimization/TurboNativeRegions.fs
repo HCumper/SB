@@ -1,9 +1,11 @@
 module TurboNativeRegions
 
 // A deliberately small, deny-by-default audit over the emitted Turbo IR. Select
-// straight-line runs only: labels, calls, loops, handlers and all unlisted
-// instructions stay in P mode. Both edges of every run use the library's own
-// FAST/SLOW bridges, leaving every branch target and continuation threaded.
+// runs of audited operations, IF TRUE/FALSE and jumps, and the labels only those
+// branches name. Calls, loops, handlers, every other label and all unlisted
+// instructions stay in P mode. The fall-through edges of every run use the
+// library's own FAST/SLOW bridges; a branch between modes uses lib537's own
+// mixed-mode forms, as Turbo's code generator emits them.
 open HirTurboIrBackend
 
 /// Vector ranks from DIM (234) and string allocation (262) records; vectors
@@ -35,6 +37,24 @@ let internal mathsVectors (items:IrItem seq) =
 let internal nativeRomFunction (maths:Set<int>) = function
     | Instruction(224,[Word 2;Word v;Bytes8 [|descriptor|]],_) -> maths.Contains v && (descriptor=2uy || descriptor=3uy)
     | _ -> false
+
+/// A label the program body defines: from 2000 up, but not one of the startup labels 10000-10007.
+let private ordinaryLabel label =
+    label >= TurboIrLabels.firstControl && (label < TurboIrLabels.data || label > TurboIrLabels.afterLinkage)
+
+/// Labels that no record other than IF FALSE (239), a jump (242) or IF TRUE (245) names.
+/// lib537 reaches a label in either mode from either mode with these: natively, through
+/// native_to_p, or through jump_p's P-to-native form and the second entry of if_false_p and
+/// if_true_p. Such a label may therefore stand inside a native run. A label any other record
+/// names, such as a GO SUB, FOR, EXIT, ON, RESTORE or WHEN ERROR record, stays threaded.
+let internal branchLabels (items:IrItem seq) =
+    let pinned=System.Collections.Generic.HashSet<int>()
+    for item in items do
+        match item with
+        | Instruction((239|242|245),[LabelRef _],_) -> ()
+        | Instruction(_,operands,_) -> for operand in operands do (match operand with LabelRef label -> pinned.Add label |> ignore | _ -> ())
+        | LabelDef _ -> ()
+    fun label -> not(pinned.Contains label)
 
 /// Facts the deny-by-default audit needs about the whole stream.
 type internal Facts = { Maths:Set<int>; Ranks:Map<int,int> }
@@ -83,6 +103,10 @@ let private saving (facts:Facts) item =
     | 175 | 176 | 182 when rank.IsSome -> Some 3
     // Integer ABS replaces a ROM call, two float conversions and their bridges.
     | 1334 -> Some 40
+    // IF FALSE, IF TRUE and jumps: Turbo FAST's native templates, which test the float Boolean
+    // and jump to a label in either mode. The startup's own jumps stay threaded; the jump to the
+    // linkage ends the body.
+    | 239 | 242 | 245 when (match item with Instruction(_,[LabelRef label],_) -> ordinaryLabel label | _ -> false) -> Some 2
     | _ -> None
 
 /// Checked lowering shared by straight runs and memory-counter loops.
@@ -106,7 +130,8 @@ let private completesValue opcode =
     match opcode with
     | 1 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 20 | 111 | 112 | 118 | 143 | 144 | 150 | 320 | 334 | 1334
     | 33 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 | 46 | 47 | 53 | 54 | 55 | 224
-    | 84 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 310 | 312 | 317 | 333 | 269 | 270 | 273 | 264 | 374 | 175 | 176 | 182 -> true
+    | 84 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 310 | 312 | 317 | 333 | 269 | 270 | 273 | 264 | 374 | 175 | 176 | 182
+    | 239 | 242 | 245 -> true
     | _ -> false
 
 /// Vectors bound only to the ROM resident named ABS.
@@ -168,6 +193,7 @@ let select enabled (output: TurboIrOutput) : Result<TurboIrOutput, string list> 
     else
         let items = ResizeArray<IrItem>()
         let facts = { Maths=mathsVectors output.Items; Ranks=ranks output.Items }
+        let branchTargets = branchLabels output.Items
         // A unit is one selectable item and the original records it replaces.
         // Only an integer ABS unit differs; threaded code keeps its records.
         let pending = ResizeArray<IrItem * IrItem list>()
@@ -195,6 +221,11 @@ let select enabled (output: TurboIrOutput) : Result<TurboIrOutput, string list> 
         for item,originals in units output.Items do
             match item with
             | Instruction _ when body && not sourceNative && (saving facts item).IsSome ->
+                pending.Add((item,originals))
+            // A label only branches name joins the run, so that its branches and the code after
+            // it stay native. A run ending at it leaves it threaded, as a trailing operand is,
+            // and so does code that is native already, where nothing else joins the run.
+            | LabelDef(label,_) when body && branchTargets label ->
                 pending.Add((item,originals))
             | _ ->
                 flush ()

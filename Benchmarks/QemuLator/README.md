@@ -1,5 +1,13 @@
 # Turbo FAST versus SB in Q-emuLator
 
+[Native IF: SB's build of Turbo's parser parses in 57.29 s, 0.5 s behind Turbo FAST's, 27 November 2026](Results/2026-11-27-native-if/README.md)
+
+[Testing a SELect variable directly: SB's parser 69.48 s, 27 November 2026](Results/2026-11-27-select-selectors/README.md)
+
+[Where SB's parser loses to Turbo FAST: a cycle profile, 27 November 2026](Results/2026-11-27-parser-profile/README.md)
+
+[Why Turbo's own parser_task is faster: its source header, 26 November 2026](Results/2026-11-26-parser-task-origin/README.md)
+
 [Turbo's parser built by Turbo and by SB, compiling itself: identical object files, SB's parser 87.3 s and Turbo's FAST build 88.6 s at GoldCard speed, 25 November 2026](Results/2026-11-25-parser-self-compile/README.md)
 
 [Compiling Turbo's own parser: Turbo 94.9 s at GoldCard speed, SB 5.5 s on a PC, 24 November 2026](Results/2026-11-24-turbo-parser-compile/README.md)

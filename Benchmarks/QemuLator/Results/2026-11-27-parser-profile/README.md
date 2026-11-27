@@ -142,6 +142,8 @@ Not done here; estimates from the counts above:
   conditions already do inside native loops, would save most of 70 cycles on each of about a
   million `if_false` exits. It would also save the 66-cycle float Boolean (`eq_int`) that each
   comparison now builds for the threaded test.
+  [Done the same day](../2026-11-27-native-if/README.md): 189.2 M cycles fewer, and SB's parser
+  0.5 s behind Turbo FAST's.
 - **More native control flow** (`return`, `gosub`, `jump`, `PEEK`/`POKE`) would cut both the
   remaining switches and the 84 M cycles of dispatch.
 
