@@ -52,10 +52,11 @@ def collect(run, require_complete=False):
         host_seconds=birth(path)-birth(start) if start.exists() else None
         seconds=ticks/plan['timerHz']
         behind=behind_real_time(seconds,host_seconds)
-        valid=status=='returned' and actual==expected and ticks>0 and host_seconds is not None and not behind
+        clock_discrepancy = host_seconds is None or seconds > host_seconds + REAL_TIME_TOLERANCE_SECONDS
+        valid=status=='returned' and actual==expected and ticks>0 and not clock_discrepancy and not behind
         rows.append(dict(sequence=path.name,benchmark=name,compiler='SB' if compiler=='s' else 'Turbo FAST',
             trial=trial,passes=passes,expected=expected,checksum=actual,ticks=ticks,
-            seconds=seconds,hostJobSeconds=host_seconds,behindRealTime=behind,stdout=stdout,
+            seconds=seconds,hostJobSeconds=host_seconds,behindRealTime=behind,clockDiscrepancy=clock_discrepancy,stdout=stdout,
             status='passed' if valid else 'failed'))
     def write_csv(path,data):
         if data:
@@ -88,7 +89,7 @@ def collect(run, require_complete=False):
     state=dict(formatVersion=2,timingMethod=plan['timingMethod'],scope=plan['scope'],complete=complete,
         samples=len(rows),expected=plan['expectedResults'],failed=[r for r in rows if r['status']!='passed'],calibration=calibration)
     state['clockValidated']=bool(calibration and 100<=calibration['ticks']<=110 and abs(calibration['ticks']/plan['timerHz']-calibration['hostSeconds'])<=0.15)
-    state['clockDiscrepancies']=[r['sequence'] for r in rows if r['hostJobSeconds'] is None or r['seconds']>r['hostJobSeconds']+0.05]
+    state['clockDiscrepancies']=[r['sequence'] for r in rows if r['clockDiscrepancy']]
     state['behindRealTime']=[r['sequence'] for r in rows if r['behindRealTime']]
     (run/'result-state.json').write_text(json.dumps(state,indent=2)+'\n')
     print(json.dumps(state,indent=2))

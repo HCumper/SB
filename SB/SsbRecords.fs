@@ -20,7 +20,7 @@ let private eq (a: string) (b: string) = String.Equals(a, b, StringComparison.Or
 let private upper (s: string) = s.ToUpperInvariant()
 let private ident (s: string) = Regex.IsMatch(s, @"^[A-Za-z_][A-Za-z0-9_]*[$%]?$")
 let private text (tokens: string list) = String.concat " " tokens
-let private lexer = Regex("\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'|@[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*[$%]?|\\$[0-9A-Fa-f]+|%[01]+|(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[Ee][+-]?[0-9]+)?|<>|<=|>=|==|&&|\\|\\||[^\\s]", RegexOptions.Compiled)
+let private lexer = Regex("\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'|@[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*[$%]?|\\$[0-9A-Fa-f]+|%[01]+|(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[Ee][+-]?[0-9]+)?|<>|<=|>=|==|&&|\\|\\||\\^\\^|~~|[^\\s]", RegexOptions.Compiled)
 // REMark/DATA tails are opaque, including colons, parentheses and @ names.
 // Recognise remarks only where a statement can start, not in names like remove.
 let tokenize (line: string) =
@@ -748,7 +748,8 @@ let expand (lines: SourceLine list) : SourceLine list =
             let size = "rec_" + pool.Name + "_size%"
             let used = "rec_" + pool.Name + "_used%"
             let slot = "rec_" + pool.Name + "_slot%"
-            let handle = "rec_" + pool.Name + "_handle%"
+            // The caller can pass a fraction. Keep it real until the integer check has passed.
+            let handle = "rec_" + pool.Name + "_handle"
             let view = { Storage = pool; TypeName = pool.TypeName; Path = []; Indices = [slot]; WholeArray = false }
             let clear = leavesFor pool |> List.collect (fun leaf -> loops (logicalBounds leaf |> List.map string) (fun cs -> [access view leaf cs + " = " + zero leaf]))
             let body =

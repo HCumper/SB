@@ -17,21 +17,29 @@ module BuiltInStatements =
     let private printToSentinel = "\uE000PRINT_TO\uE000"
     let private printZoneWidth = 8
 
-    let formatPrintLine values =
+    let printColumnAfter column (text: string) =
+        let lastBreak = max (text.LastIndexOf '\n') (text.LastIndexOf '\r')
+        if lastBreak < 0 then column + text.Length else text.Length - lastBreak - 1
+
+    let formatPrintLineAt initialColumn values =
         let builder = Text.StringBuilder()
         let mutable suppressSeparator = false
+        let mutable column = initialColumn
+
+        let appendSpaces count =
+            if count > 0 then
+                builder.Append(' ', count) |> ignore
+                column <- column + count
 
         let appendText (text: string) =
             if builder.Length > 0 && not suppressSeparator then
-                builder.Append(' ') |> ignore
+                appendSpaces 1
             builder.Append(text) |> ignore
+            column <- printColumnAfter column text
             suppressSeparator <- false
 
         let advanceToNextPrintZone () =
-            let nextColumn =
-                ((builder.Length / printZoneWidth) + 1) * printZoneWidth
-            if nextColumn > builder.Length then
-                builder.Append(String(' ', nextColumn - builder.Length)) |> ignore
+            appendSpaces (printZoneWidth - column % printZoneWidth)
             suppressSeparator <- true
 
         let rec loop remaining =
@@ -45,13 +53,13 @@ module BuiltInStatements =
                 loop rest
             | Text sentinel :: rest when sentinel = printPlingSentinel ->
                 // '!': one space between items, none at the start of the line.
-                if builder.Length > 0 && builder[builder.Length - 1] <> ' ' then builder.Append(' ') |> ignore
+                if column > 0 && (builder.Length = 0 || builder[builder.Length - 1] <> ' ') then appendSpaces 1
                 suppressSeparator <- true
                 loop rest
             | Text sentinel :: target :: rest when sentinel = printToSentinel ->
                 // 'TO n': pad to column n (0-based).
-                let column = RuntimeValues.toInt target
-                if column > builder.Length then builder.Append(String(' ', column - builder.Length)) |> ignore
+                let targetColumn = RuntimeValues.toInt target
+                if targetColumn > column then appendSpaces (targetColumn - column)
                 suppressSeparator <- true
                 loop rest
             | value :: rest ->
@@ -60,6 +68,8 @@ module BuiltInStatements =
 
         loop values
         builder.ToString()
+
+    let formatPrintLine values = formatPrintLineAt 0 values
 
     let splitInputLine (line: string option) =
         match line with

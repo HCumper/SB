@@ -129,3 +129,18 @@ let ``getSettings infers csharp backend from second argument and writes beside i
         Directory.SetCurrentDirectory(originalDirectory)
         if Directory.Exists(tempDirectory) then
             Directory.Delete(tempDirectory, true)
+
+[<TestCase("--help", "SB hello.bas hello_exe false turbo")>]
+[<TestCase("--version", "SB ")>]
+[<NonParallelizable>]
+let ``CLI information commands write to stdout and succeed`` (option: string, expected: string) =
+    use output = new StringWriter()
+    let previous = Console.Out
+    try
+        Console.SetOut(output)
+        Assert.That(Program.main [| option |], Is.Zero)
+        Assert.That(output.ToString(), Does.Contain(expected))
+        if option = "--version" then
+            Assert.That(output.ToString().Trim(), Does.Match(@"^SB \d+\.\d+\.\d+"))
+    finally
+        Console.SetOut(previous)

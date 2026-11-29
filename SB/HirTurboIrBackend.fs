@@ -898,6 +898,17 @@ let rec private iterStatements (visit: HirStmt -> unit) (block: HirBlock) =
             elseBlock |> Option.iter (iterStatements visit)
         | _ -> ()
 
+/// HIR separates main from routine bodies. Compile-time settings follow their
+/// positions in the input, including multiple settings on the same BASIC line.
+let private orderedDirectives (program: HirProgram) =
+    let directives = ResizeArray<string * SourcePosition>()
+    for block in program.Main :: (program.Routines |> List.map _.Body) do
+        block |> iterStatements (function
+            | Remark(text, pos) when text.TrimStart().StartsWith("TURBO_", StringComparison.OrdinalIgnoreCase) ->
+                directives.Add(text, pos)
+            | _ -> ())
+    directives |> Seq.sortBy (fun (_, pos) -> pos.EditorLineNo, pos.Column)
+
 let rec private iterExpr (visit: HirExpr -> unit) (expr: HirExpr) =
     visit expr
     match expr with
@@ -1736,18 +1747,20 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                 | _ -> None
             match arrayName with
             | Some arrayName ->
-                let vector = this.ArrayOf(arrayName, pos)
+                let vector =
+                    match vectors.TryGetValue(normalizeIdentifier arrayName) with
+                    | true, declared when declared.Kind = ScalarVector && declared.Type = TurboString && declared.BoundCount = Some 1 ->
+                        declared // DIM s$(n) has one bound, its maximum length.
+                    | _ -> this.ArrayOf(arrayName, pos)
                 match List.tail values with
                 | [] -> this.EmitInt 1
                 | [ dimension ] -> this.EmitAs(scope, TurboInt, dimension)
                 | _ -> this.ArityError(name, pos)
-                // TURBO-IR ASSUMPTION: 266's second operand is the dimension counter R-1, the
-                // parser's struct% value (P 19504) and what the spec's "numeric D-1, string
-                // D-2" reduces to.
+                // Template 266 takes the highest one-based dimension, including
+                // a string array's final length bound. It uses the descriptor's
+                // separate DIM counter to adjust that last bound at runtime.
                 match this.BoundsInScope(scope, vector) with
-                | Some count ->
-                    let counter = count - (if vector.Type = TurboString then 2 else 1)
-                    opc Op.dimn [ Word vector.Id; Word counter ] vector.Name
+                | Some count -> opc Op.dimn [ Word vector.Id; Word count ] vector.Name
                 | None -> fail pos $"DIMN needs the declared dimensions of '{vector.Name}', which are not known here."
             | None -> fail pos "DIMN needs an array name as its first argument."
             TurboInt
@@ -2602,9 +2615,10 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                 | Gosub(target, _) -> this.ResolveLine target
                 | OnGoto(_, targets, _)
                 | OnGosub(_, targets, _) -> targets |> List.iter this.ResolveLine
-                | Remark(text, pos) when text.Trim().StartsWith("TURBO_", StringComparison.OrdinalIgnoreCase) ->
-                    this.ApplyDirective(text, pos)
                 | _ -> ())
+
+        for text, pos in orderedDirectives program do
+            this.ApplyDirective(text, pos)
 
         // A formal is passed by reference when REFERENCE says so, when HIR types it as an array,
         // or when the routine indexes it. Turbo has no by-value arrays.
@@ -2892,15 +2906,12 @@ let intercomDirectives (program: HirProgram) =
         match Int32.TryParse(text.Substring(name.Length).Trim()) with
         | true, n -> Some(max 0 n)
         | _ -> None
-    for block in program.Main :: (program.Routines |> List.map _.Body) do
-        block |> iterStatements (function
-            | Remark(text, _) ->
-                let upper = text.Trim().ToUpperInvariant()
-                if upper.StartsWith "TURBO_OBJDAT" then
-                    value upper "TURBO_OBJDAT" |> Option.iter (fun kib -> intercom <- { intercom with DataspaceKiB = Some kib })
-                elif upper.StartsWith "TURBO_OBJSTK" then
-                    value upper "TURBO_OBJSTK" |> Option.iter (fun bytes ->
-                        let bytes = if min bytes 32000 < 350 then 348 else min bytes 32000
-                        intercom <- { intercom with StackSize = Some(if bytes % 2 = 0 then bytes else bytes + 1) })
-            | _ -> ())
+    for text, _ in orderedDirectives program do
+        let upper = text.Trim().ToUpperInvariant()
+        if upper.StartsWith "TURBO_OBJDAT" then
+            value upper "TURBO_OBJDAT" |> Option.iter (fun kib -> intercom <- { intercom with DataspaceKiB = Some kib })
+        elif upper.StartsWith "TURBO_OBJSTK" then
+            value upper "TURBO_OBJSTK" |> Option.iter (fun bytes ->
+                let bytes = if min bytes 32000 < 350 then 348 else min bytes 32000
+                intercom <- { intercom with StackSize = Some(if bytes % 2 = 0 then bytes else bytes + 1) })
     intercom

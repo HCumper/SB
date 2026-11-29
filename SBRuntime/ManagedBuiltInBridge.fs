@@ -123,11 +123,13 @@ type ManagedBuiltInBridge =
         | Result.Error(NotImplemented message) ->
             raise (NotSupportedException message)
 
-    static member FormatPrintLine(values: obj array) =
+    static member FormatPrintLine(values: obj array, column: int) =
         values
         |> Array.toList
         |> List.map ManagedBuiltInBridge.ToRuntimeValue
-        |> BuiltInStatements.formatPrintLine
+        |> BuiltInStatements.formatPrintLineAt column
+
+    static member FormatPrintLine(values: obj array) = ManagedBuiltInBridge.FormatPrintLine(values, 0)
 
     static member SplitInputLine(line: string) =
         BuiltInStatements.splitInputLine (Some line) |> List.toArray

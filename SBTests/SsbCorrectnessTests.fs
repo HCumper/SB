@@ -240,3 +240,25 @@ let ``a call to a procedure named TYPE is not a TYPE block`` () =
 let ``directives accept a trailing comment`` records =
     let source = "#DEFINE X ## debug\n#IFDEF X ## debug\nPRINT 1\n#ENDIF ## end of debug\nPRINT 2\n"
     Assert.That(run [] (sourceWithRecords records source), Is.EqualTo("1\n2"))
+
+[<Test; NonParallelizable>]
+let ``record fields preserve integer XOR and complement operators`` () =
+    let source = "TYPE point\n x%\nEND TYPE\nDIM p AS point\np.x%=6 ^^ 3\nPRINT p.x%\np.x%=~~ p.x%\nPRINT p.x%\n"
+    Assert.That(run [] source, Is.EqualTo("5\n-6"))
+
+[<TestCase("0.25"); TestCase("1.25"); NonParallelizable>]
+let ``compiled record pool rejects fractions before converting a handle`` (fraction: string) =
+    let source =
+        "TYPE point\n x%\nEND TYPE\nDIM nodes(2) AS point POOL\nid%=nodes_new%\n" +
+        "nodes_free 0\nnodes_free id%\nid%=nodes_new%\nPRINT id%\n" +
+        "nodes_free " + fraction + "\nPRINT \"unexpected return\"\nSTOP\n"
+    let ir = turboIr [] source
+    let executable =
+        TurboCodegen.generateFromIr TurboCodegen.defaultCodegenOptions ir.Bytes
+        |> Result.defaultWith (String.concat "\n" >> failwith)
+        |> TurboCodegen.executableFile
+    let rom = TurboExecutionHarness.installedJsRom ()
+    if rom.IsNone then Assert.Ignore("Set SB_QL_ROM to run this test with the QL JS ROM.")
+    let result = TurboExecutionHarness.runWithRom rom 3_000_000L executable
+    Assert.That(result.ExitCode, Is.Zero)
+    Assert.That(result.Output, Is.EqualTo("1\nInvalid pool handle\n"))

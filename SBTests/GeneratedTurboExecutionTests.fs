@@ -42,6 +42,20 @@ let private withCompiledProgramMode enabled extraArguments extension (source: st
 
 let private withCompiledProgram extension source action = withCompiledProgramMode true [] extension source action
 
+[<Test>]
+let ``DIMN returns numeric bounds and the final string capacity`` () =
+    let source = """
+10 DIM grid%(3,5):DIM b%(7):DIM names$(3,5,12):DIM buffer$(14)
+20 PRINT DIMN(grid%);":";DIMN(grid%,2);":";DIMN(grid%,3);":";DIMN(b%,1)
+30 PRINT DIMN(names$,1);":";DIMN(names$,2);":";DIMN(names$,3);":";DIMN(names$,0)
+40 PRINT DIMN(buffer$)
+50 STOP
+"""
+    withCompiledProgram ".bas" source (fun executable ->
+        let result = run 1000000L executable
+        Assert.That(result.ExitCode, Is.Zero)
+        Assert.That(result.Output, Is.EqualTo("3:5:0:7\n3:5:12:0\n14\n")))
+
 let recursiveBoundaryPrograms = [|
     "10 total%=0:work\n20 PRINT total%\n30 STOP\n100 DEFine PROCedure work\n110 LOCal i%\n120 FOR i%=1 TO 3\n130 collect (i%),(i%+1),(i%+2)\n140 END FOR i%\n150 END DEFine\n200 DEFine PROCedure collect(a%,b%,c%)\n210 total%=total%+a%*100+b%*10+c%\n220 END DEFine", "702\n", 1
     "10 value%=0:total%=0:bump value%:work\n20 PRINT value%;\":\";total%\n30 STOP\n100 DEFine PROCedure bump(x%)\n110 x%=x%+1:total%=total%+x%\n120 END DEFine\n200 DEFine PROCedure work\n210 LOCal i%\n220 FOR i%=1 TO 3\n230 bump (i%)\n240 END FOR i%\n250 END DEFine", "1:10\n", 1

@@ -1207,6 +1207,8 @@ public static class GeneratedRuntime
         var writer = ResolveWriter(channel);
         writer.WriteLine(line);
         writer.Flush();
+        var cursor = __screenCursors.GetValueOrDefault(channelId);
+        __screenCursors[channelId] = (0, cursor.Y + 1);
         CaptureConsoleCursor(channelId);
     }
 
@@ -1217,6 +1219,8 @@ public static class GeneratedRuntime
         var writer = ResolveWriter(channel);
         writer.Write(text);
         writer.Flush();
+        var cursor = __screenCursors.GetValueOrDefault(channelId);
+        __screenCursors[channelId] = (BuiltInStatements.printColumnAfter(cursor.X, text), cursor.Y);
         CaptureConsoleCursor(channelId);
     }
 
@@ -1227,6 +1231,7 @@ public static class GeneratedRuntime
 
     public static void CloseChannel(int channelId)
     {
+        __screenCursors.Remove(channelId);
         if (__channelReaders.TryGetValue(channelId, out var reader))
         {
             reader.Dispose();
@@ -1608,10 +1613,12 @@ public static class GeneratedRuntime
             case "PRINT":
                 // A trailing ';', ',', '!' or 'TO n' ends the arguments with the continue marker and
                 // keeps the cursor on the line.
+                var printColumn = __screenCursors.GetValueOrDefault(NormalizeChannelId(channel, 1)).X;
+                var printText = ManagedBuiltInBridge.FormatPrintLine(args, printColumn);
                 if (args.Length > 0 && args[^1] is string last && last == PrintContinueMarker)
-                    WriteToChannel(channel, ManagedBuiltInBridge.FormatPrintLine(args));
+                    WriteToChannel(channel, printText);
                 else
-                    WriteLineToChannel(channel, ManagedBuiltInBridge.FormatPrintLine(args));
+                    WriteLineToChannel(channel, printText);
                 break;
             case "REFERENCE":
                 break;

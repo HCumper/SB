@@ -1,0 +1,2 @@
+100 PRINT "Hello from SB"
+110 STOP

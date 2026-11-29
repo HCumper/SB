@@ -348,6 +348,14 @@ let ``generated c executable runs simple print program`` () =
     Assert.That(stdout.Trim(), Is.EqualTo("3"))
 
 [<Test>]
+let ``generated c executable continues PRINT columns per channel`` () =
+    let exitCode, stdout, stderr =
+        generateCompileAndRun "10 PRINT \"abc\";\n20 PRINT #2, \"t\";\n30 PRINT \"d\",\"x\"\n40 PRINT #2, \"u\" TO 4;\"v\"\n50 PRINT \"a\",\"b\"\n60 STOP\n" None
+
+    Assert.That(exitCode, Is.EqualTo(0), stderr)
+    Assert.That(stdout.Replace("\r\n", "\n"), Is.EqualTo("abctd    x\nu  v\na       b\n"))
+
+[<Test>]
 let ``generated c executable prints the comma, pling and TO separators`` () =
     let exitCode, stdout, stderr =
         generateCompileAndRun "10 PRINT \"a\"!\"b\"\n20 PRINT \"ab\" TO 6;\"x\"\n30 PRINT 1,2\n40 PRINT \"p\";\n50 PRINT \"q\"\n60 STOP\n" None

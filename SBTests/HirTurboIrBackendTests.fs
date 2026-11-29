@@ -875,7 +875,7 @@ let ``whole arrays pass by reference and an omitted argument gets the empty valu
         106 1
         281
         106 1
-        266 1 0 ; A
+        266 1 1 ; A
         312
         186
         203
@@ -1468,7 +1468,7 @@ let ``missing arguments get empty values and a whole array passes by REFERENCE``
     """ (section "10001:" "242 10005" output)
 
 [<Test>]
-let ``DIMN takes the dimension on the stack and the dimension counter`` () =
+let ``DIMN takes the requested dimension on the stack and the declared bound count`` () =
     let m, d, dimn = SymbolId 0, SymbolId 1, SymbolId 2
     let program =
         { emptyProgram with
@@ -1487,7 +1487,7 @@ let ``DIMN takes the dimension on the stack and the dimension counter`` () =
         106 3
         158 1 1 ; M
         106 2
-        266 1 1 ; M
+        266 1 2 ; M
         320
         150 2 ; D
         220
@@ -1599,6 +1599,26 @@ let ``TURBO_objdat sizes the executable's dataspace`` () =
     match generateTurboExecutableFromLoweredHirWithRegisterAllocation HirTurboOptimizer.defaultOptions false false state "t" hir with
     | Result.Ok(_, executable) -> Assert.That(executable.Dataspace, Is.EqualTo(100 * 1024))
     | Result.Error errors -> failwith (String.concat "; " errors)
+
+[<Test>]
+let ``Turbo settings follow source order across main and routine bodies`` () =
+    let state, hir = lowerSource (source """
+        100 TURBO_objstk 600
+        110 DEFine PROCedure unused
+        120 TURBO_objdat 1
+        130 TURBO_windo 3
+        140 TURBO_objstk 702
+        150 END DEFine
+        160 TURBO_objdat 50:TURBO_objdat 100
+        170 TURBO_windo 0
+        180 STOP
+    """)
+    Assert.That(intercomDirectives hir, Is.EqualTo({ DataspaceKiB = Some 100; StackSize = Some 702 }))
+    match generateTurboExecutableFromLoweredHirWithRegisterAllocation HirTurboOptimizer.defaultOptions false false state "t" hir with
+    | Result.Ok(ir, executable) ->
+        Assert.That(executable.Dataspace, Is.EqualTo(100 * 1024))
+        Assert.That(ir.Items |> List.exists (function Instruction(247, _, _) -> true | _ -> false), Is.False)
+    | Result.Error errors -> Assert.Fail(String.concat "; " errors)
 
 [<Test>]
 let ``TURBO_objdat without a constant is an error`` () =

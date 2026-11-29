@@ -81,8 +81,13 @@ let private singleClause tree nodes =
 let private emptySeq<'T> : seq<'T> = Seq.empty
 
 // The visitor builds a best-effort AST, even when the parser has recovered from syntax errors.
-type ASTBuildingVisitor() =
+type ASTBuildingVisitor(?continuationLines: Set<int>) =
     inherit SBBaseVisitor<VisitedNode list>()
+
+    let continuations = defaultArg continuationLines Set.empty
+    let sourceLine (pos: SourcePosition, lineNumber, statements) =
+        let target = if continuations.Contains pos.EditorLineNo then None else lineNumber
+        Line(pos, target, statements)
 
     let mutable selectSelectorStack: Expr list = []
     let printContinueSentinel = "\"\uE000PRINT_CONTINUE\uE000\""
@@ -371,7 +376,7 @@ type ASTBuildingVisitor() =
                 | null -> []
                 | stmtList -> this.CollectPlainStmtList(stmtList)
 
-            Line(p, lineNo, statements))
+            sourceLine(p, lineNo, statements))
 
     member private this.AppendIfTerminatorLine (terminator: SBParser.IfTerminatorContext) (lines: Line list) =
         match terminator with
@@ -385,7 +390,7 @@ type ASTBuildingVisitor() =
                     | null -> None
                     | ln -> parseLineNumber (ln.GetText())
 
-                lines @ [ Line(posOfTree terminator, lineNo, this.CollectPlainStmtList(stmtList)) ]
+                lines @ [ sourceLine(posOfTree terminator, lineNo, this.CollectPlainStmtList(stmtList)) ]
 
     override this.VisitProgram(ctx: SBParser.ProgramContext) =
         let p = posOfTree ctx
@@ -402,7 +407,7 @@ type ASTBuildingVisitor() =
             let children =
                 if isNull (ctx.stmtlist()) then [] else this.CollectStmtList(ctx.stmtlist())
 
-            single (LineNode(Line(p, lineNo, children))))
+            single (LineNode(sourceLine(p, lineNo, children))))
 
     override this.VisitStmtlist(ctx: SBParser.StmtlistContext) =
         this.SafeChildren(ctx.stmt()) |> Seq.collect (fun s -> s.Accept(this)) |> Seq.toList
@@ -882,7 +887,7 @@ type ASTBuildingVisitor() =
                             | null -> None
                             | ln -> parseLineNumber (ln.GetText())
 
-                        [ Line(posOfTree terminator, lineNo, this.CollectPlainStmtList(stmtList)) ]
+                        [ sourceLine(posOfTree terminator, lineNo, this.CollectPlainStmtList(stmtList)) ]
 
                 let trailingNodes =
                     match terminator.stmtlist() with
@@ -931,7 +936,7 @@ type ASTBuildingVisitor() =
                         | null -> []
                         | stmts ->
                             let lineNo = match t.lineNumber() with null -> None | ln -> parseLineNumber (ln.GetText())
-                            [ Line(posOfTree t, lineNo, this.CollectPlainStmtList(stmts)) ]
+                            [ sourceLine(posOfTree t, lineNo, this.CollectPlainStmtList(stmts)) ]
                 LineBlock(lines @ terminatorLine)
             | stmtList ->
                 StatementBlock(this.CollectStmtList(stmtList))
@@ -1021,7 +1026,7 @@ type ASTBuildingVisitor() =
                             let initial =
                                 match body with
                                 | Some(LineBlock lines) -> lines
-                                | Some(StatementBlock stmts) -> [Line(cp, cp.BasicLineNo, stmts)]
+                                | Some(StatementBlock stmts) -> [sourceLine(cp, cp.BasicLineNo, stmts)]
                                 | None -> []
                             SelectClause(cp, cs, range, Some(LineBlock(initial @ List.ofSeq extraLines)))))
                 |> Seq.toList
@@ -1078,7 +1083,7 @@ type ASTBuildingVisitor() =
             | stmtList, [] when not (isNull stmtList) -> Some (StatementBlock(this.CollectStmtList(stmtList)))
             | null, [] -> None
             | stmtList, lines when not (isNull stmtList) ->
-                Some (LineBlock([ Line(p, p.BasicLineNo, this.CollectStmtList(stmtList)) ] @ lines))
+                Some (LineBlock([ sourceLine(p, p.BasicLineNo, this.CollectStmtList(stmtList)) ] @ lines))
             | null, lines -> Some (LineBlock lines)
 
         this.BuildSelectClauses p selectorExpr rangeAsts body
@@ -1263,10 +1268,12 @@ type ASTBuildingVisitor() =
         [ for i in 0 .. node.ChildCount - 1 do
               yield! node.GetChild(i).Accept(this) ]
 
-let convertTreeToAst (parseTree: IParseTree) : Ast list =
+let convertTreeWithContinuations continuations (parseTree: IParseTree) : Ast list =
     resetNodeIds()
-    let visitor = ASTBuildingVisitor()
+    let visitor = ASTBuildingVisitor(continuations)
     [ singleRoot parseTree (parseTree.Accept(visitor)) ]
+
+let convertTreeToAst tree = convertTreeWithContinuations Set.empty tree
 
 let convertTreeToExpr (parseTree: IParseTree) : Expr list =
     resetNodeIds()

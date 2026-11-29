@@ -2,10 +2,14 @@
 
     <PropertyGroup>
         <OutputType>Exe</OutputType>
+        <Version>1.0.0-rc.1</Version>
         <TargetFramework>net10.0</TargetFramework>
     </PropertyGroup>
 
     <ItemGroup>
+        <Content Include="..\docs\quickstart.md" Link="QUICKSTART.md" CopyToPublishDirectory="PreserveNewest" />
+        <Content Include="Examples\hello.bas" Link="examples\hello.bas" CopyToPublishDirectory="PreserveNewest" />
+        <Content Include="..\Benchmarks\QemuLator\Programs\concordance.bas" Link="examples\concordance.bas" CopyToPublishDirectory="PreserveNewest" />
         <Content Include="appsettings.json">
           <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         </Content>

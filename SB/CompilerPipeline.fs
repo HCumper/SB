@@ -64,6 +64,7 @@ type HirLoweringError = {
 type PreparedSource = {
     OriginalPath: string
     EffectiveText: string
+    ContinuationLines: Set<int>
     Kind: Ssb.SourceKind
 }
 
@@ -357,7 +358,7 @@ let private splitStatements (text: string) =
 /// "wk$ = "0" : ELSE" or "a : ELSE : b". Each such line becomes the statements before
 /// the ELSE, an ELSE line and the statements after it, all with the same line number.
 /// An ELSE after a short-form IF on the same line belongs to that IF and stays.
-let private splitMidLineElse (sourceText: string) =
+let private splitMidLineElse (line: string) =
     let keyword word (statement: string) =
         Text.RegularExpressions.Regex.IsMatch(statement, $@"^\s*{word}\b", Text.RegularExpressions.RegexOptions.IgnoreCase)
     let rec tryExpand (lineNumber: string) (body: string) =
@@ -372,14 +373,10 @@ let private splitMidLineElse (sourceText: string) =
                   yield! tryExpand lineNumber (after.Trim()) |> Option.defaultValue [ $"{lineNumber} {after.Trim()}" ] ]
             |> Some
         | _ -> None
-    sourceText.Replace("\r\n", "\n").Split('\n')
-    |> Array.toList
-    |> List.collect (fun line ->
-        let trimmed = line.TrimStart()
-        let digitCount = trimmed |> Seq.takeWhile Char.IsDigit |> Seq.length
-        if digitCount = 0 then [ line ]
-        else tryExpand (trimmed.Substring(0, digitCount)) (trimmed.Substring(digitCount)) |> Option.defaultValue [ line ])
-    |> String.concat "\n"
+    let trimmed = line.TrimStart()
+    let digitCount = trimmed |> Seq.takeWhile Char.IsDigit |> Seq.length
+    if digitCount = 0 then [line]
+    else tryExpand (trimmed.Substring(0, digitCount)) (trimmed.Substring(digitCount)) |> Option.defaultValue [line]
 
 /// Turbo's DEBUG and DEBUG_LEVEL directives compile lines conditionally (P 17582-17750,
 /// 26970): after DEBUG n, lines are left out while n is nonzero and above the program's
@@ -394,11 +391,14 @@ let private applyDebugDirectives (sourceText: string) =
         let trimmed = line.TrimStart()
         let digits = trimmed |> Seq.takeWhile Char.IsDigit |> Seq.length
         if digits = 0 then None else Some(trimmed.Substring(0, digits), trimmed.Substring(digits))
-    let ownDebug =
-        lines |> Array.exists (fun line ->
-            Text.RegularExpressions.Regex.IsMatch(line, @"DEFine\s+(PROCedure|FuNction)\s+DEBUG\b", Text.RegularExpressions.RegexOptions.IgnoreCase))
     let hasDirective = lines |> Array.exists (fun line -> match numbered line with Some(_, body) -> (directive "DEBUG" body).IsSome | None -> false)
-    if ownDebug || not hasDirective then sourceText
+    let declaresDebug (statement: string) =
+        Text.RegularExpressions.Regex.IsMatch(statement, @"^\s*DEF(?:INE)?\s+(?:PROC(?:EDURE)?|FUNC(?:TION)?)\s+DEBUG(?=\s|\(|$)", Text.RegularExpressions.RegexOptions.IgnoreCase)
+    let declaresOwnDebug line =
+        match numbered line with
+        | Some(_, body) -> splitStatements body |> List.exists declaresDebug
+        | None -> false
+    if not hasDirective || Array.exists declaresOwnDebug lines then sourceText
     else
         let mutable level = None
         let mutable current = 0
@@ -520,18 +520,25 @@ let private prepareSource (inputFileName: string) : Result<PreparedSource, Parse
             let sourceText = QlCharacterSet.readSourceText inputFileName
             let lines = sourceText.Replace("\r\n", "\n").Split('\n') |> Array.toList
             let kind = Ssb.classifySource lines
-            let effectiveText =
+            let numberedText =
                 (match kind with
                  | Ssb.SourceKind.SuperBasic -> sourceText
                  | Ssb.SourceKind.Ssb -> Ssb.transformFile inputFileName)
                 |> applyDebugDirectives
-                |> splitMidLineElse
-                |> splitInlineElseBodies
-                |> splitInlineEndIfClosers
-
+            let expanded = ResizeArray<string>()
+            let mutable continuations = Set.empty
+            for original in numberedText.Replace("\r\n", "\n").Split('\n') do
+                for part, text in splitMidLineElse original |> List.indexed do
+                    let lines = text |> splitInlineElseBodies |> splitInlineEndIfClosers
+                    for line in lines.Split('\n') do
+                        expanded.Add line
+                        // Keep the BASIC number on every piece for diagnostics, but only
+                        // the statements before the mid-line ELSE own the branch target.
+                        if part > 0 then continuations <- Set.add expanded.Count continuations
             Ok {
                 OriginalPath = inputFileName
-                EffectiveText = effectiveText
+                EffectiveText = String.concat "\n" expanded
+                ContinuationLines = continuations
                 Kind = kind
             }
     with
@@ -674,21 +681,23 @@ let normalizeAst ast =
     match ast with
     | Program(pos, lines) -> Program(pos, normalizeLines lines)
 
-let processToAST ((tree: IParseTree), _inputStream) verbose : Ast =
+let private processAst continuations ((tree: IParseTree), _inputStream) verbose : Ast =
     // The parser visitor returns a list, but the grammar is rooted at a single
     // Program node, so the pipeline extracts the first AST root.
-    let astNodes = convertTreeToAst tree
+    let astNodes = convertTreeWithContinuations continuations tree
     let astRoot = normalizeAst (List.head astNodes)
     if verbose then Console.WriteLine(prettyPrintAst astRoot)
     astRoot
+
+let processToAST input verbose = processAst Set.empty input verbose
 
 // In relaxed mode a parse with syntax errors still gets here, as the tree ANTLR built while recovering.
 // The visitor assumes a well-formed tree, so when it fails on a recovered one, the parser's messages are
 // the real explanation: report them as a parse error instead of crashing. A failure on a clean parse is
 // a visitor bug and is left to surface.
-let private processRecoveredParseToAST (parseWarnings: string list) (tree, inputStream) verbose =
+let private processRecoveredParseToAST continuations (parseWarnings: string list) (tree, inputStream) verbose =
     try
-        Ok(processToAST (tree, inputStream) verbose)
+        Ok(processAst continuations (tree, inputStream) verbose)
     with ex when not parseWarnings.IsEmpty ->
         let details = parseWarnings @ [ $"The program could not be read after these syntax errors: {ex.Message}" ]
         Result.Error(ParseError(String.concat Environment.NewLine details))
@@ -1079,7 +1088,7 @@ let loadAstFromInput settings =
                 Console.WriteLine(preparedSource.EffectiveText)
             printfn $"Parsing succeeded. Source kind: %A{preparedSource.Kind}"
 
-        let! ast = processRecoveredParseToAST parseWarnings (parseTree, inputStream) settings.Verbose
+        let! ast = processRecoveredParseToAST preparedSource.ContinuationLines parseWarnings (parseTree, inputStream) settings.Verbose
         match validateLineSequence ast with
         | [] -> return (parseTree, inputStream, ast)
         | errors -> return! Result.Error(ParseError(String.concat Environment.NewLine errors))

@@ -350,3 +350,32 @@ let ``loadAstFromInput expands numbered else lines with inline body and chained 
             match loadAstFromInput (testSettingsWithSyntaxChecking Relaxed path) with
             | Error err -> Assert.Fail($"Expected numbered ELSE inline-body source to parse, got %A{err}")
             | Ok(_, _, Program(_, lines)) -> Assert.That(lines, Is.Not.Empty))
+
+
+let private executeNumberedProgram source =
+    withTempSource source (fun path ->
+        let unwrap = function Ok value -> value | Error problem -> failwithf "%A" problem
+        let _, _, ast = loadAstFromInput (testSettingsWithSyntaxChecking Rigorous path) |> unwrap
+        let state = runSemanticAnalysis ast
+        Assert.That(state.Errors, Is.Empty)
+        let hir = runHirLowering state |> unwrap
+        let _, executable = generateTurboExecutableFromLoweredHirWithRegisterAllocation HirTurboOptimizer.defaultOptions true true state "test" hir |> unwrap
+        let result = SBTests.TurboExecutionHarness.run 1000000L (TurboCodegen.executableFile executable)
+        Assert.That(result.ExitCode, Is.Zero)
+        result.Output)
+
+[<TestCase(1, "true\n")>]
+[<TestCase(0, "false\n")>]
+let ``a mid-line ELSE has one address for its BASIC line`` (flag: int, expected: string) =
+    let source = $"100 x={flag}\n110 IF x=1\n120 GO TO 140\n130 PRINT \"wrong\"\n140 PRINT \"true\": ELSE : PRINT \"false\"\n150 END IF\n160 STOP\n"
+    Assert.That(executeNumberedProgram source, Is.EqualTo(expected))
+
+[<Test>]
+let ``DEBUG declarations in remarks and text leave conditional compilation active`` () =
+    let source = "10 REMark DEFine PROCedure DEBUG\n20 a$=\": DEFine FuNction DEBUG\"\n30 DEBUG 1\n40 NOSUCH_KEYWORD 5\n50 DEBUG 0\n60 PRINT \"ok\"\n70 STOP\n"
+    Assert.That(executeNumberedProgram source, Is.EqualTo("ok\n"))
+
+[<Test>]
+let ``an abbreviated DEBUG procedure declaration keeps its calls`` () =
+    let source = "10 DEBUG 1\n20 PRINT \"after\"\n30 STOP\n40 DEF PROC DEBUG(n)\n50 PRINT n\n60 END DEF\n"
+    Assert.That(executeNumberedProgram source, Is.EqualTo("1\nafter\n"))

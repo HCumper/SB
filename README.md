@@ -8,6 +8,17 @@ for examples, compatibility profiles and limits.
 
 The project is not a Sinclair QL emulator. Its purpose is to parse, analyze, lower, interpret, and optionally generate code for SuperBASIC-family programs on a contemporary host. The implementation preserves the language model where practical. It is not a QL emulator and so does not address QL hardware, direct machine-code execution, firmware-specific behavior, and full interactive QL environment emulation.
 
+## Windows quick start
+
+Extract the Windows x64 ZIP, open PowerShell in the extracted directory and run:
+
+```powershell
+.\SB.exe --version
+.\SB.exe .\examples\hello.bas .\hello_exe false turbo
+```
+
+Mount that directory as microdrive 1 in Q-emuLator and enter `EXEC_W mdv1_hello_exe`. It prints `Hello from SB`. The [quick start](docs/quickstart.md) also shows the threaded fallback, the concordance example and Turbo parameter passing. The ZIP includes this guide as `QUICKSTART.md`.
+
 ## What It Does
 
 The active pipeline is:
@@ -19,7 +30,7 @@ The active pipeline is:
 5. Build a normalized AST.
 6. Run semantic analysis for symbols, typing, coercions, constant folding, and diagnostics.
 7. Lower the AST to HIR.
-8. Interpret HIR or emit C#, C, or a published `.NET` executable.
+8. Interpret HIR or emit C#, C, a published `.NET` executable, Turbo IR or a QDOS executable.
 
 Supported areas include core parsing, semantic analysis, HIR lowering, many control-flow constructs, a growing built-in/runtime layer, and partial screen/file/channel behavior. Known gaps remain around broad built-in coverage, precise QL compatibility, graphics/sound fidelity, and some generated-backend parity.
 
@@ -31,7 +42,7 @@ Run from the repository with:
 dotnet run --project .\SB\SB.fsproj -- [arguments]
 ```
 
-With no arguments, `SB` reads defaults from `SB/appsettings.json`.
+Use `--help` for command syntax and `--version` for the compiler version. With no arguments, SB shows help unless you have set a default input in `appsettings.json`.
 
 The short command forms are:
 
@@ -109,8 +120,8 @@ Typical configuration:
 {
   "ApplicationName": "SB",
   "AppSettings": {
-    "InputFile": "C:\\Source\\SB\\SB\\project planner.sb",
-    "OutputFile": "C:\\Source\\SB\\output\\project-planner.exe",
+    "InputFile": "",
+    "OutputFile": "",
     "Verbose": false,
     "Backend": "dotnetexe",
     "RuntimeHost": "avalonia",

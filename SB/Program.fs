@@ -2,6 +2,7 @@ module Program
 
 open System
 open System.IO
+open System.Reflection
 
 open CompilerPipeline
 open HIRPrettyPrinter
@@ -161,12 +162,7 @@ let private executionThrottleFromSettings settings =
     else
         None
 
-[<EntryPoint>]
-let main argv =
-    // The CLI currently stops after semantic analysis failure and only emits
-    // generated C# when the semantic pipeline reports a clean enough result.
-    let settings = getSettings argv
-
+let private run settings =
     match loadAstFromInput settings with
     | Error parseError ->
         printParseError parseError
@@ -318,3 +314,41 @@ let main argv =
                 | backend ->
                     Console.Error.WriteLine($"Unknown backend '{backend}'. Supported backends: interpret, csharp, c, dotnetexe, turboir, turbo.")
                     1
+
+let private showHelp () =
+    printfn """SB compiles and interprets SuperBASIC and Structured SuperBASIC.
+
+Usage
+  SB <input>                                    Interpret a program
+  SB <input> <output.c|output.cs|output.ir>     Infer the output format
+  SB <input> <output> <true|false> <backend> [console|avalonia] [options]
+  SB --help                                     Show this help
+  SB --version                                  Show the compiler version
+
+Backends
+  interpret, c, csharp, dotnetexe, turboir, turbo
+  turbo writes a QDOS executable. The true|false argument enables verbose output.
+
+Turbo options
+  --hir-opt / --no-hir-opt                  Optimize the intermediate program
+  --native-regions / --no-native-regions    Use native regions or threaded code
+  --regalloc / --no-regalloc                Allocate registers in native regions
+  --turbo-arguments / --no-turbo-arguments  Select Turbo or SB parameter rules
+  --dump-hir=<prefix>                       Write HIR optimization diagnostics
+
+Example
+  SB hello.bas hello_exe false turbo"""
+    0
+
+[<EntryPoint>]
+let main argv =
+    match argv with
+    | [| "--help" |] -> showHelp ()
+    | [| "--version" |] ->
+        let version = typeof<RuntimeSettings>.Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+        printfn "SB %s" version.InformationalVersion
+        0
+    | _ ->
+        let settings = getSettings argv
+        if Array.isEmpty argv && String.IsNullOrWhiteSpace settings.InputFileName then showHelp ()
+        else run settings

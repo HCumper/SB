@@ -755,6 +755,36 @@ static int normalize_channel_id(Value channel, int default_channel)
     return channel.type == TYPE_NULL ? default_channel : as_int(channel);
 }
 
+/* libcport exposes the channel table without its length. Grow the companion
+   column table on demand, without imposing another limit on channel IDs. */
+static int* print_columns;
+static size_t print_channel_count;
+
+static int* print_column(int channel_id)
+{
+    if (channel_id < 0) runtime_not_supported("Invalid output channel.");
+    if ((size_t)channel_id >= print_channel_count)
+    {
+        size_t count = (size_t)channel_id + 1;
+        int* columns = realloc(print_columns, count * sizeof(*columns));
+        if (!columns) runtime_not_supported("Out of memory tracking PRINT columns.");
+        memset(columns + print_channel_count, 0, (count - print_channel_count) * sizeof(*columns));
+        print_columns = columns;
+        print_channel_count = count;
+    }
+    return &print_columns[channel_id];
+}
+
+static int column_after_text(int column, const char* text)
+{
+    for (const unsigned char* p = (const unsigned char*)text; *p; ++p)
+    {
+        if (*p == '\n' || *p == '\r') column = 0;
+        else if ((*p & 0xc0) != 0x80) ++column; /* one column per UTF-8 character */
+    }
+    return column;
+}
+
 static FILE* resolve_writer(Value channel)
 {
     sb_runtime_init();
@@ -773,6 +803,7 @@ static void close_channel_id(int channel_id)
 {
     sb_runtime_init();
     _SB_Close(&sb_channo[channel_id]);
+    *print_column(channel_id) = 0;
 }
 
 static void open_channel_id(int channel_id, const char* path, const char* mode)
@@ -780,6 +811,7 @@ static void open_channel_id(int channel_id, const char* path, const char* mode)
     sb_runtime_init();
     if (_SB_Open(&sb_channo[channel_id], (char*)path, (char*)mode) != 0)
         runtime_not_supported("Unable to open channel path.");
+    *print_column(channel_id) = 0;
 }
 
 static void require_cport_success(int status, const char* message)
@@ -834,6 +866,8 @@ static void write_to_channel(Value channel, const char* text)
 {
     FILE* writer = resolve_writer(channel);
     fputs(text, writer);
+    int* column = print_column(normalize_channel_id(channel, 1));
+    *column = column_after_text(*column, text);
     fflush(writer);
 }
 
@@ -842,6 +876,7 @@ static void write_line_to_channel(Value channel, const char* text)
     FILE* writer = resolve_writer(channel);
     fputs(text, writer);
     fputc('\n', writer);
+    *print_column(normalize_channel_id(channel, 1)) = 0;
     fflush(writer);
 }
 
@@ -1188,7 +1223,8 @@ void execute_builtin_statement(const char* name, Value channel, int arg_count, .
         static const char* print_to = "\xEE\x80\x80" "PRINT_TO" "\xEE\x80\x80";
         FILE* writer = resolve_writer(channel);
         int i;
-        int column = 0;
+        int* channel_column = print_column(normalize_channel_id(channel, 1));
+        int column = *channel_column;
         int newline = 1;
         int separate = 0;
         for (i = 0; i < arg_count; i++)
@@ -1222,10 +1258,11 @@ void execute_builtin_statement(const char* name, Value channel, int arg_count, .
             }
             if (separate) { fputc(' ', writer); column++; }
             fputs(text, writer);
-            column += (int)strlen(text);
+            column = column_after_text(column, text);
             separate = 1;
         }
         if (newline) fputc('\n', writer);
+        *channel_column = newline ? 0 : column;
         fflush(writer);
         va_end(args);
         return;
@@ -1279,13 +1316,20 @@ void execute_builtin_statement(const char* name, Value channel, int arg_count, .
         va_end(args);
         return;
     }
-    if (ci_compare(name, "CLS") == 0) { SB_Cls(resolve_writer(channel), 0); va_end(args); return; }
+    if (ci_compare(name, "CLS") == 0)
+    {
+        SB_Cls(resolve_writer(channel), 0);
+        *print_column(normalize_channel_id(channel, 1)) = 0;
+        va_end(args);
+        return;
+    }
     if (ci_compare(name, "REPORT") == 0)
     {
         FILE* writer = resolve_writer(channel);
         if (arg_count == 0) fputs(sb_last_error_description(), writer);
         else fputs(as_string(va_arg(args, Value)), writer);
         fputc('\n', writer);
+        *print_column(normalize_channel_id(channel, 1)) = 0;
         fflush(writer);
         va_end(args);
         return;
@@ -1298,6 +1342,7 @@ void execute_builtin_statement(const char* name, Value channel, int arg_count, .
         int x = arg_count > 2 ? as_int(va_arg(args, Value)) : 0;
         int y = arg_count > 3 ? as_int(va_arg(args, Value)) : 0;
         require_cport_success(_SB_Window(writer, (short)w, (short)h, (short)x, (short)y), "WINDOW failed in generated C backend.");
+        *print_column(normalize_channel_id(channel, 1)) = 0;
         va_end(args);
         return;
     }
@@ -1307,6 +1352,7 @@ void execute_builtin_statement(const char* name, Value channel, int arg_count, .
         int line = arg_count > 0 ? as_int(va_arg(args, Value)) : 0;
         int column = arg_count > 1 ? as_int(va_arg(args, Value)) : 0;
         require_cport_success(_SB_At(writer, (short)line, (short)column), "AT failed in generated C backend.");
+        *print_column(normalize_channel_id(channel, 1)) = column < 0 ? 0 : column;
         va_end(args);
         return;
     }
