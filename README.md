@@ -203,3 +203,6 @@ You can also run all solution tests with:
 ```powershell
 dotnet test .\SB.sln
 ```
+
+## Acknowledgements
+The hard work was done by ChatGPT Codex and Claude this year and Goodwin, Jackson and Dillon 40 years ago
