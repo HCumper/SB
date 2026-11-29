@@ -1,6 +1,6 @@
 # SB for Windows and the Sinclair QL
 
-SB is a compiler and interpreter for SuperBASIC and Structured SuperBASIC. You can use it on Windows to turn a BASIC source file into a program that runs under QDOS on the Sinclair QL or in Q-emuLator. It can also interpret source on Windows and generate C or C#.
+SB is a compiler and interpreter for SuperBASIC and Structured SuperBASIC. You can use it on Windows to turn a BASIC source file into a program that runs under QDOS on the QL or an emuLator. It can also interpret source on Windows and generate C or C#.
 
 ## Compile and run your first QL program
 
