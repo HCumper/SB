@@ -1,22 +1,36 @@
-# SB quick start for Windows x64
+# SB for Windows and the Sinclair QL
 
-Extract the ZIP to a writable directory and open PowerShell there. The package includes the Windows runtime, two BASIC examples and the QDOS code generator.
+SB is a compiler and interpreter for SuperBASIC and Structured SuperBASIC. You can use it on Windows to turn a BASIC source file into a program that runs under QDOS on the Sinclair QL or in Q-emuLator. It can also interpret source on Windows and generate C or C#.
 
-```powershell
-.\SB.exe --version
-.\SB.exe --help
-.\SB.exe .\examples\hello.bas .\hello_exe false turbo
-```
+## Compile and run your first QL program
 
-In Q-emuLator, attach the extracted directory to microdrive slot 1. At the SuperBASIC prompt enter `EXEC_W mdv1_hello_exe`. The program prints `Hello from SB`. Keep the generated file intact when transferring it so its QDOS executable header is preserved.
+1. Download `SB-win-x64.zip` from the [SB 1.0.0-rc.1 release](https://github.com/HCumper/SB/releases/tag/v1.0.0-rc.1). Extract it to a writable folder and open PowerShell there. The ZIP includes the Windows runtime, compiler, and examples.
+2. Run these commands in PowerShell.
 
-To try a larger program, compile the included concordance in both modes.
+   ```powershell
+   .\SB.exe --version
+   .\SB.exe .\examples\hello.bas .\hello_exe false turbo
+   ```
+
+   This creates `hello_exe` in the extracted folder. The `false` argument turns off verbose compiler output. The `turbo` argument selects a QDOS executable.
+
+3. In Q-emuLator, attach that folder to microdrive slot 1. At the **SuperBASIC prompt**, run the executable.
+
+   ```basic
+   EXEC_W mdv1_hello_exe
+   ```
+
+   The QL screen displays `Hello from SB`. To compile your own program, substitute its `.bas`, `.sb`, or `.ssb` input and choose an output name. Keep the executable's QDOS file header intact when transferring it.
+
+## Try a larger program
+
+The supplied concordance counts and sorts words. In PowerShell, compile the same source with the default native code generation and with the threaded fallback.
 
 ```powershell
 .\SB.exe .\examples\concordance.bas .\con_native false turbo
 .\SB.exe .\examples\concordance.bas .\con_thread false turbo --no-native-regions
 ```
 
-Run `EXEC_W mdv1_con_native` and `EXEC_W mdv1_con_thread`. Each prints `concordance:7936`. Native regions, HIR optimization and local register allocation are enabled by default.
+At the QL prompt, run `EXEC_W mdv1_con_native` and `EXEC_W mdv1_con_thread`. Each prints `concordance:7936`.
 
-For source written for the original Turbo compiler, add `--turbo-arguments`. Under SB's default rules, assigning to a formal parameter can change a caller's matching variable. Turbo mode passes ordinary scalar parameters by value and retains references for arrays and parameters named by a `REFERENCE` directive.
+Use `.\SB.exe --help` to see the other outputs and options. For source written for the original Turbo compiler, `--turbo-arguments` passes ordinary scalar parameters by value. Under SB's default rules, assigning to a formal parameter can change the caller's matching variable.
