@@ -1,6 +1,6 @@
 # How SB turns SuperBASIC into a QL executable
 
-SB runs on the development machine. When you choose the `turbo` backend, SB reads your SuperBASIC program, generates Motorola 68000 code, and writes an executable that QDOS can load. The Windows package includes the code generator and its Turbo runtime templates. Q-emuLator enters the picture when you want to **run** the resulting QL program. This guide follows SB 1.0.0-rc.1. For installation and the first example, see the [Windows quick start](quickstart.md).
+SB runs on the development machine. When you choose the `turbo` backend, SB reads your SuperBASIC program, generates Motorola 68000 code, and writes an executable that QDOS can load. The Windows package includes the code generator and its Turbo runtime templates. Q-emuLator enters the picture when you want to **run** the resulting QL program. This guide follows SB 1.0.0. For installation and the first example, see the [Windows quick start](quickstart.md).
 
 ## One front end, several outputs
 
@@ -83,4 +83,4 @@ The Turbo parser benchmark uses one extra step that is easy to confuse with norm
 
 The test suite checks several boundaries. HIR tests can catch a binding or lowering error before code generation. The code-generator oracle uses the original Turbo generator in a 68000 emulator for byte comparisons on compatible cases. Execution tests run generated programs and examine observable results such as output and error behavior. [HIR tests](../SBTests/AstToHirTests.fs) · [Turbo code-generator oracle](../SBTests/TurboCodegenOracle.fs) · [Execution harness](../SBTests/TurboExecutionHarness.fs)
 
-For 1.0.0-rc.1, the release check also exercised the download as a user would. A fresh Windows ZIP extraction compiled the supplied concordance in native and threaded modes. Both jobs displayed `concordance:7936` in Q-emuLator at GoldCard speed. That checks the packaged executable, the QDOS file it writes, and the guest-visible result together. [Release and Windows ZIP](https://github.com/HCumper/SB/releases/tag/v1.0.0-rc.1)
+For 1.0.0, the release check also exercised the download as a user would. A fresh Windows ZIP extraction compiled the supplied concordance in native and threaded modes. Both jobs displayed `concordance:7936` in Q-emuLator at GoldCard speed. That checks the packaged executable, the QDOS file it writes, and the guest-visible result together. [Release and Windows ZIP](https://github.com/HCumper/SB/releases/tag/v1.0.0)

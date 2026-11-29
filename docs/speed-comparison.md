@@ -1,6 +1,6 @@
 # SB versus Turbo FAST on the Sinclair QL
 
-On Q-emuLator at GoldCard speed, **SB 1.0.0-rc.1 cut the running time of eight queens by 65%, route planning by 59%, and a text concordance by 36%** compared with Turbo 5.09 FAST. The advantage depended on the work. String rotation took the same time with either compiler, and a floating-point polynomial finished just one timer tick earlier with SB.
+On Q-emuLator at GoldCard speed, **SB 1.0.0 cut the running time of eight queens by 65%, route planning by 59%, and a text concordance by 36%** compared with Turbo 5.09 FAST. The advantage depended on the work. String rotation took the same time with either compiler, and a floating-point polynomial finished just one timer tick earlier with SB.
 
 ## Running times
 

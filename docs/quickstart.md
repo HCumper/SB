@@ -4,7 +4,7 @@ SB is a compiler and interpreter for SuperBASIC and Structured SuperBASIC. You c
 
 ## Compile and run your first QL program
 
-1. Download `SB-win-x64.zip` from the [SB 1.0.0-rc.1 release](https://github.com/HCumper/SB/releases/tag/v1.0.0-rc.1). Extract it to a writable folder and open PowerShell there. The ZIP includes the Windows runtime, compiler, and examples.
+1. Download `SB-win-x64.zip` from the [SB 1.0.0 release](https://github.com/HCumper/SB/releases/tag/v1.0.0). Extract it to a writable folder and open PowerShell there. The ZIP includes the Windows runtime, compiler, and examples.
 2. Run these commands in PowerShell.
 
    ```powershell
