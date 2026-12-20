@@ -30,6 +30,14 @@ type HirConst =
     | ConstFloat of double
     | ConstString of string
 
+/// The separators SuperBASIC allows after a call argument. TO is a SliceRange instead.
+[<RequireQualifiedAccess>]
+type ArgumentSeparator =
+    | Comma
+    | Semicolon
+    | Backslash
+    | Exclamation
+
 type HirUnaryOp =
     | Identity
     | Negate
@@ -40,6 +48,9 @@ type HirUnaryOp =
     /// A '#' on a call argument after the first, as in CLOSE #3, #4. The value is unchanged;
     /// Turbo passes the mark to the resident routine.
     | Hash
+    /// The separator written after a call argument, where it is not the ',' between two of them.
+    /// The value is unchanged; Turbo passes the separator to the resident routine.
+    | FollowedBy of ArgumentSeparator
     | UnaryUnknown of string
 
 type HirBinaryOp =
@@ -199,6 +210,26 @@ type HirProgram = {
     RestorePoints: HirRestorePoint list
     Main: HirBlock
 }
+
+/// A call argument without the mark of the separator after it.
+let withoutSeparator arg =
+    match arg with
+    | Unary(FollowedBy _, inner, _, _) -> inner
+    | other -> other
+
+/// Call arguments as SB's own backends take them: no separators, and no omitted argument that
+/// only stands before a leading one.
+let withoutSeparators args =
+    match args |> List.map withoutSeparator with
+    | Missing _ :: rest -> rest
+    | plain -> plain
+
+/// The same for a function's arguments.
+let withoutArgSeparators args =
+    let plain = args |> List.map (function ValueArg value -> ValueArg(withoutSeparator value) | reference -> reference)
+    match plain with
+    | ValueArg(Missing _) :: rest -> rest
+    | _ -> plain
 
 /// Built-ins whose TO separators SB's own backends read as plain coordinates: LINE x1,y1 TO x2,y2
 /// joins the points (x1,y1) and (x2,y2), and ARC x1,y1 TO x2,y2,a draws between them.

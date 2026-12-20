@@ -37,9 +37,15 @@ let romFunctionAddress (rom: byte[]) (name: string) =
 let romMathsResidents =
     [ "ABS"; "ACOS"; "ACOT"; "ASIN"; "ATAN"; "COS"; "COT"; "DEG"; "EXP"; "INT"; "LN"; "LOG10"; "RAD"; "SIN"; "SQRT"; "TAN" ]
 
-/// Runs an executable. With a ROM image, that ROM's arithmetic, comparison and
-/// maths functions execute unchanged, and its maths functions are linkable residents.
-let runWithRom (rom: byte[] option) (maxSteps: int64) (executable: byte[]) =
+/// A machine-code procedure of a resident toolkit: its name and position-independent code.
+type Resident = { Name: string; Code: byte[] }
+
+/// Where toolkit code is loaded, below the system variables.
+let private toolkitBase = 0x20000u
+
+/// Runs an executable beside a ROM or a toolkit. With a ROM image, that ROM's arithmetic,
+/// comparison and maths functions execute unchanged, and its maths functions are linkable residents.
+let private runMachine (rom: byte[] option) (toolkit: Resident list) (maxSteps: int64) (executable: byte[]) =
     let headerLength = 30
     if executable.Length <= headerLength
        || Encoding.ASCII.GetString(executable, 0, 18) <> "]!QDOS File Header"
@@ -171,22 +177,31 @@ let runWithRom (rom: byte[] option) (maxSteps: int64) (executable: byte[]) =
     writeBytes jobBase code
     cpu.WriteLong(sysvarBase + 0x20u, uint32 memory.Length)
     cpu.WriteLong(sysvarBase + 16u, basicJobBase)
-    // Supply a valid BASIC variables area. Its name table is empty without a ROM
-    // image and otherwise holds the ROM's maths functions as machine-code functions.
+    // Supply a valid BASIC variables area. Its name table is empty without a ROM image or a
+    // toolkit; it holds the ROM's maths functions and the toolkit's procedures.
     cpu.WriteLong(basicJobBase + 104u + 24u, 0x200u)
     cpu.WriteLong(basicJobBase + 104u + 32u, 0x300u)
-    rom |> Option.iter (fun image ->
-        let basic = basicJobBase + 104u
-        let mutable nameOffset = 0
-        for index, name in List.indexed romMathsResidents do
-            let slot = basic + 0x200u + uint32 (index * 8)
-            cpu.WriteWord(slot, 0x0802u)
-            cpu.WriteWord(slot + 2u, uint32 nameOffset)
-            cpu.WriteLong(slot + 4u, romFunctionAddress image name)
-            let encoded = Encoding.ASCII.GetBytes name
-            memory[int (basic + 0x300u) + nameOffset] <- byte encoded.Length
-            Array.blit encoded 0 memory (int (basic + 0x300u) + nameOffset + 1) encoded.Length
-            nameOffset <- nameOffset + 1 + encoded.Length)
+    let toolkitEntries =
+        (toolkitBase, toolkit)
+        ||> List.mapFold (fun address routine ->
+            writeBytes address routine.Code
+            (routine.Name, 0x0800u, address), address + uint32 ((routine.Code.Length + 1) &&& ~~~1))
+    let toolkitEnd = snd toolkitEntries
+    let romEntries =
+        match rom with
+        | Some image -> romMathsResidents |> List.map (fun name -> name, 0x0802u, romFunctionAddress image name)
+        | None -> []
+    let basic = basicJobBase + 104u
+    let mutable nameOffset = 0
+    for index, (name, kind, address) in List.indexed (romEntries @ fst toolkitEntries) do
+        let slot = basic + 0x200u + uint32 (index * 8)
+        cpu.WriteWord(slot, kind)
+        cpu.WriteWord(slot + 2u, uint32 nameOffset)
+        cpu.WriteLong(slot + 4u, address)
+        let encoded = Encoding.ASCII.GetBytes name
+        memory[int (basic + 0x300u) + nameOffset] <- byte encoded.Length
+        Array.blit encoded 0 memory (int (basic + 0x300u) + nameOffset + 1) encoded.Length
+        nameOffset <- nameOffset + 1 + encoded.Length
     cpu.A[6] <- jobBase
     cpu.A[4] <- codeLength
     cpu.A[5] <- codeLength + dataspace
@@ -198,7 +213,8 @@ let runWithRom (rom: byte[] option) (maxSteps: int64) (executable: byte[]) =
         while not cpu.Halted do
             if cpu.Steps >= maxSteps then
                 raise (M68kFault $"step limit {maxSteps} reached.")
-            if (cpu.Pc < jobBase || cpu.Pc >= jobBase + codeLength) && cpu.Pc >= romLength && not (cpu.Hooks.ContainsKey cpu.Pc) then
+            if (cpu.Pc < jobBase || cpu.Pc >= jobBase + codeLength) && cpu.Pc >= romLength
+               && (cpu.Pc < toolkitBase || cpu.Pc >= toolkitEnd) && not (cpu.Hooks.ContainsKey cpu.Pc) then
                 raise (M68kFault $"Execution left the executable for unimplemented address ${cpu.Pc:X6}.")
             cpu.Step()
         { Output = output.ToString()
@@ -207,5 +223,10 @@ let runWithRom (rom: byte[] option) (maxSteps: int64) (executable: byte[]) =
           InstructionWordsFetched = cpu.InstructionWordsFetched }
     with M68kFault message ->
         raise (M68kFault $"{message} PC=${cpu.Pc:X6}, steps={cpu.Steps}, output={output}")
+
+let runWithRom rom maxSteps executable = runMachine rom [] maxSteps executable
+
+/// Runs an executable with the given toolkit procedures in SuperBASIC's name table.
+let runWithToolkit toolkit maxSteps executable = runMachine None toolkit maxSteps executable
 
 let run (maxSteps: int64) (executable: byte[]) = runWithRom None maxSteps executable

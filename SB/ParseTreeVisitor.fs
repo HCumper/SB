@@ -4,6 +4,7 @@ open System
 open Antlr4.Runtime
 open Antlr4.Runtime.Tree
 
+open ProcessingTypes
 open SyntaxAst
 open Types
 
@@ -100,6 +101,14 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
     let openBuiltInNames =
         set [ "OPEN"; "OPEN_IN"; "OPEN_NEW"; "APPEND" ]
 
+    /// Turbo's compiler directives (P 11790-11846). Other TURBO_ names, such as TURBO_DUMMYP,
+    /// are ordinary procedures of a Turbo toolkit.
+    let turboDirectiveNames =
+        [ "BUFFERSZ"; "DIAGS"; "LIST"; "LOCSTR"; "MODEL"; "OBJDAT"; "OBJFIL"; "OBJSTK"; "OPTIM"
+          "REF"; "REPFIL"; "SOUND"; "STRUCT"; "TASKN"; "WINDO" ]
+        |> List.map (fun name -> normalizeIdentifier ("TURBO_" + name))
+        |> Set.ofList
+
     member private _.WithBasicLineNo (basicLineNo: int option) (action: unit -> 'T) =
         // BASIC line numbers are carried ambiently because many nested parser
         // contexts do not repeat the numbered-line information directly, but AST
@@ -134,7 +143,7 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
         knownPrefixes |> List.exists lowered.StartsWith
 
     member private _.IsIgnoredDirectiveName (name: string) =
-        (normalizeIdentifier name).StartsWith("TURBO_")
+        turboDirectiveNames.Contains(normalizeIdentifier name)
 
     member private this.NormalizeOpenArgs (name: string) (args: Expr list) =
         if not (openBuiltInNames.Contains(normalizeIdentifier name)) then
@@ -142,6 +151,7 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
         else
             let rec normalize = function
                 | GroupedExpr(id, pos, inner) -> GroupedExpr(id, pos, normalize inner)
+                | FollowedBySeparator(inner, separator) as marked -> UnaryExpr(nodeIdOfExpr marked, exprPosition marked, separator, normalize inner)
                 | Identifier(_, pos, value) when this.LooksLikeDeviceLiteral value ->
                     mkStringLiteral pos ("\"" + value + "\"")
                 | other -> other
@@ -180,32 +190,59 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
     member private this.CollectUnparenthesizedArgs(ctx: SBParser.UnparenthesizedlistContext) =
         this.SafeChildren(ctx.expr()) |> Seq.map (fun e -> this.SafeAcceptExpr(e)) |> Seq.toList
 
-    /// A statement's arguments, with an omitted one wherever two separators meet (PROC a,,b):
-    /// SuperBASIC passes it unset and Turbo an empty parameter (Ad_Hoc_Para_List, P 21542).
-    member private this.CollectSegmentArgs(segments: SBParser.StmtSegmentContext list) =
-        segments
-        |> List.mapi (fun index segment ->
-            let omittedBefore =
-                index > 0
-                && not (isNull (segment.separator()))
-                && isNull (segments[index - 1].stmtArg())
-            let omitted =
-                if omittedBefore then [ ExprNode(mkIdentifier (posOfTree segment) "") ] else []
-            omitted @ segment.Accept(this))
-        |> List.concat
-
-    member private this.CollectStmtArgs(ctx: SBParser.StmtTailContext) =
-        ctx.stmtSegment()
+    /// Joins each argument to the separator after it, given the separators and arguments in source
+    /// order. An argument is omitted before a leading separator and wherever two separators meet
+    /// (PROC a,,b): SuperBASIC passes it unset and Turbo an empty parameter (Ad_Hoc_Para_List,
+    /// P 21542). Only ';', '\', '!' and a trailing ',' are marked, as a plain list needs no marks.
+    member private _.PairArgsWithSeparators(parts: Choice<SourcePosition * string, Expr> list) =
+        let items = ResizeArray<Expr * string option>()
+        for part in parts do
+            match part with
+            | Choice1Of2(pos, separator) ->
+                if items.Count > 0 && (snd items[items.Count - 1]).IsNone then
+                    items[items.Count - 1] <- (fst items[items.Count - 1], Some separator)
+                else
+                    items.Add(mkIdentifier pos "", Some separator)
+            | Choice2Of2 arg -> items.Add(arg, None)
+        items
+        |> Seq.mapi (fun index (arg, separator) ->
+            match separator with
+            | Some "," when index < items.Count - 1 -> arg
+            | Some text -> mkUnaryExpr (exprPosition arg) text arg
+            | None -> arg)
         |> Seq.toList
-        |> this.CollectSegmentArgs
-        |> List.map (fun node -> singleExpr ctx [ node ])
+
+    /// The arguments of a call statement; a leading channel or '\' argument comes first, marked
+    /// like the others. INPUT's separators lay out its prompts, so it takes the arguments alone.
+    member private this.CollectCallArgs(name: string, leading: Expr option, segments: SBParser.StmtSegmentContext seq) =
+        let args =
+            [ for arg in Option.toList leading do
+                  Choice2Of2 arg
+              for segment in segments do
+                  match segment.separator() with
+                  | null -> ()
+                  | separator -> Choice1Of2(posOfTree segment, separator.GetText())
+                  match segment.Accept(this) with
+                  | [] -> ()
+                  | nodes -> Choice2Of2(singleExpr segment nodes) ]
+            |> this.PairArgsWithSeparators
+        if normalizeIdentifier name <> "INPUT" then args
+        elif leading.IsSome then args |> List.map withoutArgumentSeparator
+        else withoutArgumentSeparators args
+
+    /// Splits CollectCallArgs' result into its leading argument and the rest.
+    member private this.CollectCallArgsAfter(name: string, leading: Expr, segments: SBParser.StmtSegmentContext seq) =
+        match this.CollectCallArgs(name, Some leading, segments) with
+        | first :: rest -> first, rest
+        | [] -> leading, []
 
     member private this.NormalizeImplicitChannelExpr(expr: Expr) =
         match expr with
-        | Identifier(_, pos, value) -> mkStringLiteral pos ("\"" + value + "\"")
+        // PRINT \ram1_x names a file, but SET_FUPDT \f$,date reads a variable.
+        | Identifier(_, pos, value) when not (value.EndsWith "$" || value.EndsWith "%") -> mkStringLiteral pos ("\"" + value + "\"")
         | other -> other
 
-    member private this.TryCollectImplicitChannelCall(tail: SBParser.StmtTailContext) =
+    member private this.TryCollectImplicitChannelCall(name: string, tail: SBParser.StmtTailContext) =
         let segments = tail.stmtSegment() |> Seq.toList
         match segments with
         | first :: rest ->
@@ -222,12 +259,7 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
                     |> fun arg -> singleExpr arg (arg.Accept(this))
                     |> this.NormalizeImplicitChannelExpr
 
-                let remainingArgs =
-                    rest
-                    |> this.CollectSegmentArgs
-                    |> List.map (fun node -> singleExpr tail [ node ])
-
-                Some(channelExpr, remainingArgs)
+                Some(this.CollectCallArgsAfter(name, channelExpr, rest))
         | [] -> None
 
     member private this.CollectPrintCallsFromStmtTail(pos: SourcePosition, name: string, mkStmt: Expr list -> Stmt, tail: SBParser.StmtTailContext, ?afterChannel: bool) =
@@ -682,8 +714,8 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
             | tail when String.Equals(name, "PRINT", StringComparison.OrdinalIgnoreCase) ->
                 this.CollectPrintCallsFromStmtTail(p, name, (fun args -> ChannelProcedureCall(p, name, channel, args)), tail, afterChannel = true)
             | tail ->
-                let args = this.CollectStmtArgs(tail) |> this.NormalizeOpenArgs name
-                single (StmtNode(ChannelProcedureCall(p, name, channel, args)))
+                let channel, args = this.CollectCallArgsAfter(name, channel, tail.stmtSegment())
+                single (StmtNode(ChannelProcedureCall(p, name, channel, this.NormalizeOpenArgs name args)))
 
     override this.VisitProcedureCallStmt(ctx: SBParser.ProcedureCallStmtContext) =
         let p = posOfTree ctx
@@ -698,16 +730,13 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
             | sa when not (isNull (sa.stmtTail())) && String.Equals(name, "PRINT", StringComparison.OrdinalIgnoreCase) ->
                 this.CollectPrintCallsFromStmtTail(p, name, (fun args -> ProcedureCall(p, name, args)), sa.stmtTail())
             | sa when not (isNull (sa.stmtTail())) ->
-                match this.TryCollectImplicitChannelCall(sa.stmtTail()) with
+                match this.TryCollectImplicitChannelCall(name, sa.stmtTail()) with
                 | Some(channelExpr, args) ->
                     single (StmtNode(ImplicitChannelProcedureCall(p, name, channelExpr, this.NormalizeOpenArgs name args)))
                 | None when String.Equals(name, "PRINT", StringComparison.OrdinalIgnoreCase) ->
                     this.CollectPrintCallsFromStmtTail(p, name, (fun args -> ProcedureCall(p, name, args)), sa.stmtTail())
                 | None ->
-                    let args =
-                        sa.Accept(this)
-                        |> List.map (fun node -> singleExpr sa [ node ])
-                        |> this.NormalizeOpenArgs name
+                    let args = this.CollectCallArgs(name, None, sa.stmtTail().stmtSegment()) |> this.NormalizeOpenArgs name
                     single (StmtNode(ProcedureCall(p, name, args)))
             | sa ->
                 let args =
@@ -734,7 +763,7 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
             ctx.stmtTail().Accept(this)
 
     override this.VisitStmtTail(ctx: SBParser.StmtTailContext) =
-        ctx.stmtSegment() |> Seq.toList |> this.CollectSegmentArgs
+        this.CollectCallArgs("", None, ctx.stmtSegment()) |> List.map ExprNode
 
     override this.VisitStmtSegment(ctx: SBParser.StmtSegmentContext) =
         match ctx.stmtArg() with
@@ -799,7 +828,13 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
         | pal -> pal.Accept(this)
 
     override this.VisitPostfixArgList(ctx: SBParser.PostfixArgListContext) =
-        ctx.postfixArgItem() |> Seq.map (fun item -> ExprNode(this.PostfixArgItemToExpr(item))) |> Seq.toList
+        [ for index in 0 .. ctx.ChildCount - 1 do
+              match ctx.GetChild(index) with
+              | :? SBParser.SeparatorContext as separator -> Choice1Of2(posOfTree separator, separator.GetText())
+              | :? SBParser.PostfixArgItemContext as item -> Choice2Of2(this.PostfixArgItemToExpr(item))
+              | _ -> () ]
+        |> this.PairArgsWithSeparators
+        |> List.map ExprNode
 
     override this.VisitPostfixArgItem(ctx: SBParser.PostfixArgItemContext) =
         single (ExprNode(this.PostfixArgItemToExpr(ctx)))

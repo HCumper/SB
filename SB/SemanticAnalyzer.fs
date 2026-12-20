@@ -110,6 +110,7 @@ let private markWholeArrayArguments callName (args: Expr list) (state: Processin
     else
         let wholeArrays =
             args
+            |> List.map withoutArgumentSeparator
             |> List.choose (fun arg ->
                 match arg with
                 | Identifier(_, _, name)
@@ -148,7 +149,8 @@ let rec private isManifestNumericLiteral expr =
 let rec private collectReferenceParameterNamesFromExpr expr =
     match expr with
     | Identifier(_, _, name)
-    | PostfixName(_, _, name, None) -> [ normalizeIdentifier name ]
+    // REFERENCE a$(0,0) names an array; Turbo reads the number of subscripts as its rank.
+    | PostfixName(_, _, name, _) -> [ normalizeIdentifier name ]
     | _ -> []
 
 let rec private collectReferenceParameterNamesFromStmt stmt =
@@ -442,7 +444,7 @@ and private resolveExpr mode expr : State<ProcessingState, unit> =
                     | ArraySym _
                     | VariableSym _
                     | ConstantSym _
-                    | ParameterSym _ -> validateIndexedUsage name pos args symbol nextState
+                    | ParameterSym _ -> validateIndexedUsage name pos args symbol nextState |> validateSubscriptSeparators name pos args
                     | _ -> nextState
                 | None -> nextState
             let recordedState =

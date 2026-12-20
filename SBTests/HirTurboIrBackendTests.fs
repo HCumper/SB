@@ -117,7 +117,7 @@ let private testSettings inputFile =
       ExecutionThrottleTargetStatementsPerSecond = 10000
       ExecutionThrottleMaxRunAheadMilliseconds = 2
       SyntaxChecking = Relaxed
-      TurboLocalRegisterAllocation = false; TurboArguments = false; TurboNativeRegions = false; TurboHirOptimization = HirTurboOptimizer.defaultOptions; AppName = "Test"
+      TurboLocalRegisterAllocation = false; TurboArguments = false; Extensions = Set.empty; TurboNativeRegions = false; TurboHirOptimization = HirTurboOptimizer.defaultOptions; AppName = "Test"
       Logger = LoggerConfiguration().CreateLogger() }
 
 let private lowerFile (bytes: byte[]) =
@@ -2307,3 +2307,169 @@ let ``a program the backend rejects fails the command`` () =
 
         Assert.That(exitCode, Is.EqualTo(1))
         Assert.That(File.Exists outputPath, Is.False))
+
+// ---------------------------------------------------------------------------
+// Resident toolkit routines
+// ---------------------------------------------------------------------------
+
+/// The resident calls in the body, as their descriptors and names.
+let private residentCalls output =
+    body output
+    |> List.filter (fun line -> line.StartsWith "227 " || line.StartsWith "224 ")
+    |> List.map (fun line -> line.Substring(line.IndexOf '[').Replace(" ; ", " "))
+
+let private residentCallsOf statement =
+    compile (source $"10 n%%=1:m=2:f$=\"a\":DIM a$(3,4)\n20 {statement}") |> residentCalls
+
+[<TestCase("SET_FUPDT \\f$,m", "[30 11 0A] SET_FUPDT")>]
+[<TestCase("SET_FUPDT \\\"ram1_x\",5", "[30 11 03] SET_FUPDT")>]
+[<TestCase("SET_FUPDT #n%\\f$", "[BB 01] SET_FUPDT")>]
+[<TestCase("SET_FUPDT #3;5", "[A3 03] SET_FUPDT")>]
+[<TestCase("SET_FUPDT #3", "[83] SET_FUPDT")>]
+[<TestCase("WSTAT 1;2!3\\4", "[23 43 33 03] WSTAT")>]
+[<TestCase("WSTAT 1,2;", "[13 23] WSTAT")>]
+[<TestCase("WSTAT 1,", "[13] WSTAT")>]
+[<TestCase("WSTAT ,1", "[10 03] WSTAT")>]
+[<TestCase("WSTAT 1,;2", "[13 20 03] WSTAT")>]
+[<TestCase("WSTAT 1 TO 2;3", "[53 23 03] WSTAT")>]
+[<TestCase("PRINT FLEN(\\f$)", "[30 01] FLEN")>]
+[<TestCase("PRINT FLEN(#n%\\f$,2)", "[BB 11 03] FLEN")>]
+[<TestCase("PRINT HEX$(n%;8)", "[2B 03] HEX$")>]
+let ``a resident routine is told the separators of its arguments`` (statement: string) (expected: string) =
+    // Ad_Hoc_Para_List, P 21494-21566: the separator after an argument is in bits 4-6 of its
+    // descriptor, and a leading one follows an omitted argument.
+    Assert.That(residentCallsOf statement, Is.EqualTo<string list>([ expected ]))
+
+[<TestCase("WSTAT n%,m", "[1B 0A] WSTAT")>]
+[<TestCase("WSTAT (n%)", "[0B] WSTAT")>]
+[<TestCase("WSTAT +n%,n%+0,n%*1,-m", "[13 13 13 02] WSTAT")>]
+[<TestCase("WSTAT f$,a$(1),a$(1,2 TO 3)", "[11 11 01] WSTAT")>]
+[<TestCase("INK n%", "[0B] INK")>]
+[<TestCase("CLOSE #n%", "[8B] CLOSE")>]
+[<TestCase("OPEN #n%,f$", "[93 01] OPEN")>]
+[<TestCase("LBYTES f$,m", "[11 02] LBYTES")>]
+[<TestCase("PRINT SIN(m)", "[02] SIN")>]
+[<TestCase("PRINT ATAN(m)", "[02] ATAN")>]
+[<TestCase("PRINT BIN$(n%,m)", "[1B 0A] BIN$")>]
+let ``only a routine without typed parameters gets numeric variables by reference`` (statement: string) (expected: string) =
+    // Set_ref1, P 27478; the typed lists are in the parser's name table, P 11610-12448.
+    Assert.That(residentCallsOf statement, Is.EqualTo<string list>([ expected ]))
+
+[<Test>]
+let ``a variable goes to a toolkit routine as its vector offset`` () =
+    let output = compile (source """
+        10 n% = 1
+        20 WSTAT n%, +n%
+    """)
+
+    assertLines """
+        106 1
+        118 1 ; N%
+        250
+        108 1 ; N%
+        109 1 ; N%
+        227 2 [1B 03] ; WSTAT
+        220
+    """ (body output)
+
+[<Test>]
+let ``a MANIFEST constant is not a variable`` () =
+    let output = compile (source "10 MANIFEST : size% = 7\n20 WSTAT size%")
+    Assert.That(residentCalls output, Is.EqualTo<string list>([ "[03] WSTAT" ]))
+
+[<Test>]
+let ``a program's own names win over toolkit keywords`` () =
+    let output = compile (source """
+        10 view = 3 : DIM stat(4) : stat(1) = view
+        20 wstat view, stat(1)
+        30 DEFine PROCedure wstat(get, put)
+        40 LOCal hex$
+        50 hex$ = "a" : PRINT get; put; hex$
+        60 END DEFine
+    """)
+    Assert.That(residentCalls output, Is.Empty)
+    Assert.That(listingLines output |> List.exists (fun line -> line.StartsWith "261 " && not (line.StartsWith "261 -1")), Is.False)
+    Assert.That(output.Warnings, Is.Empty)
+
+[<Test>]
+let ``separators to a compiled procedure make no difference`` () =
+    let program call = source $"10 {call}\n20 DEFine PROCedure p(a,b,c)\n30 PRINT a;b;c\n40 END DEFine"
+    Assert.That(body (compile (program "p 1;2\\3")), Is.EqualTo<string list>(body (compile (program "p 1,2,3"))))
+
+[<TestCase("PRINT TURBO_V(WSTAT)")>]
+[<TestCase("PRINT TURBO_V(\"wstat\")")>]
+let ``TURBO_V takes a name without evaluating it`` (statement: string) =
+    let output = compile (source $"10 WSTAT\n20 {statement}")
+    Assert.That(body output |> List.filter (fun line -> line.Contains "WSTAT"), Is.EqualTo<string list>([ "227 1 [] ; WSTAT"; "125 1 ; WSTAT" ]))
+
+[<Test>]
+let ``TURBO_V accepts variables arrays and routines`` () =
+    let output = compile (source """
+        10 n% = 1 : DIM t(3)
+        20 PRINT TURBO_V(n%) : PRINT TURBO_V("t") : PRINT TURBO_V("p")
+        30 DEFine PROCedure p
+        40 END DEFine
+    """)
+    Assert.That(body output |> List.filter (fun line -> line.StartsWith "125 ") |> List.map (fun line -> line.Substring(line.IndexOf ';')), Is.EqualTo<string list>([ "; N%"; "; T"; "; P" ]))
+
+[<Test>]
+let ``only Turbo's own directives are left out of the program`` () =
+    let state =
+        let path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.bas")
+        File.WriteAllText(path, source "10 TURBO_optim \"brief\"\n20 TURBO_dummyp 1,2")
+        try
+            match loadAstFromInput (testSettings path) with
+            | Result.Ok(_, _, ast) -> runSemanticAnalysisWithExtensions (Set.ofList [ "TURBO_DUMMYP" ]) ast
+            | Result.Error error -> failwith $"Parsing failed: %A{error}"
+        finally
+            File.Delete path
+    Assert.That(state.Errors, Is.Empty)
+    match runHirLowering state with
+    | Result.Ok hir -> Assert.That(generateTurboIrFromHir (turboIrOptionsFromState state) hir |> expectOk |> residentCalls, Is.EqualTo<string list>([ "[13 03] TURBO_DUMMYP" ]))
+    | Result.Error errors -> failwith $"HIR lowering failed: %A{errors}"
+
+[<Test>]
+let ``a name that nothing sets is reported once`` () =
+    let output = compile (source """
+        10 p
+        20 DEFine PROCedure p
+        30 PRINT upper$("a"); free_memory_left; UPPER$("b")
+        40 q% = 1 : PRINT q%
+        50 END DEFine
+    """)
+    let unset = output.Warnings |> List.filter (fun warning -> warning.Contains "never given a value")
+    Assert.That(unset |> List.map (fun warning -> warning.Substring(0, warning.IndexOf " is")), Is.EqualTo<string list>([ "'UPPER$'"; "'FREE_MEMORY_LEFT'" ]))
+    Assert.That(unset[0], Does.Contain "--extensions")
+
+[<Test>]
+let ``an assigned slice stores its bounds before the value`` () =
+    let output = compile (source """
+        10 DIM a$(8), b$(3,8)
+        20 a$(2 TO 3) = "x" : a$(4 TO) = "y"
+        30 b$(1, 2 TO) = "z"
+    """)
+
+    assertLines """
+        106 2
+        106 3
+        169 "x"
+        176 1 ; A$
+        106 4
+        263
+        169 "y"
+        176 1 ; A$
+        106 1
+        106 2
+        263
+        169 "z"
+        176 2 ; B$
+    """ (body output |> List.filter (fun line -> not (line.StartsWith "254" || line.StartsWith "255")) |> List.skipWhile (fun line -> not (line.StartsWith "190")) |> List.skip 1 |> List.filter (fun line -> line <> "220"))
+
+[<Test>]
+let ``REFERENCE before the DEFine is the same as inside it`` () =
+    let program before inside =
+        source $"10 DIM d$(2,8):n%%=1\n20 p n%%,d$\n30 STOP\n{before}\n40 REMark the next routine\n50 DEFine PROCedure p(c%%,v$)\n{inside}\n70 c%%=2:PRINT v$(1,2 TO 4)\n80 END DEFine"
+    let outside = compile (program "35 REFERENCE c%,v$(0,0)" "")
+    let within = compile (program "" "60 REFERENCE c%,v$(0,0)")
+    Assert.That(body outside, Is.EqualTo<string list>(body within))
+    Assert.That(body outside |> List.exists (fun line -> line.StartsWith "246 "), Is.True)

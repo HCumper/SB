@@ -336,6 +336,7 @@ and private emitBuiltInCallArg ctx = function
 
 and private emitBuiltInFunctionArgs ctx symbolId args =
     let normalizedName = (builtInName ctx symbolId).Trim().ToUpperInvariant()
+    let args = withoutArgSeparators args
     match normalizedName, args with
     | "RND", [ ValueArg(Binary(SliceRange, lhs, rhs, _, _)) ] ->
         [ emitExpr ctx lhs; emitExpr ctx rhs ]
@@ -365,7 +366,8 @@ and private emitExpr ctx = function
         let value = emitExpr ctx inner
         match op with
         | Identity
-        | Hash -> value
+        | Hash
+        | FollowedBy _ -> value
         | Negate -> $"negate_value({value})"
         | BitwiseNot | IntegerNot -> $"bitwise_not_value({value})"
         | UnaryUnknown name -> $"unsupported_unary(\"{escapeCString name}\", {value})"
@@ -645,7 +647,10 @@ and private emitStmtCore ctx builder level gosubReturnStart gosubReturnCount act
         appendLine builder level "goto __when_error_resume;"
     | BuiltInCall(NamedBuiltIn "STOP", _, _, _) ->
         appendLine builder level "goto sb_exit;"
+    // REFERENCE has done its work in the routine's parameters.
+    | BuiltInCall(Reference, _, _, _) -> ()
     | BuiltInCall(kind, channel, args, _) ->
+        let args = withoutSeparators args
         let args =
             match kind with
             | NamedBuiltIn name when flattensRangeArguments name -> flattenRangeArguments args

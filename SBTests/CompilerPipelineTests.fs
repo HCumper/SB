@@ -18,6 +18,18 @@ let ``local register allocation defaults on and has independent CLI switches`` (
     Assert.That(on.TurboNativeRegions, Is.False)
 
 [<Test>]
+let ``extension keywords come from the command line or a file`` () =
+    Assert.That((getSettings [| "input.bas"; "out_exe" |]).Extensions, Is.Empty)
+    let file = Path.GetTempFileName()
+    try
+        File.WriteAllText(file, "more upper$\r\nchan_w%\n")
+        let settings = getSettings [| "input.bas"; "--extensions=ramtop,qdos$ more"; "out_exe"; "--extensions=" + file |]
+        Assert.That(Path.GetFileName settings.OutputFileName, Is.EqualTo "out_exe")
+        Assert.That(settings.Extensions, Is.EquivalentTo [ "MORE"; "RAMTOP"; "QDOS$"; "UPPER$"; "CHAN_W%" ])
+    finally
+        File.Delete file
+
+[<Test>]
 let ``audited native regions default on and have independent CLI switches`` () =
     Assert.That((getSettings [| "input.sb"; "output.ir" |]).TurboNativeRegions, Is.True)
     let off = getSettings [| "input.sb"; "output.ir"; "--no-native-regions"; "--hir-opt" |]

@@ -147,6 +147,10 @@ let private context (target: TurboIrOptions) (program: HirProgram) =
 
 let private rewrite (target: TurboIrOptions) (program: HirProgram) =
     let manifest, expressionType = context target program
+    let routineSymbols = program.Routines |> List.map _.Symbol |> Set.ofList
+    let takesVariables symbol =
+        not (routineSymbols.Contains symbol)
+        && (program.SymbolNames.TryFind symbol |> Option.exists takesVariablesByReference)
     let literal original value = Literal(value, hirType original, position original)
     let rec expression original =
         let rewritten =
@@ -158,6 +162,9 @@ let private rewrite (target: TurboIrOptions) (program: HirProgram) =
             | DynamicReadStringChar(n, index, t, p) -> DynamicReadStringChar(n, expression index, t, p)
             | CallFunc(s, args, t, p) ->
                 // A slice keeps its shape; only its string, start and end are simplified.
+                let argument =
+                    if takesVariables s then function ValueArg value -> ValueArg(residentArgument value) | reference -> argument reference
+                    else argument
                 let args = HirEffects.mapSliceArguments program expression s args |> Option.defaultWith (fun () -> List.map argument args)
                 CallFunc(s, args, t, p)
             | Unary(op, inner, t, p) ->
@@ -202,6 +209,16 @@ let private rewrite (target: TurboIrOptions) (program: HirProgram) =
         // A literal can expose the emitter's unary constant path. In particular, folding
         // -(-32767-1)'s child must not turn checked NEG.W overflow into float +32768.
         if expressionType original <> expressionType rewritten || hirType original <> hirType rewritten then original else rewritten
+    // A resident routine may change a variable it is given, but not an expression: PROC n%+0
+    // must not become PROC n%. A unary plus keeps the argument an expression.
+    and residentArgument = function
+        | Unary((Hash | FollowedBy _) as mark, value, t, p) -> Unary(mark, residentArgument value, t, p)
+        | Binary(SliceRange, first, last, t, p) -> Binary(SliceRange, residentArgument first, residentArgument last, t, p)
+        | (ReadVar _ | DynamicReadVar _) as variable -> expression variable
+        | original ->
+            match expression original with
+            | (ReadVar _ | DynamicReadVar _) as variable -> Unary(Identity, variable, hirType original, position original)
+            | simplified -> simplified
     and argument = function
         | ValueArg value -> ValueArg(expression value)
         | RefArg place -> RefArg(targetExpression place)
@@ -211,7 +228,8 @@ let private rewrite (target: TurboIrOptions) (program: HirProgram) =
         | DynamicWriteArrayElem(n, indexes, t, p) -> DynamicWriteArrayElem(n, List.map expression indexes, t, p)
         | DynamicWriteStringChar(n, index, t, p) -> DynamicWriteStringChar(n, expression index, t, p)
         | other -> other
-    let channel = Option.map (function ExplicitChannel e -> ExplicitChannel(expression e) | ImplicitChannel e -> ImplicitChannel(expression e))
+    let channelWith simplify = Option.map (function ExplicitChannel e -> ExplicitChannel(simplify e) | ImplicitChannel e -> ImplicitChannel(simplify e))
+    let channel = channelWith expression
     let validLiteral = function
         | Literal(ConstString text, _, _) -> validText text
         | Literal(value, _, _) -> (truth value).IsSome
@@ -228,6 +246,8 @@ let private rewrite (target: TurboIrOptions) (program: HirProgram) =
     and statement = function
         | Assign(place, value, p) -> [ Assign(targetExpression place, expression value, p) ]
         | ProcCall(s, ch, args, p) -> [ ProcCall(s, channel ch, List.map argument args, p) ]
+        | BuiltInCall(NamedBuiltIn name as kind, ch, args, p) when takesVariablesByReference name ->
+            [ BuiltInCall(kind, channelWith residentArgument ch, List.map residentArgument args, p) ]
         | BuiltInCall(kind, ch, args, p) -> [ BuiltInCall(kind, channel ch, List.map expression args, p) ]
         | Input(ch, prompts, places, p) -> [ Input(channel ch, List.map expression prompts, List.map targetExpression places, p) ]
         | If(condition, yes, no, p) ->

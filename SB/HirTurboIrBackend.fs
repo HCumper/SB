@@ -336,6 +336,10 @@ module private Op =
     let localString = 249
     let globalString = 253
     let markStack = 250
+    /// Push the vector offset of a variable a resident routine takes by reference (spec 8.3).
+    let pushVectorOffset = 108
+    /// Turbo Toolkit's TURBO_V: the vector address of a name, as a float.
+    let vectorAddress = 125
     let dataEnd = 251
     let fast = 254
     let slow = 255
@@ -959,7 +963,7 @@ let private qlRomNames =
         "LIST"; "LN"; "LOAD"; "LOG10"; "LRUN"; "MERGE"; "MODE"; "MOVE"; "MRUN"; "NET"; "OPEN"; "OPEN_IN"; "OPEN_NEW"
         "OVER"; "PAN"; "PAPER"; "PAUSE"; "PENDOWN"; "PENUP"; "POINT"; "POINT_R"; "RAD"; "RANDOMISE"; "RECOL"
         "RENUM"; "RND"; "SAVE"; "SBYTES"; "SCALE"; "SCROLL"; "SDATE"; "SEXEC"; "SIN"; "SQRT"; "STRIP"; "TAN"
-        "TURN"; "TURNTO"; "UNDER"; "WIDTH"; "WINDOW"; "REPORT"
+        "TURN"; "TURNTO"; "UNDER"; "VER$"; "WIDTH"; "WINDOW"; "REPORT"
         "ERR_NC"; "ERR_NJ"; "ERR_OM"; "ERR_OR"; "ERR_BO"; "ERR_NO"; "ERR_NF"; "ERR_EX"; "ERR_IU"; "ERR_EF"
         "ERR_DF"; "ERR_BN"; "ERR_TE"; "ERR_FF"; "ERR_BP"; "ERR_FE"; "ERR_XP"; "ERR_OV"; "ERR_NI"; "ERR_RO"; "ERR_BL" ]
 
@@ -971,6 +975,33 @@ let private declaredRomParameterType name =
     | "DEG" | "RAD" | "INT" | "ABS" -> Some TurboFloat
     | "KEYROW" -> Some TurboInt
     | _ -> None
+
+/// The routines for which Turbo's name table holds a typed parameter list, or which its parser
+/// compiles itself (P 11610-12448). It passes their arguments by value. Any other routine, a ROM
+/// one such as INK or a toolkit's, gets a list made up from the call, with its variables passed by
+/// reference (Set_ref1, P 27478).
+let private routinesWithTypedParameters =
+    """POKE$ DEFAULT_DEVICE CONNECT DEALLOCATE TYPE_IN END_CMD GMINFO GET_MSEC PUT_MSEC GETHEAD SETHEAD
+       MOVE_MEMORY PRINT RUN STOP INPUT OPEN FORMAT COPY COPY_N DELETE DIR LBYTES SEXEC SBYTES NEW CLEAR
+       OPEN_IN OPEN_NEW POKE POKE_W POKE_L CONTINUE RETRY RETRY_HERE READ NET MODE FILL WIDTH
+       OPTION_CMD$ ERLIN% ERNUM% COMPILED PEEK_F PEEK$ INTEGER$ FLOAT$ STRING$ TK_VER$ FREE_MEMORY
+       CHANNEL_ID DATASPACE BASIC_NAME$ BASIC_TYPE% BASIC_INDEX% DEVICE_SPACE GET% GETF GET$ INPUT$
+       POSITION STRING% STRINGF SYS_VARS ACOS ACOT ASIN COS COT EXP LN LOG10 SIN SQRT TAN DEG RAD INT ABS
+       PI PEEK PEEK_W PEEK_L RESPR EOF CHR$ CODE KEYROW BEEPING LEN DIMN FILL$ TURBO_V TURBO_CH"""
+        .Split([| ' '; '\r'; '\n' |], StringSplitOptions.RemoveEmptyEntries)
+    // Turbo holds no type for ATAN's argument, but the ROM function only reads it, and SB's
+    // native loops rely on that.
+    |> Set.ofArray |> Set.add "ATAN"
+
+/// Whether a resident routine is handed the variables among its arguments by reference.
+let takesVariablesByReference name =
+    not (routinesWithTypedParameters.Contains(normalizeIdentifier name))
+
+let private separatorCode = function
+    | ArgumentSeparator.Comma -> 1
+    | ArgumentSeparator.Semicolon -> 2
+    | ArgumentSeparator.Backslash -> 3
+    | ArgumentSeparator.Exclamation -> 4
 
 let private builtInResultType (name: string) =
     match name with
@@ -986,6 +1017,8 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
     let vectors = Dictionary<string, VectorInfo>()
     let vectorOrder = ResizeArray<VectorInfo>()
     let storages = Dictionary<SymbolId, HirStorage>()
+    /// Undeclared names that a routine assigns, which its callers may hold as LOCal variables.
+    let assignedNames = HashSet<string>()
     /// Names with a Dim statement somewhere: they are DIMmed there, not on entry.
     let dimmedSymbols = HashSet<SymbolId>()
     let routines = Dictionary<SymbolId, HirRoutine>()
@@ -1072,7 +1105,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                 fail pos $"'{existing.Name}' is indexed as an array but is {kindName existing.Kind}."
             existing
         | _ ->
-            fail pos $"array '{normalizeIdentifier name}' is used without a DIM."
+            fail pos $"array '{normalizeIdentifier name}' is used without a DIM. If it is a function of a resident toolkit, declare it with --extensions."
             this.Vector(name, ArrayVector, pos)
 
     member private this.SymbolName(symbol: SymbolId) =
@@ -1147,8 +1180,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             | DynamicReadArrayElem(name, _, _, _) -> this.VectorType name
             | ReadStringChar _
             | DynamicReadStringChar _ -> TurboString
-            | Unary(Identity, inner, _, _)
-            | Unary(Hash, inner, _, _) -> this.TypeOf inner
+            | Unary((Identity | Hash | FollowedBy _), inner, _, _) -> this.TypeOf inner
             | Missing _ -> TurboInt
             | Unary(Negate, inner, _, _)
             | Unary(BitwiseNot, inner, _, _) -> if this.TypeOf inner = TurboInt then TurboInt else TurboFloat
@@ -1307,6 +1339,9 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
         | Unary(UnaryUnknown name, _, _, pos) ->
             fail pos $"unary operator '{name}' has no Turbo IR equivalent."
             TurboFloat
+        | Unary(FollowedBy _, _, _, pos) ->
+            fail pos "only a resident routine's arguments can have a separator other than ','."
+            TurboInt
         | Unary(Hash, _, _, pos) ->
             fail pos "a '#' argument can only be passed to a resident routine."
             TurboInt
@@ -1520,7 +1555,8 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             match elementSlice with
             | Some(name, indexes) ->
                 match vectors.TryGetValue(normalizeIdentifier name) with
-                | true, vector when vector.Kind = ArrayVector && vector.Type = TurboString && this.IndexRank(scope, vector) = Some indexes.Length ->
+                | true, vector when vector.Kind = ArrayVector && vector.Type = TurboString
+                                    && (this.IndexRank(scope, vector) |> Option.forall ((=) indexes.Length)) ->
                     Some(vector, indexes)
                 | _ -> None
             | None -> None
@@ -1686,7 +1722,9 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
     member private this.ArityError(name: string, pos: SourcePosition) =
         fail pos $"'{name}' is called with arguments it does not take."
 
-    member private this.EmitBuiltInFunction(scope: Scope, call: HirExpr, name: string, args: HirCallArg list, pos: SourcePosition) : TurboType =
+    member private this.EmitBuiltInFunction(scope: Scope, call: HirExpr, name: string, callArgs: HirCallArg list, pos: SourcePosition) : TurboType =
+        // Only a resident routine is told its arguments' separators.
+        let args = withoutArgSeparators callArgs
         let values = args |> List.map argAsExpr
         let unary want opcode result =
             match values with
@@ -1780,6 +1818,9 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             // Turbo Toolkit's COMPILED: compiled code is the float 1 (P 19442-19454).
             opc Op.longFloat [ Word 2049; Word 16384 ] "COMPILED"
             TurboFloat
+        | "TURBO_V", _ ->
+            this.EmitVectorAddress(values, pos)
+            TurboFloat
         | "INSTR", [ ValueArg lhs; ValueArg rhs ] ->
             this.EmitAs(scope, TurboString, lhs)
             this.EmitAs(scope, TurboString, rhs)
@@ -1797,7 +1838,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             let resultType = builtInResultType name
             this.WarnIfNotRom(name)
             let vector = this.Vector(name, ResidentVector, pos)
-            let descriptors = this.EmitRomArguments(scope, name, None, values, pos)
+            let descriptors = this.EmitRomArguments(scope, name, None, callArgs |> List.map argAsExpr, pos)
             opc Op.romFunction [ Word(romTypeCode resultType); Word vector.Id; Bytes8 descriptors ] vector.Name
             resultType
 
@@ -1805,46 +1846,86 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
         if not (qlRomNames.Contains name) then
             warn ("rom:" + name) $"'{name}' is not a QL ROM keyword; the compiled program needs a resident extension that provides it."
 
+    /// TURBO_V(name) gives the address of a name's vector, which Turbo takes from the name itself
+    /// or from a string holding it (P 19578-19642). It does not evaluate the name.
+    member private this.EmitVectorAddress(values: HirExpr list, pos: SourcePosition) =
+        let name =
+            match values with
+            | [ Literal(ConstString text, _, _) ] when text.Trim() <> "" -> Some(normalizeIdentifier (text.Trim()))
+            | [ CallFunc(symbol, [], _, _) ] -> Some(normalizeIdentifier (this.SymbolName symbol))
+            | [ value ] -> this.NameOf value |> Option.map normalizeIdentifier
+            | _ -> None
+        match name with
+        | Some name ->
+            let vector =
+                match vectors.TryGetValue name with
+                | true, vector -> vector
+                | _ ->
+                    let routine = routines.Values |> Seq.exists (fun routine -> normalizeIdentifier routine.Name = name)
+                    let resident = program.SymbolNames.Values |> Seq.exists (fun known -> normalizeIdentifier known = name)
+                    let isVariable = storages.Values |> Seq.exists (fun storage -> normalizeIdentifier storage.Name = name)
+                    let kind =
+                        if routine then RoutineVector
+                        elif resident && not isVariable then ResidentVector
+                        else ScalarVector
+                    if kind = ResidentVector then this.WarnIfNotRom name
+                    this.Vector(name, kind, pos)
+            opc Op.vectorAddress [ Word vector.Id ] vector.Name
+        | None -> fail pos "TURBO_V needs one argument, a name or a string holding a name."
+
+    /// The variable that an argument hands a resident routine by reference: a numeric one named on
+    /// its own, unless the routine has typed parameters. Turbo DIMensions every string, and passes
+    /// a DIMensioned one by value (P 18706-18734).
+    // TURBO-IR GAP: Turbo also passes an element or slice of a string array by reference ($0D).
+    member private this.ReferencedVariable(routine: string, arg: HirExpr, pos: SourcePosition) =
+        match this.NameOf arg with
+        | Some variable when takesVariablesByReference routine && (this.TryConstant arg).IsNone ->
+            let vector = this.NamedVector(variable, pos)
+            if vector.Kind = ScalarVector && vector.Type <> TurboString then Some vector else None
+        | _ -> None
+
     /// Pushes a resident routine's arguments in source order and returns their descriptor bytes
-    /// (spec 8.3): base type, bit 7 for a '#', the following separator in bits 4-6. As in
-    /// Ad_Hoc_Para_List (P 21494-21566), 'a TO b' gives a separator 5 after a, and an omitted
-    /// argument (before a leading TO) has type 0 and pushes nothing.
-    // TURBO-IR GAP: SB's front end keeps ',' and TO between a routine's arguments but reads ';',
-    // '\' and '!' there as commas, so those three are emitted as 1.
+    /// (spec 8.3): base type, bit 3 for a variable passed by reference, bit 7 for a '#', the
+    /// following separator in bits 4-6. As in Ad_Hoc_Para_List (P 21494-21566), 'a TO b' gives a
+    /// separator 5 after a, an omitted argument has type 0 and pushes nothing, and one is omitted
+    /// before a leading separator: FLEN(\f$) has the two descriptors $30 and $01.
     member private this.EmitRomArguments(scope: Scope, name: string, channel: HirChannel option, args: HirExpr list, pos: SourcePosition) =
-        let flattened =
-            args
-            |> List.collect (fun arg ->
-                match arg with
-                | Binary(SliceRange, lhs, rhs, _, _) -> [ lhs, Some 5; rhs, None ]
-                | other -> [ other, None ])
-        let items = ResizeArray<HirExpr * bool * int>()
-        match channel with
-        | Some(ExplicitChannel expr) -> items.Add((expr, true, (if flattened.IsEmpty then 0 else 1)))
-        | Some(ImplicitChannel _) ->
-            fail pos $"'{name}' uses SB's '\\' channel form, which has no Turbo IR equivalent."
-        | None -> ()
-        flattened
-        |> List.iteri (fun index (expr, separator) ->
-            let following =
-                match separator with
-                | Some value -> value
-                | None -> if index < flattened.Length - 1 then 1 else 0
-            items.Add((expr, false, following)))
+        let channelArgs =
+            match channel with
+            | Some(ExplicitChannel(Unary(FollowedBy separator, expr, hirType, at))) ->
+                [ Unary(FollowedBy separator, Unary(Hash, expr, hirType, at), hirType, at) ]
+            | Some(ExplicitChannel expr) -> [ Unary(Hash, expr, HirType.Int, pos) ]
+            | Some(ImplicitChannel expr) -> [ Unary(FollowedBy ArgumentSeparator.Backslash, Missing pos, HirType.Void, pos); expr ]
+            | None -> []
+        let all = channelArgs @ args
+        let items =
+            all
+            |> List.mapi (fun index arg ->
+                let value, separator =
+                    match arg with
+                    | Unary(FollowedBy separator, value, _, _) -> value, separatorCode separator
+                    | value -> value, (if index < all.Length - 1 then 1 else 0)
+                match value with
+                | Binary(SliceRange, lhs, rhs, _, _) -> [ lhs, 5; rhs, separator ]
+                | _ -> [ value, separator ])
+            |> List.concat
         let declared = declaredRomParameterType name
+        let emitReference (vector: VectorInfo) =
+            opc Op.pushVectorOffset [ Word vector.Id ] vector.Name
+            8 ||| romTypeCode vector.Type
         let bytes = ResizeArray<byte>()
-        for expr, isChannel, separator in items do
+        for expr, separator in items do
             let typeCode =
                 match expr with
-                | _ when isChannel ->
-                    this.EmitAs(scope, TurboInt, expr)
-                    0x80 ||| 3
                 | Missing _ -> 0
                 | Unary(Hash, inner, _, _) ->
-                    // TURBO-IR ASSUMPTION: a '#' argument is pushed as an integer channel, as the
-                    // leading one is; Turbo's ad hoc list would keep a float expression's type.
-                    this.EmitAs(scope, TurboInt, inner)
-                    0x80 ||| 3
+                    match this.ReferencedVariable(name, inner, pos) with
+                    | Some vector -> 0x80 ||| emitReference vector
+                    | None ->
+                        // TURBO-IR ASSUMPTION: a '#' argument is pushed as an integer channel;
+                        // Turbo's ad hoc list would keep a float expression's type.
+                        this.EmitAs(scope, TurboInt, inner)
+                        0x80 ||| 3
                 | _ when this.IsArrayName expr ->
                     // TURBO-IR GAP: whole-array arguments to resident routines use the 108
                     // vector-offset protocol (spec 8.3), which this emitter does not implement.
@@ -1852,11 +1933,12 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                     fail pos $"passing array '{arrayName}' to resident routine '{name}' is not supported."
                     0
                 | _ ->
-                    match declared with
-                    | Some want ->
+                    match this.ReferencedVariable(name, expr, pos), declared with
+                    | Some vector, _ -> emitReference vector
+                    | None, Some want ->
                         this.EmitAs(scope, want, expr)
                         romTypeCode want
-                    | None -> romTypeCode (this.EmitExpr(scope, expr))
+                    | None, None -> romTypeCode (this.EmitExpr(scope, expr))
             bytes.Add(byte (typeCode ||| (separator <<< 4)))
         if bytes.Count > 255 then
             fail pos $"'{name}' has more than 255 arguments."
@@ -1918,7 +2000,24 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
         | _ -> false
 
     member private this.EmitStore(scope: Scope, target: HirTarget, emitValue: TurboType -> unit) =
+        let (|SliceStore|_|) indexes =
+            match List.tryLast indexes with
+            | Some(Binary(SliceRange, start, finish, _, _)) -> Some(List.take (indexes.Length - 1) indexes, start, finish)
+            | _ -> None
         match target with
+        | DynamicWriteVar(name, _, _)
+        | DynamicWriteArrayElem(name, _, _, _)
+        | DynamicWriteStringChar(name, _, _, _) -> assignedNames.Add(normalizeIdentifier name) |> ignore
+        | _ -> ()
+        match target with
+        | WriteArrayElem(symbol, SliceStore(indexes, start, finish), _, pos) ->
+            this.EmitStoreSlice(scope, this.SymbolName symbol, indexes, start, finish, emitValue, pos)
+        | DynamicWriteArrayElem(name, SliceStore(indexes, start, finish), _, pos) ->
+            this.EmitStoreSlice(scope, name, indexes, start, finish, emitValue, pos)
+        | WriteStringChar(symbol, Binary(SliceRange, start, finish, _, _), _, pos) ->
+            this.EmitStoreSlice(scope, this.SymbolName symbol, [], start, finish, emitValue, pos)
+        | DynamicWriteStringChar(name, Binary(SliceRange, start, finish, _, _), _, pos) ->
+            this.EmitStoreSlice(scope, name, [], start, finish, emitValue, pos)
         | WriteVar(symbol, _, pos) -> this.EmitStoreName(this.SymbolName symbol, emitValue, pos, (this.ManifestSymbol symbol).IsSome)
         | DynamicWriteVar(name, _, pos) -> this.EmitStoreName(name, emitValue, pos, false)
         | WriteArrayElem(symbol, indexes, _, pos) -> this.EmitStoreElement(scope, this.SymbolName symbol, indexes, emitValue, pos)
@@ -1978,6 +2077,25 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             this.EmitIndexes(scope, vector, indexes, pos)
             emitValue TurboFloat
             opc Op.insertFloat [ Word vector.Id ] (if options.SafeArrayAccesses.Contains(normalizeIdentifier name,indexes) then rangeProvenArrayComment else vector.Name)
+
+    /// a$(s TO e) = x$ and a$(i, s TO e) = x$: subscripts, slice bounds, value, 176. The bounds are
+    /// those of a fetch (EmitSlice), an omitted end being the sentinel 0.
+    member private this.EmitStoreSlice(scope: Scope, name: string, indexes: HirExpr list, start: HirExpr, finish: HirExpr, emitValue: TurboType -> unit, pos: SourcePosition) =
+        let vector =
+            if this.IsArrayName(DynamicReadVar(name, HirType.String, pos)) || not indexes.IsEmpty then
+                let vector = this.ArrayOf(name, pos)
+                if vector.Type <> TurboString then
+                    fail pos $"'{vector.Name}' is not a string array, so its elements cannot be sliced."
+                this.EmitIndexes(scope, vector, indexes, pos)
+                vector
+            else
+                this.RequireSimpleString(name, pos)
+        this.EmitAs(scope, TurboInt, start)
+        match finish with
+        | Missing _ -> op0 Op.quickZero
+        | _ -> this.EmitAs(scope, TurboInt, finish)
+        emitValue TurboString
+        opc Op.insertString [ Word vector.Id ] vector.Name
 
     /// a$(n) = x$: a sliced store into a simple string (start, end, value, 176).
     // TURBO-IR ASSUMPTION: the slice bounds precede the value, as subscripts do for elements.
@@ -2084,7 +2202,8 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                     | TurboString -> Op.inputString))
         op0 Op.printNewline
 
-    member private this.EmitBuiltInStatement(scope: Scope, name: string, channel: HirChannel option, args: HirExpr list, pos: SourcePosition) =
+    member private this.EmitBuiltInStatement(scope: Scope, name: string, channel: HirChannel option, callArgs: HirExpr list, pos: SourcePosition) =
+        let args = withoutSeparators callArgs
         let noArguments () =
             if not args.IsEmpty || channel.IsSome then
                 fail pos $"{name} takes no arguments here; a line number or channel argument has no Turbo IR form."
@@ -2148,7 +2267,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             let vector = this.Vector(name, ResidentVector, pos)
             // A resident procedure call marks the evaluation stack first (spec 8.3).
             op0 Op.markStack
-            let descriptors = this.EmitRomArguments(scope, name, channel, args, pos)
+            let descriptors = this.EmitRomArguments(scope, name, channel, callArgs, pos)
             opc Op.romProcedure [ Word vector.Id; Bytes8 descriptors ] vector.Name
 
     member private this.ForVector(symbol: SymbolId, scope: Scope, pos: SourcePosition) =
@@ -2811,6 +2930,13 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             | ScalarVector, TurboInt -> opc (if vector.IsGlobalForVariable then Op.globalForInt else Op.globalInt) [ Word vector.Id ] vector.Name
             | ScalarVector, TurboFloat -> opc (if vector.IsGlobalForVariable then Op.globalForFloat else Op.globalFloat) [ Word vector.Id ] vector.Name
             | _ -> ()
+
+        // A routine may read a variable that only its callers have, so an unknown name in one is
+        // not an error. One that nothing in the program sets is more likely a toolkit's function.
+        let declaredNames = storages.Values |> Seq.map (fun storage -> normalizeIdentifier storage.Name) |> Set.ofSeq
+        for vector in vectorOrder do
+            if vector.Kind = ScalarVector && not (declaredNames.Contains vector.Name) && not (assignedNames.Contains vector.Name) then
+                warn ("unset:" + vector.Name) $"'{vector.Name}' is never given a value, so it is compiled as an unset variable. If it is a keyword of a resident toolkit, declare it with --extensions."
 
         let residentNames = ResizeArray<IrItem>()
         current <- residentNames

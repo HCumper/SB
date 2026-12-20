@@ -105,6 +105,10 @@ let callableBuiltInNames =
     coreCallableBuiltInNames @ extensionBuiltInNames
     |> normalizeNames
 
+/// The symbol of a resident extension's keyword; see ExtensionNames.
+let extensionSymbol name =
+    createBuiltInSymbol (normalizeIdentifier name)
+
 let private builtIns =
     callableBuiltInNames
     |> Seq.map (fun name -> name, createBuiltInSymbol name)

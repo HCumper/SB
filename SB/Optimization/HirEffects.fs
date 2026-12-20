@@ -327,7 +327,7 @@ let rec expression (context: Context) scope expr =
     | ReadStringChar(s,x,_,_) -> combine (expression context scope x) {readRoot(resolve context scope s) with MayThrow=true;Allocates=true}
     | DynamicReadArrayElem(name,xs,_,_) -> combine (children xs) {readRoot(named context scope name) with MayThrow=true}
     | DynamicReadStringChar(name,x,_,_) -> combine (expression context scope x) {readRoot(named context scope name) with MayThrow=true;Allocates=true}
-    | Unary((Identity|Hash),x,_,_) -> expression context scope x
+    | Unary((Identity|Hash|FollowedBy _),x,_,_) -> expression context scope x
     | Unary(_,x,_,_) -> combine (expression context scope x) {empty with MayThrow=true}
     | Binary(op,a,b,_,_) ->
         let effects = children [a;b]

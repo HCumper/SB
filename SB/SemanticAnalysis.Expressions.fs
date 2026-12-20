@@ -320,6 +320,7 @@ let rec tryEvaluateConstantExpr (state: ProcessingState) expr =
         | _ -> None
     | PostfixName _ -> None
     | SliceRange _ -> None
+    | FollowedBySeparator(inner, _) -> tryEvaluateConstantExpr state inner
     | UnaryExpr(_, _, op, inner) ->
         match normalizeIdentifier op, tryEvaluateConstantExpr state inner with
         | "+", Some value -> Some value
@@ -487,6 +488,16 @@ let private isStringIndexedAccess symbol (args: Expr list) =
     | ConstantSym _
     | ParameterSym _ -> Symbol.typ symbol = SBType.String && args.Length = 1
     | _ -> false
+
+/// Subscripts are separated by commas alone, and none can be left out.
+let validateSubscriptSeparators name position (args: Expr list) (state: ProcessingState) =
+    let faulty = function
+        | FollowedBySeparator _ -> true
+        | arg -> isOmittedArgument arg
+    if args |> List.exists faulty then
+        appendDiagnostic SemanticDiagnosticCode.Generic (Some name) (Some position) $"The subscripts of '{name}' must be separated by commas at {position.EditorLineNo}:{position.Column}" state
+    else
+        state
 
 let validateIndexedUsage name position args symbol (state: ProcessingState) =
     if isStringIndexedAccess symbol args then
@@ -712,7 +723,8 @@ let rec inferExprType (state: ProcessingState) expr =
                 | _ -> stateAfterArgs
             let arityCheckedState =
                 match symbol with
-                | FunctionSym _
+                | FunctionSym _ ->
+                    validateCallArity name pos (args |> Option.defaultValue [] |> withoutArgumentSeparators |> List.length) symbol validatedState
                 | BuiltInSym _ -> validateCallArity name pos (args |> Option.defaultValue [] |> List.length) symbol validatedState
                 | _ -> validatedState
             let signatureCheckedState =
@@ -874,5 +886,5 @@ let resolveWritableTarget expr (state: ProcessingState) =
             match tryResolveSymbol nextState.CurrentScope name nextState.SymTab with
             | Some(_, symbol) -> validateWritableIndexedTarget name pos args symbol nextState
             | None -> nextState
-        validatedState, args
+        validateSubscriptSeparators name pos args validatedState, args
     | _ -> state, []

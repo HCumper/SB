@@ -867,7 +867,8 @@ let rec private evalExpr state expr =
             let result =
                 match op with
                 | Identity
-                | Hash -> value
+                | Hash
+                | FollowedBy _ -> value
                 | Negate -> makeNumericValue hirType (-normalizeNumber value)
                 | BitwiseNot | IntegerNot -> IntValue(~~~(asInt value))
                 | UnaryUnknown _ -> value
@@ -1283,6 +1284,7 @@ and private executeBuiltInCall state kind channel args targets pos =
     | Reference -> Result.Ok(Continue, state)
     | NamedBuiltIn name ->
         let normalized = normalizeIdentifier name
+        let args = withoutSeparators args
         let args = if flattensRangeArguments normalized then flattenRangeArguments args else args
         let unsupportedChannel () =
             match channel with

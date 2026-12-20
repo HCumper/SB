@@ -54,6 +54,20 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
   the constant 1 in compiled code (P 19442-19454).
 - A `#` on a resident function's argument, as in `INKEY$(#1)`, is marked in the argument's
   descriptor, as on a procedure's (P 21514).
+- The separators `,` `;` `\` `!` and `TO` between a resident routine's arguments, before the
+  first and after the last, go into the descriptors as Turbo writes them (Ad_Hoc_Para_List,
+  P 21494-21566): `FLEN(\f$)`, `SET_FUPDT \f$,date`, `SEXEC_O a$ TO b$`. A compiled procedure
+  takes no notice of them. Subscripts accept a comma only.
+- A numeric variable that stands alone as an argument goes to a resident routine by reference
+  (IR 108), so a toolkit procedure can change it. An expression is a value, `+n%` and `n%+0`
+  included; parentheses alone do not make one. Routines with typed parameters in Turbo's name
+  table, such as `OPEN`, `LBYTES` and `SIN`, take values (Set_ref1, P 27478). Strings are values
+  too, as Turbo passes a DIMensioned one.
+- `TURBO_V(name)` is the address of a name's vector (IR 125, P 19578). Its argument is the name
+  itself or a string holding it.
+- A slice can be assigned: `a$(2 TO 3)="XY"`, `b$(i,4 TO)=c$` (IR 176).
+- `REFERENCE` may stand before the `DEFine` it describes, as Turbo has it (P 15754), or inside
+  the routine. `REFERENCE v$(0,0)` gives an array's rank.
 - A routine may index an array that a caller declares with `LOCal`: SuperBASIC's LOCal names
   are visible to the routines a routine calls. A routine's own scalar still cannot be indexed.
 - `LEN` takes any value; a number is measured as its string form, so `LEN(123)` is 3.
@@ -73,6 +87,25 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
   for that marker of in-built extensions at startup (lib537 L952-L961), which is why the parser
   writes it as `"((T"&"Z>>"` (P 27234).
 
+## Toolkit keywords
+
+Turbo takes the keywords of every toolkit loaded in the machine it runs on. SB knows those of the
+ROM, the Turbo Toolkit and Toolkit II. Name any others when compiling, either in the option or in
+a file of names; `AppSettings:Extensions` in `appsettings.json` takes the same:
+
+```powershell
+SB program.bas program_exe false turbo --extensions=MORE,UPPER$,RAMTOP
+SB program.bas program_exe false turbo --extensions=toolkit-names.txt
+```
+
+A name that the program declares or assigns anywhere stays its own. A name that nothing in the
+program sets is compiled as an unset variable, with a warning, since a missing toolkit function
+looks the same: `PRINT UPPER$(a$)`. The compiled program needs the toolkit when it runs, and SB's
+other back ends cannot call one.
+
+Only Turbo's 15 compiler directives (P 11790-11846), such as `TURBO_taskn` and `TURBO_optim`, are
+left out of the program. Any other `TURBO_` name is a call.
+
 ## Running a parser built from the source
 
 The source is a configuration template: its settings are `DATA -4444` placeholders after a
@@ -87,5 +120,9 @@ was built with them, and they decide its speed: see the
 
 ## Limits
 
+- An array, or an element or slice of a string array, cannot be passed to a resident routine by
+  reference as Turbo does. SB rejects a whole array and passes an element or slice as a value,
+  so a routine that changes one changes a copy.
+- Only the `turbo` and `turboir` back ends can assign a slice.
 - `$hex` literals are accepted, but the JS ROM's SuperBASIC does not load them; Minerva and
   SMSQ/E do.

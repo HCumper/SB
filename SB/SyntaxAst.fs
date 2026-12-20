@@ -92,3 +92,31 @@ let mkStringLiteral pos value = StringLiteral(freshNodeId(), pos, value)
 let mkIdentifier pos name = Identifier(freshNodeId(), pos, name)
 
 let mkGroupedExpr pos inner = GroupedExpr(freshNodeId(), pos, inner)
+
+/// A call argument together with the separator written after it. Like '#', the separator is a
+/// unary operator on the argument and leaves its value alone. A ',' between two arguments is
+/// not marked; a trailing one is.
+let (|FollowedBySeparator|_|) expr =
+    match expr with
+    | UnaryExpr(_, _, ("," | ";" | "\\" | "!" as separator), inner) -> Some(inner, separator)
+    | _ -> None
+
+let withoutArgumentSeparator expr =
+    match expr with
+    | FollowedBySeparator(inner, _) -> inner
+    | other -> other
+
+/// An argument that was left out, as between the commas of PROC a,,b.
+let isOmittedArgument expr =
+    match withoutArgumentSeparator expr with
+    | Identifier(_, _, "")
+    | PostfixName(_, _, "", None) -> true
+    | _ -> false
+
+/// The arguments alone, for a call whose target takes no notice of separators: the marks go,
+/// and with them an argument omitted only because the list starts with a separator.
+let withoutArgumentSeparators args =
+    match args |> List.map withoutArgumentSeparator with
+    | first :: rest when isOmittedArgument first && not rest.IsEmpty -> rest
+    | [ only ] when isOmittedArgument only -> []
+    | plain -> plain

@@ -67,6 +67,10 @@ let private lowerUnaryOp op =
     | "NOT" -> HirUnaryOp.BitwiseNot
     | "~~" -> HirUnaryOp.IntegerNot
     | "#" -> HirUnaryOp.Hash
+    | "," -> HirUnaryOp.FollowedBy ArgumentSeparator.Comma
+    | ";" -> HirUnaryOp.FollowedBy ArgumentSeparator.Semicolon
+    | "\\" -> HirUnaryOp.FollowedBy ArgumentSeparator.Backslash
+    | "!" -> HirUnaryOp.FollowedBy ArgumentSeparator.Exclamation
     | _ -> HirUnaryOp.UnaryUnknown op
 
 let private lowerBinaryOp op =
@@ -588,6 +592,11 @@ let rec private lowerExpr ctx expr =
                     fail ctx.CurrentScope (Some pos) "DATE is about to lower as ReadVar."
                 | _ -> ok (ReadVar(symbolId, hirType, pos)))
     | PostfixName(_, pos, name, Some args) ->
+        // Only a resident function is told which separators its arguments had.
+        let args =
+            match tryLookupResolvedSymbol ctx expr with
+            | Some(FunctionSym _) -> withoutArgumentSeparators args
+            | _ -> args
         match getRecordedResolvedSymbol ctx expr with
         | _ when shouldLowerDynamicStorage ctx expr name ->
             match args with
@@ -619,7 +628,8 @@ let rec private lowerExpr ctx expr =
             match args with
             | _ when endsWithSlice args
                      && (match tryLookupResolvedSymbol ctx expr with
-                         | Some(ArraySym _) -> true
+                         // A formal that takes a whole string array is sliced like the array.
+                         | Some(ArraySym _ | ParameterSym _) -> true
                          | _ -> false) ->
                 zip (getRecordedExprType ctx expr) (zip (requireSymbolIdForExpr ctx expr name pos) (sliceIndexes args |> List.map (lowerExpr ctx) |> collectResults))
                 |> bind (fun (hirType, (symbolId, loweredIndexes)) ->

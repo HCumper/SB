@@ -2176,3 +2176,63 @@ let ``scheduler status changes preserve the CPU condition codes`` () =
     Assert.That(cpu.StatusRegister, Is.EqualTo(0x15u))
     cpu.Step()
     Assert.That(cpu.D[0], Is.EqualTo(0x15u))
+
+/// BUMP adds 1 to each integer variable or temporary it is given. SEPS stores in each the
+/// separator after it (1 ',', 2 ';', 3 '\', 4 '!', 5 TO), plus 8 for a '#'.
+let private testToolkit =
+    let code (words: string) = Convert.FromHexString(words.Replace(" ", ""))
+    [ { Name = "BUMP"
+        // loop: CMPA.L A3,A5; BEQ.S done; MOVEA.L 4(A6,A3.L),A0; ADDA.L $28(A6),A0;
+        // ADDQ.W #1,0(A6,A0.L); ADDQ.L #8,A3; BRA.S loop; done: MOVEQ #0,D0; RTS
+        Code = code "BBCB 6710 2076B804 D1EE0028 52768800 508B 60EC 7000 4E75" }
+      { Name = "SEPS"
+        // As above, with MOVEQ #0,D1; MOVE.B 1(A6,A3.L),D1; LSR.W #4,D1; MOVE.W D1,0(A6,A0.L).
+        Code = code "BBCB 6718 2076B804 D1EE0028 7200 1236B801 E849 3D818800 508B 60E4 7000 4E75" } ]
+
+let private toolkitPrograms = [|
+    // A toolkit procedure changes the variables it is given, but no expression's operand.
+    "10 n%=5:m%=1\n20 BUMP n%,m%:PRINT n%;\" \";m%\n30 BUMP +n%,n%+0,n%*1,m%+1:PRINT n%;\" \";m%", "6 2\n6 2\n"
+    // Parentheses alone do not make an expression, in Turbo as here.
+    "10 n%=5\n20 BUMP (n%):PRINT n%", "6\n"
+    // Parameters, LOCal variables, reference formals and FOR counters are variables too.
+    "10 n%=5\n20 p n%:PRINT n%\n30 STOP\n40 DEFine PROCedure p(a%)\n50 LOCal b%\n60 REFERENCE a%\n70 b%=20:BUMP a%,b%:PRINT a%;\" \";b%\n80 END DEFine", "6 21\n6\n"
+    "10 FOR i%=1 TO 7\n20 BUMP i%:PRINT i%;\" \";\n30 END FOR i%\n40 PRINT", "2 4 6 8 \n"
+    "10 t%=0:n%=0\n20 FOR i%=1 TO 50\n30 t%=t%+n%:IF i%=25 THEN BUMP n%\n40 END FOR i%\n50 PRINT t%;\" \";n%", "25 1\n"
+    // The routine sees the separator after each argument.
+    "10 a%=9:b%=9:c%=9:d%=9:e%=9\n20 SEPS a%,b%;c%\\d%!e%\n30 PRINT a%;b%;c%;d%;e%", "12340\n"
+    "10 a%=9:b%=9:c%=9\n20 SEPS #a%;b% TO c%;\n30 PRINT a%;\" \";b%;\" \";c%", "10 5 2\n"
+    "10 a%=9:b%=9:c%=9\n20 SEPS #a%,b%,#c%\n30 PRINT a%;\" \";b%;\" \";c%", "9 1 8\n" |]
+
+let private toolkitModes =
+    [| for index in 0 .. toolkitPrograms.Length - 1 do
+        for hir, native, registers in [ false, false, false; true, false, false; true, true, false; true, true, true ] do
+            yield TestCaseData(index, hir, native, registers).SetName($"Toolkit call {index} (HIR {hir}, native {native}, registers {registers})") |]
+
+[<TestCaseSource(nameof toolkitModes)>]
+let ``toolkit procedures receive references and separators`` (index: int, hir: bool, native: bool, registers: bool) =
+    let source, expected = toolkitPrograms[index]
+    let modes = [ (if native then "--native-regions" else "--no-native-regions"); (if registers then "--regalloc" else "--no-regalloc"); "--extensions=BUMP,SEPS" ]
+    withCompiledProgramMode hir modes ".bas" source (fun executable ->
+        let result = runWithToolkit testToolkit 2000000L executable
+        Assert.That(result.Output, Is.EqualTo expected)
+        Assert.That(result.ExitCode, Is.Zero))
+
+let private slicePrograms = [|
+    "10 DIM b$(3,10)\n20 a$=\"abcdef\"\n30 a$(2 TO 3)=\"XY\":PRINT a$\n40 b$(1)=\"abcdef\":b$(1,2 TO 3)=\"XY\":PRINT b$(1)\n50 a$(4 TO)=\"!!!\":PRINT a$\n60 b$(1,5 TO)=\"??\":PRINT b$(1)\n70 b$(1,1)=\"Z\":PRINT b$(1)",
+    "aXYdef\naXYdef\naXY!!!\naXYd??\nZXYd??\n"
+    // REFERENCE before the DEFine, as Turbo has it, and slices of the array it passes.
+    "10 DIM d$(2,8)\n20 d$(1)=\"hello\":d$(2)=\"world\":n%=1\n30 both n%,d$:PRINT d$(2);n%\n40 STOP\n50 REFERENCE c%,v$(0,0)\n60 DEFine PROCedure both(c%,v$)\n70 PRINT v$(1,2 TO 4);v$(2,3 TO);LEN(v$(1,c% TO 2))\n80 v$(2,c% TO 2)=\"WO\":c%=7\n90 END DEFine",
+    "ellrld2\nWOrld7\n" |]
+
+let private sliceModes =
+    [| for index in 0 .. slicePrograms.Length - 1 do
+        for hir, native, registers in [ false, false, false; true, false, false; true, true, true ] do
+            yield TestCaseData(index, hir, native, registers).SetName($"String slice store {index} (HIR {hir}, native {native}, registers {registers})") |]
+
+[<TestCaseSource(nameof sliceModes)>]
+let ``string slices can be assigned and taken from a reference array`` (index: int, hir: bool, native: bool, registers: bool) =
+    let source, expected = slicePrograms[index]
+    withCompiledProgramMode hir [ (if native then "--native-regions" else "--no-native-regions"); (if registers then "--regalloc" else "--no-regalloc") ] ".bas" source (fun executable ->
+        let result = run 2000000L executable
+        Assert.That(result.Output, Is.EqualTo expected)
+        Assert.That(result.ExitCode, Is.Zero))

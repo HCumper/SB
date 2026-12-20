@@ -349,6 +349,7 @@ and private emitBuiltInCallArg ctx = function
 
 and private emitBuiltInFunctionArgs ctx symbolId args =
     let normalizedName = (builtInName ctx symbolId).Trim().ToUpperInvariant()
+    let args = withoutArgSeparators args
     match normalizedName, args with
     | "DIMN", [ ValueArg(ReadVar(arraySymbol, HirType.Array _, _)); ValueArg dimensionExpr ] ->
         [ storageName ctx arraySymbol; emitExpr ctx dimensionExpr ]
@@ -380,6 +381,7 @@ and private emitExpr ctx = function
         match op with
         | Identity
         | Hash -> $"Identity({emitExpr ctx inner})"
+        | FollowedBy _ -> emitExpr ctx inner
         | Negate -> emitNumericResult hirType $"Negate({emitExpr ctx inner})"
         | BitwiseNot | IntegerNot -> $"BitwiseNot({emitExpr ctx inner})"
         | UnaryUnknown name -> $"ApplyUnary(\"{name}\", {emitExpr ctx inner})"
@@ -896,7 +898,10 @@ and private emitStmtCore ctx builder level currentLine nextLine continueLabelOpt
     | ProcCall(symbolId, _, args, _) ->
         let argsText = args |> List.map (emitRoutineCallArg ctx)
         appendLine builder level $"{emitInvocation (routineName ctx symbolId) argsText};"
+    // REFERENCE has done its work in the routine's parameters.
+    | BuiltInCall(Reference, _, _, _) -> ()
     | BuiltInCall(kind, channel, args, _) ->
+        let args = withoutSeparators args
         let channelText =
             match channel with
             | Some(ExplicitChannel(expr: HirExpr))

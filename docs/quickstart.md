@@ -33,4 +33,4 @@ The supplied concordance counts and sorts words. In PowerShell, compile the same
 
 At the QL prompt, run `EXEC_W mdv1_con_native` and `EXEC_W mdv1_con_thread`. Each prints `concordance:7936`.
 
-Use `.\SB.exe --help` to see the other outputs and options. For source written for the original Turbo compiler, `--turbo-arguments` passes ordinary scalar parameters by value. Under SB's default rules, assigning to a formal parameter can change the caller's matching variable.
+Use `.\SB.exe --help` to see the other outputs and options. For source written for the original Turbo compiler, `--turbo-arguments` passes ordinary scalar parameters by value, and `--extensions=<names|file>` names the [toolkit keywords](turbo-dialect.md#toolkit-keywords) it calls that SB does not know. Under SB's default rules, assigning to a formal parameter can change the caller's matching variable.

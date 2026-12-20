@@ -113,7 +113,7 @@ let rec private integerExpression context expr =
         | ReadVar(s,_,_) -> context.Integers.Contains s
         | ReadArrayElem(s,_,_,_) -> context.Effects.Aliases.Storages.TryFind s |> Option.exists (fun s -> nameIsInteger context.Target s.Name)
         | DynamicReadVar(name,_,_) | DynamicReadArrayElem(name,_,_,_) -> nameIsInteger context.Target name
-        | Unary((Identity|Hash|Negate|BitwiseNot),x,_,_) -> integerExpression context x
+        | Unary((Identity|Hash|FollowedBy _|Negate|BitwiseNot),x,_,_) -> integerExpression context x
         | Binary((Add|Subtract|Multiply),a,b,_,_) -> integerExpression context a && integerExpression context b
         | Binary((IntegerDivide|Modulo|Instr|IntegerAnd|IntegerOr|IntegerXor),_,_,_,_) -> true
         // ~~ always yields an integer; its range stays the whole word.
@@ -136,7 +136,7 @@ let rec private evaluate context state expr : Interval option * bool =
             let range e = evaluate context state e |> fst |> Option.defaultValue word
             match expr with
             | ReadVar(s,_,_) -> Some(get state s),true
-            | Unary((Identity|Hash),x,_,_) -> evaluate context state x
+            | Unary((Identity|Hash|FollowedBy _),x,_,_) -> evaluate context state x
             | Unary(Negate,x,_,_) ->
                 let x=range x
                 let low,high = -x.Upper,-x.Lower

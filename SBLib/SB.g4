@@ -162,7 +162,9 @@ postfixName: ID postfixArg? postfixArg?;
 
 postfixArg: LeftParen postfixArgList? RightParen;
 
-postfixArgList: postfixArgItem (Comma postfixArgItem)*;
+// A resident function may take ';', '\' or '!' between its arguments, or a leading separator,
+// as in FLEN(\file$). Semantic analysis rejects them in subscripts.
+postfixArgList: separator* postfixArgItem (separator+ postfixArgItem)*;
 
 postfixArgItem: chanArg | expr (To expr?)?;
 

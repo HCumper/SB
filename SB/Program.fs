@@ -167,7 +167,7 @@ let private run settings =
     | Error parseError ->
         printParseError parseError
     | Ok(parseTree, inputStream, ast) ->
-        let state = runSemanticAnalysis ast
+        let state = runSemanticAnalysisWithExtensions settings.Extensions ast
         logDiagnostics { InputFile = settings.InputFileName; OutputFile = settings.OutputFileName; Verbose = settings.Verbose } (parseTree, inputStream) ast
         if settings.Verbose then
             printSymbolTable state.SymTab
@@ -177,6 +177,8 @@ let private run settings =
                 state.Errors |> List.iter (Console.Error.WriteLine)
             else
                 state.Diagnostics |> List.iter (formatDiagnostic >> Console.Error.WriteLine)
+            if state.Diagnostics |> List.exists (fun d -> d.Code = Types.SemanticDiagnosticCode.UnresolvedCall || d.Code = Types.SemanticDiagnosticCode.UnresolvedReference) then
+                Console.Error.WriteLine("If an unresolved name is a keyword of a resident toolkit, declare it with --extensions=<names|file>.")
             1
         else
             match runHirLowering state with
@@ -334,6 +336,7 @@ Turbo options
   --native-regions / --no-native-regions    Use native regions or threaded code
   --regalloc / --no-regalloc                Allocate registers in native regions
   --turbo-arguments / --no-turbo-arguments  Select Turbo or SB parameter rules
+  --extensions=<names|file>                 Accept these resident toolkit keywords too
   --dump-hir=<prefix>                       Write HIR optimization diagnostics
 
 Example

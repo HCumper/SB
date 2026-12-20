@@ -49,6 +49,10 @@ let private formatUnaryOp = function
     | BitwiseNot -> "NOT"
     | IntegerNot -> "~~"
     | Hash -> "#"
+    | FollowedBy ArgumentSeparator.Comma -> ","
+    | FollowedBy ArgumentSeparator.Semicolon -> ";"
+    | FollowedBy ArgumentSeparator.Backslash -> "\\"
+    | FollowedBy ArgumentSeparator.Exclamation -> "!"
     | UnaryUnknown value -> value
 
 let private formatBinaryOp = function

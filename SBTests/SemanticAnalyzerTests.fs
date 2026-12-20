@@ -836,3 +836,20 @@ let ``round built in numeric signature is validated`` () =
         analyzeProgram "10 value = ROUND(\"A\")\n"
 
     Assert.That(analyzed.Errors, Has.Some.Contains("Built-in 'ROUND' argument 1 must be numeric-compatible"))
+
+[<TestCase("a(1;2)")>]
+[<TestCase("a(\\1,2)")>]
+let ``subscripts accept no separator but a comma`` (element: string) =
+    for statement in [ $"PRINT {element}"; $"{element}=1" ] do
+        let state = analyzeProgram $"10 DIM a(3,3)\n20 {statement}\n"
+        Assert.That(state.Errors |> List.exists (fun error -> error.Contains "separated by commas"), Is.True, statement)
+
+[<Test>]
+let ``REFERENCE may give an array parameter its rank`` () =
+    let state = analyzeProgram "10 DEFine PROCedure main(value$,total)\n20 REFERENCE value$(0,0)\n30 END DEFine\n"
+    let scope = state.SymTab["main"]
+    match scope.Symbols[normalizeIdentifier "value$"], scope.Symbols[normalizeIdentifier "total"] with
+    | ParameterSym value, ParameterSym total ->
+        Assert.That(value.Passing, Is.EqualTo ByReference)
+        Assert.That(total.Passing, Is.EqualTo Flexible)
+    | symbols -> Assert.Fail $"Unexpected symbols: {symbols}"

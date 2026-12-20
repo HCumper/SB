@@ -85,6 +85,8 @@ type RuntimeSettings = {
     /// array. Otherwise a plain variable of the formal's type is bound by reference, as the
     /// interpreter binds it.
     TurboArguments: bool
+    /// Keywords of resident extensions, besides those ExtensionNames knows.
+    Extensions: Set<string>
     AppName: string
     Logger: Core.Logger
 }
@@ -146,6 +148,7 @@ let getSettings argv : RuntimeSettings =
     let mutable turboNativeRegions = configSettings.GetValue<bool>("AppSettings:TurboNativeRegions", true)
     let mutable turboLocalRegisterAllocation = configSettings.GetValue<bool>("AppSettings:TurboLocalRegisterAllocation", true)
     let mutable turboArguments = configSettings.GetValue<bool>("AppSettings:TurboArguments", false)
+    let mutable extensions = ExtensionNames.parse (configSettings.GetValue<string>("AppSettings:Extensions", ""))
     let mutable turboHirOptimization =
         { HirTurboOptimizer.defaultOptions with
             Enabled = configSettings.GetValue<bool>("AppSettings:TurboHirOptimization", true) }
@@ -175,6 +178,9 @@ let getSettings argv : RuntimeSettings =
                 false
             | "--hir-opt" ->
                 turboHirOptimization <- { turboHirOptimization with Enabled = true }
+                false
+            | arg when arg.StartsWith("--extensions=", StringComparison.Ordinal) ->
+                extensions <- Set.union extensions (ExtensionNames.parse (arg.Substring("--extensions=".Length)))
                 false
             | arg when arg.StartsWith("--dump-hir=", StringComparison.Ordinal) ->
                 let prefix = arg.Substring("--dump-hir=".Length)
@@ -216,6 +222,7 @@ let getSettings argv : RuntimeSettings =
               TurboNativeRegions = turboNativeRegions
               TurboLocalRegisterAllocation = turboLocalRegisterAllocation
               TurboArguments = turboArguments
+              Extensions = extensions
               AppName = appName
               Logger = logger }
         | None ->
@@ -232,6 +239,7 @@ let getSettings argv : RuntimeSettings =
               TurboNativeRegions = turboNativeRegions
               TurboLocalRegisterAllocation = turboLocalRegisterAllocation
               TurboArguments = turboArguments
+              Extensions = extensions
               AppName = appName
               Logger = logger }
     | [| input; output; verbose; backendName; runtimeHostName |] ->
@@ -248,6 +256,7 @@ let getSettings argv : RuntimeSettings =
           TurboNativeRegions = turboNativeRegions
           TurboLocalRegisterAllocation = turboLocalRegisterAllocation
           TurboArguments = turboArguments
+          Extensions = extensions
           AppName = appName
           Logger = logger }
     | [| input; output; verbose; backendName |] ->
@@ -264,6 +273,7 @@ let getSettings argv : RuntimeSettings =
           TurboNativeRegions = turboNativeRegions
           TurboLocalRegisterAllocation = turboLocalRegisterAllocation
           TurboArguments = turboArguments
+          Extensions = extensions
           AppName = appName
           Logger = logger }
     | [| input; output; verbose |] ->
@@ -280,6 +290,7 @@ let getSettings argv : RuntimeSettings =
           TurboNativeRegions = turboNativeRegions
           TurboLocalRegisterAllocation = turboLocalRegisterAllocation
           TurboArguments = turboArguments
+          Extensions = extensions
           AppName = appName
           Logger = logger }
     | [| input |] ->
@@ -296,6 +307,7 @@ let getSettings argv : RuntimeSettings =
           TurboNativeRegions = turboNativeRegions
           TurboLocalRegisterAllocation = turboLocalRegisterAllocation
           TurboArguments = turboArguments
+          Extensions = extensions
           AppName = appName
           Logger = logger }
     | _ ->
@@ -312,6 +324,7 @@ let getSettings argv : RuntimeSettings =
           TurboNativeRegions = turboNativeRegions
           TurboLocalRegisterAllocation = turboLocalRegisterAllocation
           TurboArguments = turboArguments
+          Extensions = extensions
           AppName = appName
           Logger = logger }
 
@@ -582,7 +595,49 @@ let parsePreparedSource syntaxChecking (preparedSource: PreparedSource) : Result
     with
     | ex -> Result.Error(ParseError ex.Message)
 
+/// Turbo's REFERENCE directive stands before the DEFine it describes (P 15754-15886): it names
+/// parameters of the next routine, whatever lines come between. SB keeps the directive with the
+/// routine, where one written inside the body already is. Its own line stays for GO TO.
+let private moveReferencesIntoRoutines lines =
+    let isReference = function ReferenceStmt _ -> true | _ -> false
+    let startsRoutine (Line(_, _, stmts)) = stmts |> List.exists (function ProcedureDef _ | FunctionDef _ -> true | _ -> false)
+    let rec loop pending acc remaining =
+        match remaining with
+        | [] -> List.rev acc
+        | (Line(pos, number, stmts) as line) :: tail when startsRoutine line ->
+            let directives = pending |> List.rev |> List.map (fun (referencePos, stmt) -> Line(referencePos, None, [ stmt ]))
+            let mutable unused = directives
+            let give body =
+                let taken = unused
+                unused <- []
+                taken @ body
+            let described =
+                stmts
+                |> List.map (function
+                    | ProcedureDef(p, name, parameters, body, closing, last) -> ProcedureDef(p, name, parameters, give body, closing, last)
+                    | FunctionDef(p, name, parameters, body, closing, last) -> FunctionDef(p, name, parameters, give body, closing, last)
+                    | other -> other)
+            loop [] (Line(pos, number, described) :: acc) tail
+        | (Line(pos, number, stmts) as line) :: tail when List.exists isReference stmts && List.exists startsRoutine tail ->
+            let references, others = List.partition isReference stmts
+            let pending = (references |> List.map (fun stmt -> pos, stmt) |> List.rev) @ pending
+            loop pending (Line(pos, number, others) :: acc) tail
+        | line :: tail -> loop pending (line :: acc) tail
+    if lines |> List.exists (fun (Line(_, _, stmts)) -> List.exists isReference stmts) then loop [] [] lines else lines
+
 let normalizeAst ast =
+    let routineNames =
+        let (Program(_, lines)) = ast
+        lines
+        |> List.collect (fun (Line(_, _, stmts)) -> stmts)
+        |> List.choose (function
+            | ProcedureDef(_, name, _, _, _, _)
+            | FunctionDef(_, name, _, _, _, _) -> Some(normalizeIdentifier name)
+            | _ -> None)
+        |> Set.ofList
+    // Only a resident routine is told which separators its arguments had.
+    let isRoutine name = routineNames.Contains(normalizeIdentifier name)
+
     let rec normalizeStmt stmt =
         let normalizeBlock = function
             | StatementBlock stmts -> StatementBlock(List.map normalizeStmt stmts)
@@ -607,6 +662,12 @@ let normalizeAst ast =
             SelectStmt(pos, selector, normalizedClauses)
         | WhenStmt(pos, condition, body) ->
             WhenStmt(pos, condition, normalizeLines body)
+        | ProcedureCall(pos, name, args) when isRoutine name ->
+            ProcedureCall(pos, name, withoutArgumentSeparators args)
+        | ChannelProcedureCall(pos, name, channel, args) when isRoutine name ->
+            ChannelProcedureCall(pos, name, withoutArgumentSeparator channel, args |> List.map withoutArgumentSeparator)
+        | ImplicitChannelProcedureCall(pos, name, channel, args) when isRoutine name ->
+            ImplicitChannelProcedureCall(pos, name, withoutArgumentSeparator channel, args |> List.map withoutArgumentSeparator)
         | other -> other
 
     and normalizeLine (Line(pos, lineNumber, stmts)) =
@@ -679,7 +740,7 @@ let normalizeAst ast =
         loop [] lines
 
     match ast with
-    | Program(pos, lines) -> Program(pos, normalizeLines lines)
+    | Program(pos, lines) -> Program(pos, normalizeLines (moveReferencesIntoRoutines lines))
 
 let private processAst continuations ((tree: IParseTree), _inputStream) verbose : Ast =
     // The parser visitor returns a list, but the grammar is rooted at a single
@@ -739,11 +800,15 @@ let private validateLineSequence ast =
         loop None [] numberedLines
 
 // Semantic analysis is modeled as a state pipeline so symbol-table mutations stay explicit.
-let semanticAnalysisState : State<ProcessingState, ProcessingState> =
+let private semanticAnalysisState extensions : State<ProcessingState, ProcessingState> =
     monad {
         let! currentState = State.get
         let prePopulatedState = prePopulateSymbolTable currentState
-        do! State.put prePopulatedState
+        let stateWithExtensions =
+            (prePopulatedState, ExtensionNames.usedBy extensions currentState.Ast)
+            ||> Set.fold (fun state name ->
+                { state with SymTab = addSymbolToNamedScope Skip (BuiltIns.extensionSymbol name) globalScope state.SymTab })
+        do! State.put stateWithExtensions
         do! addToTable Overwrite currentState.Ast currentState
         let! stateWithSymbols = State.get
         let finalState = fillImplicitTypesAndModifyNamesInState stateWithSymbols
@@ -751,7 +816,9 @@ let semanticAnalysisState : State<ProcessingState, ProcessingState> =
         return stateWithSymbols
     }
 
-let runSemanticAnalysis (astRoot: Ast) =
+/// Analyses a program; extensions are the keywords of resident toolkits it may call, besides
+/// those ExtensionNames knows.
+let runSemanticAnalysisWithExtensions extensions (astRoot: Ast) =
     let normalizedAst = normalizeAst astRoot
     let initialState =
         { Ast = normalizedAst
@@ -771,8 +838,11 @@ let runSemanticAnalysis (astRoot: Ast) =
           ActiveLoops = []
           WholeArrayArguments = Set.empty }
 
-    let (finalState: ProcessingState, _) = State.run semanticAnalysisState initialState
+    let (finalState: ProcessingState, _) = State.run (semanticAnalysisState extensions) initialState
     finalState
+
+let runSemanticAnalysis astRoot =
+    runSemanticAnalysisWithExtensions Set.empty astRoot
 
 let runHirLowering (state: ProcessingState) =
     lowerToHir state
@@ -1163,6 +1233,7 @@ let loadRuntimeProgram syntaxChecking verbose logger inputFileName : Result<Runt
           TurboNativeRegions = true
           TurboLocalRegisterAllocation = true
           TurboArguments = false
+          Extensions = Set.empty
           AppName = "SB"
           Logger = logger }
 

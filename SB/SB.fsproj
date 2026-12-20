@@ -48,6 +48,7 @@
         <Compile Include="ProcessingTypes.fs" />
         <Compile Include="ScopeNames.fs" />
         <Compile Include="BuiltIns.fs" />
+        <Compile Include="ExtensionNames.fs" />
         <Compile Include="SymbolHelpers.fs" />
         <Compile Include="SymbolTableManager.fs" />
         <Compile Include="ParseTreeVisitor.fs" />
