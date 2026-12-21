@@ -851,7 +851,7 @@ let ``interpreter input preserves decimal values for unsuffixed numeric targets`
     let ast =
         Program(
             pos,
-            [ Line(pos, Some 10, [ ProcedureCall(pos, "INPUT", [ str "\"ANGLE?\""; id "angle" ]) ])
+            [ Line(pos, Some 10, [ ProcedureCall(pos, "INPUT", [ UnaryExpr(freshNodeId(), pos, ";", str "\"ANGLE?\""); id "angle" ]) ])
               Line(pos, Some 20, [ ProcedureCall(pos, "PRINT", [ id "angle" ]) ]) ])
 
     let output = runProgramWithInput [ "10.5" ] ast

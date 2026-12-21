@@ -24,9 +24,16 @@ open Types
 // Convert ANTLR token/tree locations into the source positions carried through the AST.
 let mutable private ambientBasicLineNo : int option = None
 
+/// The source line each parsed line came from, where laying out the program put one source line's
+/// blocks on several; columns are kept. Empty when the parsed text is the source.
+let mutable private ambientLineMap : int array = [||]
+
+let private sourceLineOf line =
+    if line >= 1 && line <= ambientLineMap.Length then ambientLineMap[line - 1] else line
+
 let private posOfToken (t: IToken) : SourcePosition =
     { BasicLineNo = ambientBasicLineNo
-      EditorLineNo = t.Line
+      EditorLineNo = sourceLineOf t.Line
       Column = t.Column }
 
 let rec private firstTokenOf (tree: IParseTree) : IToken option =
@@ -86,9 +93,9 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
     inherit SBBaseVisitor<VisitedNode list>()
 
     let continuations = defaultArg continuationLines Set.empty
-    let sourceLine (pos: SourcePosition, lineNumber, statements) =
-        let target = if continuations.Contains pos.EditorLineNo then None else lineNumber
-        Line(pos, target, statements)
+    let sourceLine (tree: IParseTree, pos: SourcePosition, lineNumber, statements) =
+        let continues = firstTokenOf tree |> Option.exists (fun token -> continuations.Contains token.Line)
+        Line(pos, (if continues then None else lineNumber), statements)
 
     let mutable selectSelectorStack: Expr list = []
     let printContinueSentinel = "\"\uE000PRINT_CONTINUE\uE000\""
@@ -97,9 +104,6 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
     // expression follows this marker).
     let printPlingSentinel = "\"\uE000PRINT_PLING\uE000\""
     let printToSentinel = "\"\uE000PRINT_TO\uE000\""
-
-    let openBuiltInNames =
-        set [ "OPEN"; "OPEN_IN"; "OPEN_NEW"; "APPEND" ]
 
     /// Turbo's compiler directives (P 11790-11846). Other TURBO_ names, such as TURBO_DUMMYP,
     /// are ordinary procedures of a Turbo toolkit.
@@ -133,29 +137,15 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
         rangeExprs
         |> List.map (fun rangeAst -> ClauseNode(SelectClause(pos, selectorExpr, rangeAst, body)))
 
-    member private _.LooksLikeDeviceLiteral (name: string) =
-        let lowered = normalizeIdentifier name
-
-        let knownPrefixes =
-            [ "con_"; "scr_"; "nul_"; "prt_"; "ram"; "flp"; "win"; "mdv" ]
-            |> List.map normalizeIdentifier
-
-        knownPrefixes |> List.exists lowered.StartsWith
-
     member private _.IsIgnoredDirectiveName (name: string) =
-        turboDirectiveNames.Contains(normalizeIdentifier name)
+        let key = normalizeIdentifier name
+        turboDirectiveNames.Contains key || key = "DATA_AREA"
 
-    member private this.NormalizeOpenArgs (name: string) (args: Expr list) =
-        if not (openBuiltInNames.Contains(normalizeIdentifier name)) then
-            args
-        else
-            let rec normalize = function
-                | GroupedExpr(id, pos, inner) -> GroupedExpr(id, pos, normalize inner)
-                | FollowedBySeparator(inner, separator) as marked -> UnaryExpr(nodeIdOfExpr marked, exprPosition marked, separator, normalize inner)
-                | Identifier(_, pos, value) when this.LooksLikeDeviceLiteral value ->
-                    mkStringLiteral pos ("\"" + value + "\"")
-                | other -> other
-            args |> List.map normalize
+    /// A directive kept as a remark. DATA_AREA n is Turbo's older name for TURBO_objdat n,
+    /// which its parser substitutes (P 14066).
+    member private _.DirectiveText (name: string, text: string) =
+        if normalizeIdentifier name = "DATA_AREA" then "TURBO_objdat" + text.Substring(name.Length)
+        else text
 
     // Collection helpers collapse parser-specific child lists into the exact AST
     // collections expected by later stages, so the individual Visit* overrides can
@@ -213,7 +203,7 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
         |> Seq.toList
 
     /// The arguments of a call statement; a leading channel or '\' argument comes first, marked
-    /// like the others. INPUT's separators lay out its prompts, so it takes the arguments alone.
+    /// like the others.
     member private this.CollectCallArgs(name: string, leading: Expr option, segments: SBParser.StmtSegmentContext seq) =
         let args =
             [ for arg in Option.toList leading do
@@ -226,9 +216,10 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
                   | [] -> ()
                   | nodes -> Choice2Of2(singleExpr segment nodes) ]
             |> this.PairArgsWithSeparators
-        if normalizeIdentifier name <> "INPUT" then args
-        elif leading.IsSome then args |> List.map withoutArgumentSeparator
-        else withoutArgumentSeparators args
+        // INPUT keeps its separators, which lay out its prompts, but not one after its channel.
+        match leading, args with
+        | Some _, first :: rest when normalizeIdentifier name = "INPUT" -> withoutArgumentSeparator first :: rest
+        | _ -> args
 
     /// Splits CollectCallArgs' result into its leading argument and the rest.
     member private this.CollectCallArgsAfter(name: string, leading: Expr, segments: SBParser.StmtSegmentContext seq) =
@@ -360,7 +351,14 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
         if not (isNull (ctx.chanArg())) then
             mkUnaryExpr p "#" (this.SafeAcceptExpr(ctx.chanArg().expr()))
         else
+            // "TO 3" and "TO" alone leave out the start of the slice.
+            let startsWithTo =
+                match ctx.GetChild 0 with
+                | :? ITerminalNode as first -> first.Symbol.Type = SBParser.To
+                | _ -> false
             match exprs with
+            | [] when startsWithTo -> mkSliceRange p (mkIdentifier p "") (mkIdentifier p "")
+            | [ a ] when startsWithTo -> mkSliceRange p (mkIdentifier p "") (this.SafeAcceptExpr(a))
             | [ a ] when not (isNull (ctx.To())) ->
                 let left = this.SafeAcceptExpr(a)
                 mkSliceRange p left (mkIdentifier p "")
@@ -408,7 +406,7 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
                 | null -> []
                 | stmtList -> this.CollectPlainStmtList(stmtList)
 
-            sourceLine(p, lineNo, statements))
+            sourceLine(ctx, p, lineNo, statements))
 
     member private this.AppendIfTerminatorLine (terminator: SBParser.IfTerminatorContext) (lines: Line list) =
         match terminator with
@@ -422,7 +420,7 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
                     | null -> None
                     | ln -> parseLineNumber (ln.GetText())
 
-                lines @ [ sourceLine(posOfTree terminator, lineNo, this.CollectPlainStmtList(stmtList)) ]
+                lines @ [ sourceLine(terminator, posOfTree terminator, lineNo, this.CollectPlainStmtList(stmtList)) ]
 
     override this.VisitProgram(ctx: SBParser.ProgramContext) =
         let p = posOfTree ctx
@@ -439,7 +437,7 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
             let children =
                 if isNull (ctx.stmtlist()) then [] else this.CollectStmtList(ctx.stmtlist())
 
-            single (LineNode(sourceLine(p, lineNo, children))))
+            single (LineNode(sourceLine(ctx, p, lineNo, children))))
 
     override this.VisitStmtlist(ctx: SBParser.StmtlistContext) =
         this.SafeChildren(ctx.stmt()) |> Seq.collect (fun s -> s.Accept(this)) |> Seq.toList
@@ -706,7 +704,7 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
         let p = posOfTree ctx
         let name = ctx.ID().GetText()
         if this.IsIgnoredDirectiveName name then
-            single (StmtNode(Remark(p, ctx.GetText())))
+            single (StmtNode(Remark(p, this.DirectiveText(name, ctx.GetText()))))
         else
             let channel = singleExpr (ctx.chanArg()) (ctx.chanArg().Accept(this))
             match ctx.stmtTail() with
@@ -715,13 +713,13 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
                 this.CollectPrintCallsFromStmtTail(p, name, (fun args -> ChannelProcedureCall(p, name, channel, args)), tail, afterChannel = true)
             | tail ->
                 let channel, args = this.CollectCallArgsAfter(name, channel, tail.stmtSegment())
-                single (StmtNode(ChannelProcedureCall(p, name, channel, this.NormalizeOpenArgs name args)))
+                single (StmtNode(ChannelProcedureCall(p, name, channel, args)))
 
     override this.VisitProcedureCallStmt(ctx: SBParser.ProcedureCallStmtContext) =
         let p = posOfTree ctx
         let name = ctx.ID().GetText()
         if this.IsIgnoredDirectiveName name then
-            single (StmtNode(Remark(p, ctx.GetText())))
+            single (StmtNode(Remark(p, this.DirectiveText(name, ctx.GetText()))))
         else
             match ctx.stmtArglist() with
             | null -> single (StmtNode(ProcedureCall(p, name, [])))
@@ -730,19 +728,22 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
             | sa when not (isNull (sa.stmtTail())) && String.Equals(name, "PRINT", StringComparison.OrdinalIgnoreCase) ->
                 this.CollectPrintCallsFromStmtTail(p, name, (fun args -> ProcedureCall(p, name, args)), sa.stmtTail())
             | sa when not (isNull (sa.stmtTail())) ->
-                match this.TryCollectImplicitChannelCall(name, sa.stmtTail()) with
+                // INPUT's leading '\' is a newline before its prompt, as in INPUT\"Name? ";n$.
+                let implicitChannel =
+                    if String.Equals(name, "INPUT", StringComparison.OrdinalIgnoreCase) then None
+                    else this.TryCollectImplicitChannelCall(name, sa.stmtTail())
+                match implicitChannel with
                 | Some(channelExpr, args) ->
-                    single (StmtNode(ImplicitChannelProcedureCall(p, name, channelExpr, this.NormalizeOpenArgs name args)))
+                    single (StmtNode(ImplicitChannelProcedureCall(p, name, channelExpr, args)))
                 | None when String.Equals(name, "PRINT", StringComparison.OrdinalIgnoreCase) ->
                     this.CollectPrintCallsFromStmtTail(p, name, (fun args -> ProcedureCall(p, name, args)), sa.stmtTail())
                 | None ->
-                    let args = this.CollectCallArgs(name, None, sa.stmtTail().stmtSegment()) |> this.NormalizeOpenArgs name
+                    let args = this.CollectCallArgs(name, None, sa.stmtTail().stmtSegment())
                     single (StmtNode(ProcedureCall(p, name, args)))
             | sa ->
                 let args =
                     sa.Accept(this)
                     |> List.map (fun node -> singleExpr sa [ node ])
-                    |> this.NormalizeOpenArgs name
                 single (StmtNode(ProcedureCall(p, name, args)))
 
     override this.VisitLvalue(ctx: SBParser.LvalueContext) =
@@ -770,8 +771,13 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
         | null -> []
         // A '#' on an argument after the first is kept (a leading one is the statement's
         // channel): Turbo marks it in the argument's descriptor (Ad_Hoc_Para_List, P 21514).
-        | arg when not (isNull (arg.chanArg())) ->
-            single (ExprNode(mkUnaryExpr (posOfTree arg) "#" (this.SafeAcceptExpr(arg.chanArg().expr()))))
+        | arg when arg.chanArg().Length = 1 ->
+            single (ExprNode(mkUnaryExpr (posOfTree arg) "#" (this.SafeAcceptExpr(arg.chanArg(0).expr()))))
+        // CONNECT #4 TO #3: a range between two channels, each keeping its '#'.
+        | arg when arg.chanArg().Length = 2 ->
+            let channel (chanArg: SBParser.ChanArgContext) =
+                mkUnaryExpr (posOfTree chanArg) "#" (this.SafeAcceptExpr(chanArg.expr()))
+            single (ExprNode(mkSliceRange (posOfTree arg) (channel (arg.chanArg 0)) (channel (arg.chanArg 1))))
         // 'TO x' with nothing before it, as in LINE TO x,y or ARC TO x,y,a, is an omitted argument
         // followed by TO: a range whose lower bound is omitted (Turbo's empty parameter, P 21542).
         | arg when not (isNull (arg.toChanArg())) ->
@@ -780,7 +786,7 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
         | arg -> arg.Accept(this)
 
     override this.VisitStmtArg(ctx: SBParser.StmtArgContext) =
-        if not (isNull (ctx.chanArg())) then ctx.chanArg().Accept(this)
+        if ctx.chanArg().Length > 0 then ctx.chanArg(0).Accept(this)
         elif not (isNull (ctx.toChanArg())) then ctx.toChanArg().Accept(this)
         else ctx.rangedExpr().Accept(this)
 
@@ -792,6 +798,8 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
         let exprs = ctx.expr() |> Seq.toList
 
         match exprs with
+        | [ startValue ] when not (isNull (ctx.To())) ->
+            single (ExprNode(mkSliceRange p (singleExpr startValue (startValue.Accept(this))) (mkIdentifier p "")))
         | [ value ] ->
             value.Accept(this)
         | [ startValue; endValue ] ->
@@ -854,38 +862,35 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
             |> Option.map _.GetText()
             |> Option.defaultValue ""
 
-        let prefixExprs =
-            ctx.forPrefixItem()
-            |> Seq.map (fun prefixItem ->
-                let exprCtx = prefixItem.expr()
-                singleExpr exprCtx (exprCtx.Accept(this)))
-            |> Seq.toList
-
-        let suffixExprs =
-            ctx.forSuffixItem()
-            |> Seq.map (fun suffixItem ->
-                let exprCtx = suffixItem.expr()
-                singleExpr exprCtx (exprCtx.Accept(this)))
-            |> Seq.toList
-
-        let startExpr =
-            match ctx.forStartExpr() with
-            | null -> mkIdentifier p ""
-            | exprCtx ->
-                let inner = exprCtx.expr()
-                singleExpr inner (inner.Accept(this))
-        let endExpr =
-            match ctx.forEndExpr() with
-            | null -> mkIdentifier p ""
-            | exprCtx ->
-                let inner = exprCtx.expr()
-                singleExpr inner (inner.Accept(this))
-        let stepExpr =
-            match ctx.forStepExpr() with
+        // The first range of the list is the statement's own, with the items before and after it.
+        // A later range is a SliceRange, under a STEP operator when it has a step (see ForStmt).
+        let accept (tree: IParseTree) = this.SafeAcceptExpr tree
+        let items = ctx.forItem() |> Seq.toList
+        let isRange (item: SBParser.ForItemContext) = not (isNull (item.forEndExpr()))
+        let value (item: SBParser.ForItemContext) = accept (item.forStartExpr().expr())
+        let finish (item: SBParser.ForItemContext) = accept (item.forEndExpr().expr())
+        let step (item: SBParser.ForItemContext) =
+            match item.forStepExpr() with
             | null -> None
-            | exprCtx ->
-                let inner = exprCtx.expr()
-                Some (singleExpr inner (inner.Accept(this)))
+            | exprCtx -> Some(accept (exprCtx.expr()))
+        let listItem item =
+            if not (isRange item) then value item
+            else
+                let at = posOfTree item
+                let range = mkSliceRange at (value item) (finish item)
+                match step item with
+                | None -> range
+                | Some by -> mkBinaryExpr at forStepOperator range by
+        let prefixItems, rest =
+            match items |> List.tryFindIndex isRange with
+            | Some index -> List.take index items, List.skip index items
+            | None -> items, []
+        let prefixExprs = prefixItems |> List.map value
+        let startExpr, endExpr, stepExpr =
+            match rest with
+            | range :: _ -> value range, finish range, step range
+            | [] -> mkIdentifier p "", mkIdentifier p "", None
+        let suffixExprs = match rest with [] -> [] | _ :: later -> later |> List.map listItem
 
         let loopStmt, trailingNodes =
             match ctx.forBody() with
@@ -922,7 +927,7 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
                             | null -> None
                             | ln -> parseLineNumber (ln.GetText())
 
-                        [ sourceLine(posOfTree terminator, lineNo, this.CollectPlainStmtList(stmtList)) ]
+                        [ sourceLine(terminator, posOfTree terminator, lineNo, this.CollectPlainStmtList(stmtList)) ]
 
                 let trailingNodes =
                     match terminator.stmtlist() with
@@ -971,7 +976,7 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
                         | null -> []
                         | stmts ->
                             let lineNo = match t.lineNumber() with null -> None | ln -> parseLineNumber (ln.GetText())
-                            [ sourceLine(posOfTree t, lineNo, this.CollectPlainStmtList(stmts)) ]
+                            [ sourceLine(t, posOfTree t, lineNo, this.CollectPlainStmtList(stmts)) ]
                 LineBlock(lines @ terminatorLine)
             | stmtList ->
                 StatementBlock(this.CollectStmtList(stmtList))
@@ -982,11 +987,16 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
         let cond = singleExpr (ctx.expr()) (ctx.expr().Accept(this))
 
         let thenPart, elsePart =
-            if ctx.stmtlist().Length > 0 then
-                let t = StatementBlock(this.CollectStmtList(ctx.stmtlist(0)))
+            if isNull (ctx.ifBlock()) then
+                // The short form. Either part may be empty: IF a : ELSE b, IF a : b : ELSE.
+                let t =
+                    match ctx.thenStmts() with
+                    | null -> StatementBlock []
+                    | part -> StatementBlock(this.CollectStmtList(part.stmtlist()))
                 let e =
-                    if ctx.stmtlist().Length > 1 then Some (StatementBlock(this.CollectStmtList(ctx.stmtlist(1))))
-                    else None
+                    match ctx.elseStmts() with
+                    | null -> None
+                    | part -> Some(StatementBlock(this.CollectStmtList(part.stmtlist())))
                 t, e
             else
                 let terminator = ctx.ifTerminator()
@@ -1035,7 +1045,11 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
 
     override this.VisitSelectStmt(ctx: SBParser.SelectStmtContext) =
         let p = posOfTree ctx
-        let selector = this.SafeAcceptExpr(ctx.expr())
+        let heads = ctx.selectClauseHead()
+        let selector =
+            match ctx.postfixName() with
+            | null -> this.SafeAcceptExpr(ctx.expr())
+            | name -> this.SafeAcceptExpr(name)
         selectSelectorStack <- selector :: selectSelectorStack
 
         try
@@ -1043,10 +1057,16 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
             // ON arms expose subsequent lines as select items; attach those to
             // every match from the preceding header (including comma lists).
             let groups = ResizeArray<SelectClause list * ResizeArray<Line>>()
+            // The short form has its clauses on the SELect's own line.
+            for head in heads do
+                groups.Add(this.SelectClauseHeadToClauses(head, []), ResizeArray())
             for item in this.SafeChildren(ctx.selectBodyItem()) do
                 let nodes = item.Accept(this)
                 let clauses = nodes |> List.choose (function ClauseNode clause -> Some clause | _ -> None)
-                if not clauses.IsEmpty then groups.Add(clauses, ResizeArray())
+                if not clauses.IsEmpty then
+                    // Clauses that share a line are separate: the lines after it belong to the last.
+                    for _, clause in clauses |> List.groupBy (fun (SelectClause(cp, _, _, _)) -> cp) do
+                        groups.Add(clause, ResizeArray())
                 elif groups.Count > 0 then
                     let _, lines = groups[groups.Count - 1]
                     for node in nodes do
@@ -1061,7 +1081,7 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
                             let initial =
                                 match body with
                                 | Some(LineBlock lines) -> lines
-                                | Some(StatementBlock stmts) -> [sourceLine(cp, cp.BasicLineNo, stmts)]
+                                | Some(StatementBlock stmts) -> [Line(cp, cp.BasicLineNo, stmts)]
                                 | None -> []
                             SelectClause(cp, cs, range, Some(LineBlock(initial @ List.ofSeq extraLines)))))
                 |> Seq.toList
@@ -1080,31 +1100,47 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
         elif not (isNull (ctx.line())) then ctx.line().Accept(this)
         else []
 
+    member private this.SelectRanges(ctx: SBParser.SelectRangeListContext) =
+        this.SafeChildren(ctx.rangeexpr()) |> Seq.map this.SafeAcceptExpr |> Seq.toList
+
+    member private this.ClauseStatements(ctx: SBParser.ClauseStmtsContext) =
+        match ctx with
+        | null -> []
+        | stmts ->
+            match stmts.stmtlist() with
+            | null -> []
+            | list -> this.CollectStmtList(list)
+
+    /// One "= ranges : statements" clause, and the lines after it that belong to it.
+    member private this.SelectClauseHeadToClauses(ctx: SBParser.SelectClauseHeadContext, bodyLines: Line list) =
+        let p = posOfTree ctx
+        let selectorExpr =
+            match ctx.postfixName(), selectSelectorStack with
+            | name, _ when not (isNull name) -> this.SafeAcceptExpr(name)
+            | _, head :: _ -> head
+            | _, [] -> failwith "Compact SELect clause encountered outside of SELect ON context."
+        let body =
+            match this.ClauseStatements(ctx.clauseStmts()), bodyLines with
+            | [], [] -> None
+            | stmts, [] -> Some(StatementBlock stmts)
+            | [], lines -> Some(LineBlock lines)
+            | stmts, lines -> Some(LineBlock(sourceLine(ctx, p, p.BasicLineNo, stmts) :: lines))
+        this.SelectRanges(ctx.selectRangeList())
+        |> List.map (fun rangeAst -> SelectClause(p, selectorExpr, rangeAst, body))
+
     override this.VisitOnClause(ctx: SBParser.OnClauseContext) =
         let p = posOfTree ctx
         let selectorExpr = this.SafeAcceptExpr(ctx.expr())
-        let rangeAsts =
-            this.SafeChildren(ctx.selectRangeList().rangeexpr())
-            |> Seq.map this.SafeAcceptExpr
-            |> Seq.toList
         let body =
-            match ctx.stmtlist() with
-            | null -> None
-            | s -> Some (StatementBlock(this.CollectStmtList(s)))
-        this.BuildSelectClauses p selectorExpr rangeAsts body
+            match this.ClauseStatements(ctx.clauseStmts()) with
+            | [] -> None
+            | stmts -> Some(StatementBlock stmts)
+        this.BuildSelectClauses p selectorExpr (this.SelectRanges(ctx.selectRangeList())) body
+        @ [ for head in ctx.selectClauseHead() do
+                for clause in this.SelectClauseHeadToClauses(head, []) do
+                    ClauseNode clause ]
 
     override this.VisitCompactOnClause(ctx: SBParser.CompactOnClauseContext) =
-        let p = posOfTree ctx
-        let selectorExpr =
-            match selectSelectorStack with
-            | head :: _ -> head
-            | [] -> failwith "Compact SELect clause encountered outside of SELect ON context."
-
-        let rangeAsts =
-            this.SafeChildren(ctx.selectRangeList().rangeexpr())
-            |> Seq.map this.SafeAcceptExpr
-            |> Seq.toList
-
         let bodyLines =
             ctx.compactClauseBodyLine()
             |> Seq.choose (fun bodyLine ->
@@ -1112,18 +1148,17 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
                 | null -> None
                 | line -> Some (singleLine line (line.Accept(this))))
             |> Seq.toList
-
-        let body =
-            match ctx.stmtlist(), bodyLines with
-            | stmtList, [] when not (isNull stmtList) -> Some (StatementBlock(this.CollectStmtList(stmtList)))
-            | null, [] -> None
-            | stmtList, lines when not (isNull stmtList) ->
-                Some (LineBlock([ sourceLine(p, p.BasicLineNo, this.CollectStmtList(stmtList)) ] @ lines))
-            | null, lines -> Some (LineBlock lines)
-
-        this.BuildSelectClauses p selectorExpr rangeAsts body
+        // The lines that follow belong to the last clause of their line.
+        let heads = ctx.selectClauseHead()
+        [ for index in 0 .. heads.Length - 1 do
+              let lines = if index = heads.Length - 1 then bodyLines else []
+              for clause in this.SelectClauseHeadToClauses(heads[index], lines) do
+                  ClauseNode clause ]
 
     override this.VisitWhenErrorStmt(ctx: SBParser.WhenErrorStmtContext) =
+        // WHEN_ERROR 0 is WHEN ERROR. WHEN_ERROR 1 is Turbo's second trap, tried before the first
+        // (Gen_When_Error, P 23282); Turbo has only these two.
+        let level = match ctx.Integer() with null -> "0" | level -> level.GetText()
         let body =
             ctx.whenBodyLine()
             |> Seq.choose (fun bodyLine ->
@@ -1131,7 +1166,10 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
                 | null -> None
                 | line -> Some (singleLine line (line.Accept(this))))
             |> Seq.toList
-        single (StmtNode(WhenStmt(posOfTree ctx, None, body)))
+        match level with
+        | "0" -> single (StmtNode(WhenStmt(posOfTree ctx, None, body, 0)))
+        | "1" -> single (StmtNode(WhenStmt(posOfTree ctx, None, body, 1)))
+        | _ -> single (StmtNode(ProcedureCall(posOfTree ctx, $"WHEN_ERROR {level}", [])))
 
     override this.VisitWhenCondStmt(ctx: SBParser.WhenCondStmtContext) =
         let p = posOfTree ctx
@@ -1143,7 +1181,7 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
                 | null -> None
                 | line -> Some (singleLine line (line.Accept(this))))
             |> Seq.toList
-        single (StmtNode(WhenStmt(p, Some condition, body)))
+        single (StmtNode(WhenStmt(p, Some condition, body, 0)))
 
     override this.VisitExpr(ctx: SBParser.ExprContext) =
         ctx.orExpr().Accept(this)
@@ -1181,7 +1219,7 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
     override this.VisitCompareExpr(ctx: SBParser.CompareExprContext) =
         let p = posOfTree ctx
         let terms =
-            this.SafeChildren(ctx.instrExpr()) |> Seq.map (fun x -> this.SafeAcceptExpr(x)) |> Seq.toList
+            this.SafeChildren(ctx.addExpr()) |> Seq.map (fun x -> this.SafeAcceptExpr(x)) |> Seq.toList
         let ops = this.OperatorTexts(ctx, set [ "="; "<>"; "<"; "<="; ">"; ">="; "==" ])
         match terms with
         | [] -> []
@@ -1189,17 +1227,16 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
 
     override this.VisitInstrExpr(ctx: SBParser.InstrExprContext) =
         let p = posOfTree ctx
-        let parts =
+        let terms =
             this.SafeChildren(ctx.concatExpr()) |> Seq.map (fun x -> this.SafeAcceptExpr(x)) |> Seq.toList
-        match parts with
-        | [ singlePart ] -> [ ExprNode singlePart ]
-        | [ lhs; rhs ] -> single (ExprNode(mkBinaryExpr p "INSTR" lhs rhs))
-        | _ -> []
+        match terms with
+        | [] -> []
+        | first :: rest -> single (ExprNode(this.FoldLeft(p, first, List.replicate rest.Length "INSTR", rest)))
 
     override this.VisitConcatExpr(ctx: SBParser.ConcatExprContext) =
         let p = posOfTree ctx
         let terms =
-            this.SafeChildren(ctx.addExpr()) |> Seq.map (fun x -> this.SafeAcceptExpr(x)) |> Seq.toList
+            this.SafeChildren(ctx.unaryExpr()) |> Seq.map (fun x -> this.SafeAcceptExpr(x)) |> Seq.toList
         let ops = this.OperatorTexts(ctx, set [ "&" ])
         match terms with
         | [] -> []
@@ -1226,7 +1263,7 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
     override this.VisitPowExpr(ctx: SBParser.PowExprContext) =
         let p = posOfTree ctx
         let terms =
-            this.SafeChildren(ctx.unaryExpr()) |> Seq.map (fun x -> this.SafeAcceptExpr(x)) |> Seq.toList
+            this.SafeChildren(ctx.instrExpr()) |> Seq.map (fun x -> this.SafeAcceptExpr(x)) |> Seq.toList
         let ops = this.OperatorTexts(ctx, set [ "^" ])
         match terms with
         | [] -> []
@@ -1239,7 +1276,10 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
         else
             let op =
                 if ctx.ChildCount > 0 then ctx.GetChild(0).GetText() else ""
-            let rhs = this.SafeAcceptExpr(ctx.unaryExpr())
+            let rhs =
+                match ctx.compareExpr() with
+                | null -> this.SafeAcceptExpr(ctx.unaryExpr())
+                | operand -> this.SafeAcceptExpr(operand)
             single (ExprNode(mkUnaryExpr p op rhs))
 
     override this.VisitPrimary(ctx: SBParser.PrimaryContext) =
@@ -1252,12 +1292,20 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
             single (ExprNode(mkNumberLiteral p (ctx.Real().GetText())))
         elif not (isNull (ctx.String())) then
             single (ExprNode(mkStringLiteral p (ctx.String().GetText())))
+        elif not (isNull (ctx.stringSlice())) then
+            ctx.stringSlice().Accept(this)
         elif not (isNull (ctx.postfixName())) then
             ctx.postfixName().Accept(this)
         elif not (isNull (ctx.expr())) then
             single (ExprNode(mkGroupedExpr p (this.SafeAcceptExpr(ctx.expr()))))
         else
             []
+
+    override this.VisitStringSlice(ctx: SBParser.StringSliceContext) =
+        let p = posOfTree ctx
+        let text = mkStringLiteral p (ctx.String().GetText())
+        let index = this.PostfixArgItemToExpr(ctx.postfixArgItem())
+        single (ExprNode(mkBinaryExpr p literalSliceOperator text index))
 
     override this.VisitParenthesizedlist(ctx: SBParser.ParenthesizedlistContext) =
         this.CollectParenthesizedArgs(ctx) |> List.map ExprNode
@@ -1303,10 +1351,18 @@ type ASTBuildingVisitor(?continuationLines: Set<int>) =
         [ for i in 0 .. node.ChildCount - 1 do
               yield! node.GetChild(i).Accept(this) ]
 
-let convertTreeWithContinuations continuations (parseTree: IParseTree) : Ast list =
+/// Builds the AST. lineMap gives the source line of each parsed line, and continuations the parsed
+/// lines that follow another piece of their source line.
+let convertTreeWithLineMap (lineMap: int array) continuations (parseTree: IParseTree) : Ast list =
     resetNodeIds()
     let visitor = ASTBuildingVisitor(continuations)
-    [ singleRoot parseTree (parseTree.Accept(visitor)) ]
+    ambientLineMap <- lineMap
+    try
+        [ singleRoot parseTree (parseTree.Accept(visitor)) ]
+    finally
+        ambientLineMap <- [||]
+
+let convertTreeWithContinuations continuations parseTree = convertTreeWithLineMap [||] continuations parseTree
 
 let convertTreeToAst tree = convertTreeWithContinuations Set.empty tree
 

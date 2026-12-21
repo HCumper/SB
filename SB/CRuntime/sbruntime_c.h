@@ -36,6 +36,8 @@ extern int sb_input_part_count;
 void sb_runtime_init(void);
 void sb_push_error_frame(jmp_buf* target);
 void sb_pop_error_frame(void);
+void* sb_error_frame_mark(void);
+void sb_error_frames_restore(void* mark);
 void sb_record_error_context(int line, int retry_line, int continue_line);
 void sb_raise_error(int number, const char* name, const char* description);
 void sb_fail_last_error(void);

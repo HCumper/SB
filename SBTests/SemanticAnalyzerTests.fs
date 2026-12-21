@@ -47,6 +47,11 @@ let private analyzeProgram (input: string) =
     let (_, analyzedState) = State.run (addToTable Overwrite ast seededState) seededState
     analyzedState
 
+let private warnings (state: ProcessingState) =
+    state.Diagnostics
+    |> List.filter (fun diagnostic -> diagnostic.Severity = DiagnosticSeverity.Warning)
+    |> List.map (fun diagnostic -> diagnostic.Message)
+
 [<Test>]
 let ``assignment declares writable target but unresolved read stays an error`` () =
     let analyzed = analyzeProgram "10 y = x + 1\n"
@@ -129,11 +134,22 @@ let ``reference statement marks referenced parameter as by reference`` () =
     | other -> Assert.Fail($"Expected parameter symbol for total, got %A{other}")
 
 [<Test>]
-let ``procedure closing name mismatch reports semantic error`` () =
+let ``printed diagnostics name the BASIC line`` () =
+    let analyzed = analyzeProgram "10 x=y+1\n20 DEFine PROCedure p(a)\n30 END DEFine q\n40 p\n"
+    let printed = analyzed.Diagnostics |> List.map SemanticAnalysisFacts.formatDiagnostic
+
+    Assert.That(printed, Has.Member("Error UnresolvedReference [y] line 10 (1:5): Unresolved reference 'y'"))
+    Assert.That(printed, Has.Member("Warning Generic [q] line 20 (2:3): END DEFine at line 30 names 'q', but closes routine 'p'"))
+    Assert.That(printed, Has.Member("Warning InvalidCallArity [p] line 40 (4:3): Call to 'p' gives 0 of its 1 argument(s): the rest are empty"))
+
+[<Test>]
+let ``END DEFine naming another routine is a warning`` () =
+    // Turbo ignores END DEFine's name (P 22886).
     let analyzed =
         analyzeProgram "10 DEFine PROCedure main\n20 END DEFine other\n"
 
-    Assert.That(analyzed.Errors, Has.Some.Contains("Closing name 'other' does not match routine 'main'"))
+    Assert.That(analyzed.Errors, Is.Empty)
+    Assert.That(warnings analyzed, Has.Some.Contains("END DEFine at line 20 names 'other', but closes routine 'main'"))
 
 [<Test>]
 let ``for closing name mismatch reports semantic error`` () =
@@ -202,6 +218,17 @@ let ``a routine's own scalar still cannot be indexed`` () =
 let ``Turbo Toolkit keywords resolve`` () =
     let analyzed =
         analyzeProgram "10 CURSOR_ON : RETRY_HERE : x=BASIC_L(4) : p$=PEEK$(x,2)\n20 IF COMPILED : SET_PRIORITY 0,0,0\n30 STOP\n"
+    Assert.That(analyzed.Errors, Is.Empty)
+
+[<Test>]
+let ``toolkit keywords repeat no built-in name`` () =
+    // A built-in name is reserved in every program, a toolkit's only where the program leaves it free.
+    Assert.That(Set.intersect ExtensionNames.toolkitNames BuiltIns.callableBuiltInNames, Is.Empty)
+
+[<Test>]
+let ``a program may use SMSQ/E keywords as its own names`` () =
+    let analyzed =
+        analyzeProgram "10 machine=2 : DIM language$(3) : quit machine\n20 STOP\n100 DEFine PROCedure quit(reset)\n110 PRINT reset;language$\n120 END DEFine\n"
     Assert.That(analyzed.Errors, Is.Empty)
 
 [<Test>]
@@ -482,7 +509,7 @@ let ``single assignment to foldable expression records constant valued symbol`` 
 
     match analyzed.SymTab[globalScope].Symbols[normalizeIdentifier "base"] with
     | VariableSym sym ->
-        Assert.That(sym.Common.EvaluatedType, Is.EqualTo(SBType.Integer))
+        Assert.That(sym.Common.EvaluatedType, Is.EqualTo(SBType.Real))
         Assert.That(sym.ValueText, Is.EqualTo(Some "3"))
     | other -> Assert.Fail($"Expected variable symbol for base, got %A{other}")
 
@@ -592,7 +619,7 @@ let ``assignment target may shadow built in function name`` () =
     Assert.That(analyzed.Errors, Is.Empty)
 
     match analyzed.SymTab[globalScope].Symbols[normalizeIdentifier "round"] with
-    | VariableSym sym -> Assert.That(sym.Common.EvaluatedType, Is.EqualTo(SBType.Integer))
+    | VariableSym sym -> Assert.That(sym.Common.EvaluatedType, Is.EqualTo(SBType.Real))
     | other -> Assert.Fail($"Expected variable symbol for round, got %A{other}")
 
 [<Test>]
@@ -603,7 +630,7 @@ let ``assignment target may shadow extension built in name`` () =
     Assert.That(analyzed.Errors, Is.Empty)
 
     match analyzed.SymTab[globalScope].Symbols[normalizeIdentifier "time"] with
-    | VariableSym sym -> Assert.That(sym.Common.EvaluatedType, Is.EqualTo(SBType.Integer))
+    | VariableSym sym -> Assert.That(sym.Common.EvaluatedType, Is.EqualTo(SBType.Real))
     | other -> Assert.Fail($"Expected variable symbol for time, got %A{other}")
 
 [<Test>]
@@ -712,18 +739,22 @@ let ``an omitted argument between separators still counts towards the arity`` ()
     Assert.That(analyzed.Errors, Is.Empty)
 
 [<Test>]
-let ``procedure call arity is validated from declared parameters`` () =
+let ``procedure call arity is checked against declared parameters`` () =
+    // Missing arguments are empty and extra ones ignored, with Turbo's warnings (P 21254-21318).
     let analyzed =
-        analyzeProgram "10 DEFine PROCedure show(x,y)\n20 END DEFine\n30 show 1\n"
+        analyzeProgram "10 DEFine PROCedure show(x,y)\n20 END DEFine\n30 show 1\n40 show 1,2,3\n"
 
-    Assert.That(analyzed.Errors, Has.Some.Contains("Call to 'show' expects 2 argument(s) but received 1"))
+    Assert.That(analyzed.Errors, Is.Empty)
+    Assert.That(warnings analyzed, Has.Some.Contains("Call to 'show' gives 1 of its 2 argument(s): the rest are empty"))
+    Assert.That(warnings analyzed, Has.Some.Contains("Call to 'show' gives 3 argument(s) but it takes 2: the rest are ignored"))
 
 [<Test>]
-let ``function call arity is validated in expression context`` () =
+let ``function call arity is checked in expression context`` () =
     let analyzed =
         analyzeProgram "10 DEFine FuNction add(a,b)\n20 RETURN a+b\n30 END DEFine\n40 total = add(1)\n"
 
-    Assert.That(analyzed.Errors, Has.Some.Contains("Call to 'add' expects 2 argument(s) but received 1"))
+    Assert.That(analyzed.Errors, Is.Empty)
+    Assert.That(warnings analyzed, Has.Some.Contains("Call to 'add' gives 1 of its 2 argument(s): the rest are empty"))
 
 [<Test>]
 let ``fixed arity built in calls are validated where modeled`` () =
@@ -747,11 +778,13 @@ let ``built in numeric arguments reject non coercible constant strings`` () =
     Assert.That(analyzed.Errors, Has.Some.Contains("Built-in 'ABS' argument 1 must be numeric-compatible"))
 
 [<Test>]
-let ``input arguments must be writable`` () =
-    let analyzed =
-        analyzeProgram "10 INPUT 1\n"
+let ``input reads only into variables and prints other values`` () =
+    // Turbo prints any value that is not a variable as a prompt (Eval string_mask%, P 21862).
+    let prompt = analyzeProgram "10 INPUT 1;(2+3)\n"
+    Assert.That(prompt.Errors, Is.Empty)
 
-    Assert.That(analyzed.Errors, Has.Some.Contains("Built-in 'INPUT' argument 1 must be writable"))
+    let functionName = analyzeProgram "10 DEFine FuNction f\n20 RETurn 1\n30 END DEFine\n40 INPUT f\n"
+    Assert.That(functionName.Errors, Is.Not.Empty)
 
 [<Test>]
 let ``function return and call expressions propagate inferred string type`` () =

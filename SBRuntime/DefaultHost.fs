@@ -632,7 +632,9 @@ type private DefaultPrinterChannel(id: ChannelId, writer: string -> unit) =
         member _.Flush() = ()
         member _.Close() = ()
 
-type private DefaultScreenChannel(id: ChannelId, kind: ChannelKind, screenReader: ChannelId -> string option, writer: string -> unit, mirrorToWriter: bool, initialMode: ScreenModeInfo, config: ScreenChannelConfig option, buffer: ScreenBuffer, gate: obj) =
+/// mirrorToWriter sends the channel's text to writer as well as the screen; lineBreaksToWriter
+/// sends its NewLine too, for a terminal (DefaultHost.createConsole).
+type private DefaultScreenChannel(id: ChannelId, kind: ChannelKind, screenReader: ChannelId -> string option, writer: string -> unit, mirrorToWriter: bool, lineBreaksToWriter: bool, initialMode: ScreenModeInfo, config: ScreenChannelConfig option, buffer: ScreenBuffer, gate: obj) =
     let (ChannelId channelNumber) = id
     let mutable outerWindow = 0, 0, 0, 0
     let mutable window = 0, 0, 0, 0
@@ -889,7 +891,11 @@ type private DefaultScreenChannel(id: ChannelId, kind: ChannelKind, screenReader
             synchronized (fun () ->
                 clearTextBuffers()
                 cursor <- 0, 0)
-        member _.NewLine() = synchronized (fun () -> newline())
+        member _.NewLine() =
+            synchronized (fun () ->
+                newline()
+                if mirrorToWriter && lineBreaksToWriter then
+                    writer "\n")
         member _.SetWindow(width, height, x, y) =
             synchronized (fun () ->
                 outerWindow <- width, height, x, y
@@ -1087,7 +1093,7 @@ type private DefaultFileChannel(id: ChannelId, path: string, mode: FileOpenMode)
                 | Some streamWriter -> streamWriter.Dispose()
                 | None -> ()
 
-type private DefaultChannelManager(defaultChannels: IChannel list, screenReader: ChannelId -> string option, writer: string -> unit, currentMode: unit -> ScreenModeInfo, buffer: ScreenBuffer, gate: obj) as this =
+type private DefaultChannelManager(defaultChannels: IChannel list, screenReader: ChannelId -> string option, writer: string -> unit, mirrorScreens: bool, currentMode: unit -> ScreenModeInfo, buffer: ScreenBuffer, gate: obj) as this =
     let channels = Dictionary<ChannelId, IChannel>()
     let fixedChannels = HashSet<ChannelId>()
     let screenChannels = Dictionary<ChannelId, DefaultScreenChannel>()
@@ -1107,14 +1113,14 @@ type private DefaultChannelManager(defaultChannels: IChannel list, screenReader:
         if normalized.StartsWith("CON") then
             match ScreenDeviceStrings.tryParseScreenChannelConfig normalized with
             | Some config ->
-                let channel = DefaultScreenChannel(requestedId, ConsoleChannel, screenReader, writer, false, currentMode(), Some config, buffer, gate)
+                let channel = DefaultScreenChannel(requestedId, ConsoleChannel, screenReader, writer, mirrorScreens, mirrorScreens, currentMode(), Some config, buffer, gate)
                 Result.Ok(channel :> IChannel)
             | None ->
                 Result.Error(InvalidHostArgument $"Console device string '{name}' is invalid.")
         elif normalized.StartsWith("SCR") then
             match ScreenDeviceStrings.tryParseScreenChannelConfig normalized with
             | Some config ->
-                let channel = DefaultScreenChannel(requestedId, ScreenChannel, screenReader, writer, false, currentMode(), Some config, buffer, gate)
+                let channel = DefaultScreenChannel(requestedId, ScreenChannel, screenReader, writer, mirrorScreens, mirrorScreens, currentMode(), Some config, buffer, gate)
                 Result.Ok(channel :> IChannel)
             | None ->
                 Result.Error(InvalidHostArgument $"Screen device string '{name}' is invalid.")
@@ -1812,7 +1818,10 @@ type private NullFileSystem() =
         member _.Delete(_path) =
             Result.Error(UnsupportedHostOperation "File deletion is not implemented in DefaultHost.")
 
-type private DefaultRuntimeHost(options: DefaultHostOptions) =
+/// consoleWriter, when given, receives the text of every screen and console window as it is
+/// written, line breaks included, for a host whose screen is a terminal. Otherwise only #0's text
+/// goes to options.WriteLine.
+type private DefaultRuntimeHost(options: DefaultHostOptions, consoleWriter: (string -> unit) option) =
     let mutable currentMode = ScreenDefaults.supportedModes[0]
     let screenBuffer = ScreenBuffer(currentMode)
     let screenGate = obj ()
@@ -1823,14 +1832,18 @@ type private DefaultRuntimeHost(options: DefaultHostOptions) =
     let qlScreenSize = qlScreenRowBytes * qlScreenHeight
     let qlMode8LogicalWidth = 256
     let screenReader channelId = options.ReadScreenLine channelId
-    let channel0 = DefaultScreenChannel(ChannelId 0, ChannelKind.ConsoleChannel, screenReader, options.WriteLine, true, currentMode, None, screenBuffer, screenGate)
-    let channel1 = DefaultScreenChannel(ChannelId 1, ChannelKind.ScreenChannel, screenReader, options.WriteLine, false, currentMode, None, screenBuffer, screenGate)
-    let channel2 = DefaultScreenChannel(ChannelId 2, ChannelKind.ScreenChannel, screenReader, options.WriteLine, false, currentMode, None, screenBuffer, screenGate)
+    let screenWriter, mirrorScreens =
+        match consoleWriter with
+        | Some write -> write, true
+        | None -> options.WriteLine, false
+    let channel0 = DefaultScreenChannel(ChannelId 0, ChannelKind.ConsoleChannel, screenReader, screenWriter, true, mirrorScreens, currentMode, None, screenBuffer, screenGate)
+    let channel1 = DefaultScreenChannel(ChannelId 1, ChannelKind.ScreenChannel, screenReader, screenWriter, mirrorScreens, mirrorScreens, currentMode, None, screenBuffer, screenGate)
+    let channel2 = DefaultScreenChannel(ChannelId 2, ChannelKind.ScreenChannel, screenReader, screenWriter, mirrorScreens, mirrorScreens, currentMode, None, screenBuffer, screenGate)
     let channelManager =
         [ channel0 :> IChannel
           channel1 :> IChannel
           channel2 :> IChannel ]
-        |> fun defaults -> DefaultChannelManager(defaults, screenReader, options.WriteLine, (fun () -> currentMode), screenBuffer, screenGate)
+        |> fun defaults -> DefaultChannelManager(defaults, screenReader, screenWriter, mirrorScreens, (fun () -> currentMode), screenBuffer, screenGate)
     let graphics = DefaultGraphicsDevice(screenBuffer, screenGate) :> IGraphicsDevice
     let input = DefaultInputDevice(options.ReadLine, options.ReadKey, options.KeyAvailable, options.KeyRowState, options.FlushInput) :> IInputDevice
     let sound = NullSoundDevice() :> ISoundDevice
@@ -2122,8 +2135,13 @@ type private DefaultRuntimeHost(options: DefaultHostOptions) =
 
 module DefaultHost =
     let create options : IRuntimeHost =
-        DefaultRuntimeHost(options) :> IRuntimeHost
+        DefaultRuntimeHost(options, None) :> IRuntimeHost
+
+    /// A host for a terminal: the text of every window goes to write as it is printed, so PRINT
+    /// to #1 or #2 shows as well as #0. Graphics, colours and cursor positions are not shown.
+    let createConsole options (write: string -> unit) : IRuntimeHost =
+        DefaultRuntimeHost(options, Some write) :> IRuntimeHost
 
     let createWithDisplay options : IRuntimeHost * IDisplaySurface =
-        let host = DefaultRuntimeHost(options)
+        let host = DefaultRuntimeHost(options, None)
         (host :> IRuntimeHost), host.DisplaySurface

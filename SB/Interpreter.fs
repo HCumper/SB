@@ -37,6 +37,7 @@ type RuntimeErrorCode =
     | InvalidRestoreTarget
     | ReadPastData
     | EscapedReturn
+    | Overflow
 
 type RuntimeError = {
     Code: RuntimeErrorCode
@@ -79,9 +80,9 @@ type ExecutionResult = {
     Output: string list
 }
 
-let defaultRuntimeOptions =
-    { Host =
-        DefaultHost.create {
+/// The default host's input and output on the process console.
+let consoleHostOptions : DefaultHostOptions =
+        {
             ReadLine = fun () -> Console.ReadLine() |> Option.ofObj
             ReadScreenLine = fun _ -> Console.ReadLine() |> Option.ofObj
             FlushInput = fun () -> ()
@@ -106,6 +107,9 @@ let defaultRuntimeOptions =
             KeyRowState = fun _ -> 0
             WriteLine = Console.WriteLine
         }
+
+let defaultRuntimeOptions =
+    { Host = DefaultHost.create consoleHostOptions
       Random = QlRandom()
       Clock = fun () -> DateTime.UtcNow
       Sleeper = fun milliseconds -> System.Threading.Thread.Sleep(milliseconds)
@@ -135,6 +139,8 @@ type private RuntimeState = {
     CurrentLineNumber: int option
     NextLineNumber: int option
     ActiveErrorHandler: HirBlock option
+    // Turbo's second trap, WHEN_ERROR 1, tried before ActiveErrorHandler.
+    ActiveLevelOneHandler: HirBlock option
     LastError: ErrorInfo option
     InErrorHandler: bool
     ClockOffsetSeconds: int64
@@ -193,10 +199,12 @@ let private formatRuntimeErrorCode = function
     | InvalidRestoreTarget -> "InvalidRestoreTarget"
     | ReadPastData -> "ReadPastData"
     | EscapedReturn -> "EscapedReturn"
+    | Overflow -> "Overflow"
 
+/// The BASIC line, then the line and column in the file, as compile-time messages give them:
+/// "Runtime error [code] line 120 (5:3): ...".
 let private formatRuntimeErrorLocation = function
-    | Some { BasicLineNo = Some basicLineNo } -> $" at BASIC line {basicLineNo}"
-    | Some { EditorLineNo = editorLineNo; Column = column } -> $" at editor line {editorLineNo}, column {column}"
+    | Some position -> $" {describeSourcePosition position}"
     | None -> ""
 
 let private runtimeError code position detail =
@@ -225,6 +233,7 @@ let private qlErrorTable =
         InvalidRestoreTarget, (-21, "ERR_BL", "Bad line of Basic")
         ReadPastData, (-21, "ERR_BL", "Bad line of Basic")
         EscapedReturn, (-21, "ERR_BL", "Bad line of Basic")
+        Overflow, (-18, "ERR_OV", "Overflow")
     ]
 
 let private errorInfoFromRuntimeError state (error: RuntimeError) =
@@ -249,6 +258,7 @@ let private formatReportedError (errorInfo: ErrorInfo) =
 let private resetErrorProcessing state =
     { state with
         ActiveErrorHandler = None
+        ActiveLevelOneHandler = None
         LastError = None
         InErrorHandler = false }
 
@@ -396,6 +406,7 @@ let private printContinueSentinel = "\uE000PRINT_CONTINUE\uE000"
 let private printCommaSentinel = "\uE000PRINT_COMMA\uE000"
 let private printPlingSentinel = "\uE000PRINT_PLING\uE000"
 let private printToSentinel = "\uE000PRINT_TO\uE000"
+let private printNewlineSentinel = "\uE000PRINT_NEWLINE\uE000"
 
 let private formatOutputValue value = asString value
 
@@ -873,11 +884,13 @@ let rec private evalExpr state expr =
                 | BitwiseNot | IntegerNot -> IntValue(~~~(asInt value))
                 | UnaryUnknown _ -> value
             result, nextState)
-    | Binary(op, lhs, rhs, hirType, _) ->
+    | Binary(op, lhs, rhs, hirType, binaryPos) ->
         evalExpr state lhs
         |> Result.bind (fun (leftValue, leftState) ->
             evalExpr leftState rhs
-            |> Result.map (fun (rightValue, rightState) ->
+            |> Result.bind (fun (rightValue, rightState) ->
+                // DIV or MOD by zero is SuperBASIC's overflow error, which WHEN ERROR can trap.
+                let byZero = (op = IntegerDivide || op = Modulo) && asInt rightValue = 0
                 let compareNumbers cmp = if cmp (normalizeNumber leftValue) (normalizeNumber rightValue) then IntValue 1 else IntValue 0
                 let compareStrings cmp = if cmp (asString leftValue) (asString rightValue) then IntValue 1 else IntValue 0
                 let result =
@@ -888,6 +901,8 @@ let rec private evalExpr state expr =
                     | Divide -> FloatValue (normalizeNumber leftValue / normalizeNumber rightValue)
                     | Power -> FloatValue (Math.Pow(normalizeNumber leftValue, normalizeNumber rightValue))
                     | Concat -> StringValue (asString leftValue + asString rightValue)
+                    | IntegerDivide when byZero -> IntValue 0
+                    | Modulo when byZero -> IntValue 0
                     | IntegerDivide -> IntValue (asInt leftValue / asInt rightValue)
                     | Modulo -> IntValue (asInt leftValue % asInt rightValue)
                     | BitwiseAnd | IntegerAnd -> IntValue (asInt leftValue &&& asInt rightValue)
@@ -933,7 +948,8 @@ let rec private evalExpr state expr =
                     | Instr ->
                         IntValue((asString rightValue).IndexOf(asString leftValue, StringComparison.Ordinal) + 1)
                     | BinaryUnknown _ -> IntValue 0
-                result, rightState))
+                if byZero then runtimeError Overflow (Some binaryPos) "Overflow: DIV or MOD by zero."
+                else Result.Ok(result, rightState)))
     | CallFunc(symbolId, args, hirType, pos) ->
         match state.Program.Routines |> List.tryFind (fun (routine: HirRoutine) -> routine.Symbol = symbolId) with
         | Some routine ->
@@ -1241,12 +1257,46 @@ and private executeBuiltInCall state kind channel args targets pos =
                             else
                                 formatOutputValue
 
-                        args
-                        |> List.map (fun expr ->
-                            match evalExpr stateAfterChannel expr with
-                            | Result.Ok(value, _) -> promptFormatter value
-                            | Result.Error _ -> "")
-                        |> String.concat " "
+                        // Prompts are laid out by the PRINT markers among them (AstToHir.lowerInputArgs);
+                        // other prompts that meet are separated by a space, as before.
+                        let text = Text.StringBuilder()
+                        let mutable column = 0
+                        let mutable separate = false
+                        let append (piece: string) =
+                            text.Append(piece) |> ignore
+                            column <- column + piece.Length
+                        let rec layOut remaining =
+                            match remaining with
+                            | [] -> ()
+                            | Literal(ConstString marker, _, _) :: rest when marker = printContinueSentinel -> layOut rest
+                            | Literal(ConstString marker, _, _) :: rest when marker = printCommaSentinel ->
+                                append (System.String(' ', max 1 (((column / 8) + 1) * 8 - column)))
+                                separate <- false
+                                layOut rest
+                            | Literal(ConstString marker, _, _) :: rest when marker = printPlingSentinel ->
+                                if column > 0 then append " "
+                                separate <- false
+                                layOut rest
+                            | Literal(ConstString marker, _, _) :: rest when marker = printNewlineSentinel ->
+                                text.Append('\n') |> ignore
+                                column <- 0
+                                separate <- false
+                                layOut rest
+                            | Literal(ConstString marker, _, _) :: target :: rest when marker = printToSentinel ->
+                                match evalExpr stateAfterChannel target with
+                                | Result.Ok(value, _) when asInt value > column -> append (System.String(' ', asInt value - column))
+                                | _ -> ()
+                                separate <- false
+                                layOut rest
+                            | expr :: rest ->
+                                if separate then append " "
+                                match evalExpr stateAfterChannel expr with
+                                | Result.Ok(value, _) -> append (promptFormatter value)
+                                | Result.Error _ -> ()
+                                separate <- true
+                                layOut rest
+                        layOut args
+                        text.ToString()
                     writeOutputToChannel resolvedChannel promptText stateAfterChannel pos
 
             promptStateResult
@@ -1800,8 +1850,12 @@ and private executeBuiltInCall state kind channel args targets pos =
                     | [ desiredDate ] ->
                         let offset = int64 (asInt desiredDate) - qlSecondsFromDateTime (nextState.Options.Clock())
                         Result.Ok(Continue, { nextState with ClockOffsetSeconds = offset })
+                    | [ year; month; day; hours; minutes; seconds ] ->
+                        let desired = DateTime(asInt year, asInt month, asInt day, asInt hours, asInt minutes, asInt seconds, DateTimeKind.Utc)
+                        let offset = qlSecondsFromDateTime desired - qlSecondsFromDateTime (nextState.Options.Clock())
+                        Result.Ok(Continue, { nextState with ClockOffsetSeconds = offset })
                     | _ ->
-                        runtimeError BuiltInArityMismatch (Some pos) $"Built-in statement '{name}' expects one argument."))
+                        runtimeError BuiltInArityMismatch (Some pos) $"Built-in statement '{name}' expects one or six arguments."))
         | "SLUG" ->
             unsupportedChannel ()
             |> Result.bind (fun _ ->
@@ -2220,9 +2274,9 @@ and private executeStmt resolveLine gosubStack state stmt =
                 blockHasLineJump thenBlock
                 || (elseBlock |> Option.exists blockHasLineJump)
             | For(_, _, _, _, _, body, _)
-            | ForSequence(_, _, _, _, _, _, _, body, _)
+            | ForSequence(_, _, _, body, _)
             | Repeat(_, _, body, _)
-            | WhenError(body, _) -> blockHasLineJump body
+            | WhenError(_, body, _) -> blockHasLineJump body
             | _ -> false
 
         block |> List.exists stmtHasLineJump
@@ -2243,8 +2297,10 @@ and private executeStmt resolveLine gosubStack state stmt =
         executeBuiltInCall state kind channel args [] pos
     | Input(channel, prompts, targets, pos) ->
         executeBuiltInCall state BuiltInKind.Input channel prompts targets pos
-    | WhenError(body, _) ->
+    | WhenError(0, body, _) ->
         Result.Ok(Continue, { state with ActiveErrorHandler = Some body })
+    | WhenError(_, body, _) ->
+        Result.Ok(Continue, { state with ActiveLevelOneHandler = Some body })
     | If(condition, thenBlock, elseBlock, _) ->
         evalExpr state condition
         |> Result.bind (fun (value, nextState) ->
@@ -2284,68 +2340,46 @@ and private executeStmt resolveLine gosubStack state stmt =
                                 | _ -> Result.Ok(flow, bodyState))
                     iterate nextState (asInt startValue))
             | _ -> runtimeError InvalidForBounds (Some pos) "FOR requires start, end, and step values.")
-    | ForSequence(loopId, symbolId, prefixExprs, startExpr, endExpr, suffixExprs, stepExpr, body, pos) ->
-        let allExprs = prefixExprs @ [ startExpr; endExpr ] @ suffixExprs @ [ stepExpr ]
-        evalExprList state allExprs
+    | ForSequence(loopId, symbolId, items, body, pos) ->
+        // Every value of the list is evaluated before the first iteration.
+        evalExprList state (items |> List.collect forItemExprs)
         |> Result.bind (fun (values, nextState) ->
-            let prefixCount = prefixExprs.Length
-            let suffixCount = suffixExprs.Length
-            let expectedCount = prefixCount + suffixCount + 3
+            let rec regroup (items: HirForItem list) values =
+                match items, values with
+                | [], _ -> []
+                | ForValue _ :: rest, value :: tail -> Choice1Of2 value :: regroup rest tail
+                | ForRange _ :: rest, start :: finish :: step :: tail -> Choice2Of2(asInt start, asInt finish, asInt step) :: regroup rest tail
+                | _ -> []
+            let grouped = regroup items values
 
-            if values.Length <> expectedCount then
+            if grouped.Length <> items.Length then
                 runtimeError InvalidForBounds (Some pos) "FOR sequence requires discrete values, range bounds, and step values."
             else
-                let prefixValues = values |> List.take prefixCount
-                let startValue = values |> List.item prefixCount
-                let endValue = values |> List.item (prefixCount + 1)
-                let suffixValues = values |> List.skip (prefixCount + 2) |> List.take suffixCount
-                let stepValue = values |> List.last
-
                 requireCell nextState symbolId pos
                 |> Result.bind (fun cell ->
                     let executeCurrent currentState currentValue =
-                        cell.Value <- IntValue currentValue
+                        cell.Value <- currentValue
                         executeBlock resolveLine currentState body 0 gosubStack (fun state _ -> Result.Ok(Continue, state))
 
-                    let rec iterateDiscrete remaining currentState =
+                    // The values still to come: those of the remaining items, from the current one's next.
+                    let rec iterate remaining currentState =
+                        let following value rest =
+                            executeCurrent currentState value
+                            |> Result.bind (fun (flow, bodyState) ->
+                                match flow with
+                                | Continue -> iterate rest bodyState
+                                | NextLoop flowId when flowId = loopId -> iterate rest bodyState
+                                | ExitLoop flowId when flowId = loopId -> Result.Ok(Continue, bodyState)
+                                | _ -> Result.Ok(flow, bodyState))
                         match remaining with
                         | [] -> Result.Ok(Continue, currentState)
-                        | value :: tail ->
-                            executeCurrent currentState (asInt value)
-                            |> Result.bind (fun (flow, bodyState) ->
-                                match flow with
-                                | Continue -> iterateDiscrete tail bodyState
-                                | NextLoop flowId when flowId = loopId -> iterateDiscrete tail bodyState
-                                | ExitLoop flowId when flowId = loopId -> Result.Ok(Continue, bodyState)
-                                | _ -> Result.Ok(flow, bodyState))
+                        | Choice1Of2 value :: rest -> following (IntValue(asInt value)) rest
+                        | Choice2Of2(current, finish, step) :: rest ->
+                            let inRange = if step >= 0 then current <= finish else current >= finish
+                            if inRange then following (IntValue current) (Choice2Of2(current + step, finish, step) :: rest)
+                            else iterate rest currentState
 
-                    let rec iterateRange currentState currentValue =
-                        let step = asInt stepValue
-                        let shouldContinue =
-                            if step >= 0 then currentValue <= asInt endValue
-                            else currentValue >= asInt endValue
-
-                        if not shouldContinue then
-                            Result.Ok(Continue, currentState)
-                        else
-                            executeCurrent currentState currentValue
-                            |> Result.bind (fun (flow, bodyState) ->
-                                match flow with
-                                | Continue -> iterateRange bodyState (currentValue + step)
-                                | NextLoop flowId when flowId = loopId -> iterateRange bodyState (currentValue + step)
-                                | ExitLoop flowId when flowId = loopId -> Result.Ok(Continue, bodyState)
-                                | _ -> Result.Ok(flow, bodyState))
-
-                    iterateDiscrete prefixValues nextState
-                    |> Result.bind (fun (flowAfterPrefix, prefixState) ->
-                        match flowAfterPrefix with
-                        | Continue ->
-                            iterateRange prefixState (asInt startValue)
-                            |> Result.bind (fun (flowAfterRange, rangeState) ->
-                                match flowAfterRange with
-                                | Continue -> iterateDiscrete suffixValues rangeState
-                                | _ -> Result.Ok(flowAfterRange, rangeState))
-                        | _ -> Result.Ok(flowAfterPrefix, prefixState))))
+                    iterate grouped nextState))
     | Repeat(loopId, _, body, _) ->
         let rec iterate currentState =
             executeBlock resolveLine currentState body 0 gosubStack (fun state _ -> Result.Ok(Continue, state))
@@ -2426,51 +2460,67 @@ and private findNextLineNumber block pc inheritedNextLine =
     |> Option.orElse inheritedNextLine
 
 and private handleRuntimeError resolveLine block pc gosubStack state (error: RuntimeError) =
-    match state.ActiveErrorHandler, state.InErrorHandler with
-    | Some handler, false ->
-        let errorInfo = errorInfoFromRuntimeError state error
+    let runHandler handler (error: RuntimeError) state =
         let handlerState =
             { state with
-                LastError = Some errorInfo
+                LastError = Some(errorInfoFromRuntimeError state error)
                 InErrorHandler = true }
 
         executeBlock resolveLine handlerState handler 0 gosubStack (fun currentState _ -> Result.Ok(Continue, currentState))
-        |> Result.bind (fun (flow, finalState) ->
-            let resumedState = { finalState with InErrorHandler = false }
-            match flow with
-            | RetryError lineOpt ->
-                match lineOpt with
-                | Some lineNumber -> Result.Ok(JumpToLine lineNumber, resumedState)
-                | None ->
-                    executeBlock resolveLine resumedState block pc gosubStack (fun currentState _ -> Result.Ok(Continue, currentState))
-                    |> Result.map (fun (nestedFlow, nestedState) ->
-                        match nestedFlow with
-                        | Continue -> TransferredContinue, nestedState
-                        | _ -> nestedFlow, nestedState)
-            | ContinueError lineOpt ->
-                match lineOpt with
-                | Some lineNumber -> Result.Ok(JumpToLine lineNumber, resumedState)
-                | None ->
-                    executeBlock resolveLine resumedState block (pc + 1) gosubStack (fun currentState _ -> Result.Ok(Continue, currentState))
-                    |> Result.map (fun (nestedFlow, nestedState) ->
-                        match nestedFlow with
-                        | Continue -> TransferredContinue, nestedState
-                        | _ -> nestedFlow, nestedState)
-            | StopExecution diagnostic -> Result.Ok(StopExecution diagnostic, resumedState)
-            | JumpToLine _
-            | GosubToLine _
-            | ReturnFromRoutine _
-            | BareReturn
-            | ReplaceProgram _
-            | RestartProgram _
-            | ExitLoop _
-            | NextLoop _
-            | Continue
-            | TransferredContinue ->
-                runtimeError EscapedReturn error.Position "WHEN ERROR handler must exit with RETRY, CONTINUE, or STOP.")
-    | _ ->
-        let finalState = { state with LastError = Some(errorInfoFromRuntimeError state error) }
+        |> Result.map (fun (flow, finalState) -> flow, { finalState with InErrorHandler = false })
+
+    let resume flow resumedState =
+        match flow with
+        | RetryError lineOpt ->
+            match lineOpt with
+            | Some lineNumber -> Result.Ok(JumpToLine lineNumber, resumedState)
+            | None ->
+                executeBlock resolveLine resumedState block pc gosubStack (fun currentState _ -> Result.Ok(Continue, currentState))
+                |> Result.map (fun (nestedFlow, nestedState) ->
+                    match nestedFlow with
+                    | Continue -> TransferredContinue, nestedState
+                    | _ -> nestedFlow, nestedState)
+        | ContinueError lineOpt ->
+            match lineOpt with
+            | Some lineNumber -> Result.Ok(JumpToLine lineNumber, resumedState)
+            | None ->
+                executeBlock resolveLine resumedState block (pc + 1) gosubStack (fun currentState _ -> Result.Ok(Continue, currentState))
+                |> Result.map (fun (nestedFlow, nestedState) ->
+                    match nestedFlow with
+                    | Continue -> TransferredContinue, nestedState
+                    | _ -> nestedFlow, nestedState)
+        | StopExecution diagnostic -> Result.Ok(StopExecution diagnostic, resumedState)
+        | JumpToLine _
+        | GosubToLine _
+        | ReturnFromRoutine _
+        | BareReturn
+        | ReplaceProgram _
+        | RestartProgram _
+        | ExitLoop _
+        | NextLoop _
+        | Continue
+        | TransferredContinue ->
+            runtimeError EscapedReturn error.Position "WHEN ERROR handler must exit with RETRY, CONTINUE, or STOP."
+
+    let levelZero (error: RuntimeError) state =
+        match state.ActiveErrorHandler with
+        | Some handler -> runHandler handler error state |> Result.bind (fun (flow, resumedState) -> resume flow resumedState)
+        | None -> Result.Error error
+
+    if state.InErrorHandler then
         Result.Error error
+    else
+        match state.ActiveLevelOneHandler with
+        | Some handler ->
+            // Turbo's WHEN_ERROR 1 is tried first. Unless it RETRYs or STOPs, the error passes
+            // to the WHEN ERROR (level 0) handler: at END WHEN, at CONTINUE, or when the
+            // handler itself fails, when that error passes instead.
+            match runHandler handler error state with
+            | Result.Ok((RetryError _ | StopExecution _) as flow, resumedState) -> resume flow resumedState
+            | Result.Ok((Continue | TransferredContinue | ContinueError _), resumedState) -> levelZero error resumedState
+            | Result.Ok(flow, resumedState) -> resume flow resumedState
+            | Result.Error handlerError -> levelZero handlerError state
+        | None -> levelZero error state
 
 and private executeBlock resolveLine state block pc gosubStack kContinue =
     let mutable pending =
@@ -2621,9 +2671,9 @@ and private buildLineTargets rootBlock =
                         | None -> []
 
                     build thenBlock continueAfter @ elseTargets
-                | WhenError(handlerBlock, _) -> build handlerBlock continueAfter
+                | WhenError(_, handlerBlock, _) -> build handlerBlock continueAfter
                 | For(_, _, _, _, _, body, _)
-                | ForSequence(_, _, _, _, _, _, _, body, _)
+                | ForSequence(_, _, _, body, _)
                 | Repeat(_, _, body, _) ->
                     // A GOTO into a loop body must still complete through the loop's
                     // own control flow so falling off the end reiterates correctly.
@@ -2694,6 +2744,7 @@ let interpretProgramWithOptions options (program: HirProgram) =
           CurrentLineNumber = None
           NextLineNumber = None
           ActiveErrorHandler = None
+          ActiveLevelOneHandler = None
           LastError = None
           InErrorHandler = false
           ClockOffsetSeconds = 0L

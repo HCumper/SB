@@ -307,16 +307,15 @@ let ``generateCFromHir emits sequence for dispatch`` () =
           DataEntries = []
           RestorePoints = []
           Main =
-            [ ForSequence(LoopId 0, counterSymbol, [ literalInt 1; literalInt 2 ], literalInt 5, literalInt 6, [ literalInt 9 ], literalInt 1, [ Next(LoopId 0, pos) ], pos) ] }
+            [ ForSequence(LoopId 0, counterSymbol, [ ForValue(literalInt 1); ForValue(literalInt 2); ForRange(literalInt 5, literalInt 6, literalInt 1); ForValue(literalInt 9) ], [ Next(LoopId 0, pos) ], pos) ] }
 
     let generated = generateCFromHir "sequence_loop_program" program
 
-    Assert.That(generated, Does.Contain("Value loop_0_prefix_values[] = { make_int(1), make_int(2) };"))
-    Assert.That(generated, Does.Contain("int loop_0_phase = 0;"))
+    Assert.That(generated, Does.Contain("Value loop_0_values[] = { make_int(1), make_int(2), make_int(5), make_int(6), make_int(1), make_int(9) };"))
+    Assert.That(generated, Does.Contain("static const int loop_0_widths[] = { 1, 1, 3, 1 };"))
     Assert.That(generated, Does.Contain("loop_0_dispatch: ;"))
-    Assert.That(generated, Does.Contain("(&v0_COUNTER)->value = loop_0_prefix_values[loop_0_prefix_index++];"))
+    Assert.That(generated, Does.Contain("(&v0_COUNTER)->value = loop_0_values[loop_0_offset++];"))
     Assert.That(generated, Does.Contain("(&v0_COUNTER)->value = make_int(loop_0_range_index);"))
-    Assert.That(generated, Does.Contain("Value loop_0_suffix_values[] = { make_int(9) };"))
     Assert.That(generated, Does.Contain("goto loop_0_body;"))
     Assert.That(generated, Does.Not.Contain("Sequence FOR loops are not supported by the generated C backend yet."))
 
@@ -331,7 +330,7 @@ let ``generateCFromHir emits when error handler dispatch when needed`` () =
           DataEntries = []
           RestorePoints = []
           Main =
-            [ WhenError([ BuiltInCall(NamedBuiltIn "CONTINUE", None, [], pos) ], pos)
+            [ WhenError(0, [ BuiltInCall(NamedBuiltIn "CONTINUE", None, [], pos) ], pos)
               LineNumber(100, pos)
               BuiltInCall(NamedBuiltIn "POKE_W", None, [ literalInt -1; literalInt 1 ], pos)
               Return(None, pos) ] }

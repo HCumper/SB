@@ -183,7 +183,7 @@ let assertCompleted (worker: Thread) getResult (expectedOutput: string) (failure
 
 let runEarlyPromptCapture (channelId: int) (promptText: string) (submittedText: string) =
     let harness = createAvaloniaHarness ()
-    let ast = parseAstFromSource $"10 INPUT#{channelId},\"{promptText}\",a$\n20 PRINT a$\n"
+    let ast = parseAstFromSource $"10 INPUT#{channelId},\"{promptText}\";a$\n20 PRINT a$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     let initialText = submittedText.Substring(0, 1)
@@ -205,7 +205,7 @@ let runEarlyPromptCapture (channelId: int) (promptText: string) (submittedText: 
 
 let runSequentialPromptScenario (channelId: int) =
     let harness = createAvaloniaHarness ()
-    let ast = parseAstFromSource $"10 INPUT#{channelId},\"First\",a$\n20 INPUT#{channelId},\"Second\",b$\n30 PRINT a$&\":\"&b$\n"
+    let ast = parseAstFromSource $"10 INPUT#{channelId},\"First\";a$\n20 INPUT#{channelId},\"Second\";b$\n30 PRINT a$&\":\"&b$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneText harness channelId "First" 3000, Is.True, $"Timed out waiting for the first channel #{channelId} prompt.")
@@ -230,7 +230,7 @@ let runSequentialPromptScenario (channelId: int) =
 let runRepeatedPromptIterations (channelId: int) (iterations: int) =
     for iteration in 1 .. iterations do
         let harness = createAvaloniaHarness ()
-        let ast = parseAstFromSource $"10 INPUT#{channelId},\"Prompt\",a$\n20 PRINT a$\n"
+        let ast = parseAstFromSource $"10 INPUT#{channelId},\"Prompt\";a$\n20 PRINT a$\n"
         let worker, getResult = runProgramAsync harness.Host ast
 
         sendText harness "A"
@@ -246,7 +246,7 @@ let runRepeatedPromptIterations (channelId: int) (iterations: int) =
 
 let runQueuedSequentialPromptScenario (channelId: int) =
     let harness = createScriptedDisplayHarness ()
-    let ast = parseAstFromSource $"10 INPUT#{channelId},\"First\",a$\n20 INPUT#{channelId},\"Second\",b$\n30 PRINT a$&\":\"&b$\n"
+    let ast = parseAstFromSource $"10 INPUT#{channelId},\"First\";a$\n20 INPUT#{channelId},\"Second\";b$\n30 PRINT a$&\":\"&b$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneTextInDisplay harness.Display channelId "First" 3000, Is.True, $"Timed out waiting for the first scripted channel #{channelId} prompt.")
@@ -259,7 +259,7 @@ let runQueuedSequentialPromptScenario (channelId: int) =
 
 let runQueuedPromptSubmissionScenario (channelId: int) (promptText: string) (submittedText: string) =
     let harness = createScriptedDisplayHarness ()
-    let ast = parseAstFromSource $"10 INPUT#{channelId},\"{promptText}\",a$\n20 PRINT a$\n"
+    let ast = parseAstFromSource $"10 INPUT#{channelId},\"{promptText}\";a$\n20 PRINT a$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneTextInDisplay harness.Display channelId promptText 3000, Is.True, $"Timed out waiting for scripted channel #{channelId} prompt.")
@@ -270,7 +270,7 @@ let runQueuedPromptSubmissionScenario (channelId: int) (promptText: string) (sub
 
 let runQueuedImplicitPromptSubmissionScenario (promptText: string) (submittedText: string) =
     let harness = createScriptedDisplayHarness ()
-    let ast = parseAstFromSource $"10 INPUT \"{promptText}\",a$\n20 PRINT a$\n"
+    let ast = parseAstFromSource $"10 INPUT \"{promptText}\";a$\n20 PRINT a$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneTextInDisplay harness.Display 1 promptText 3000, Is.True, "Timed out waiting for scripted implicit prompt on channel #1.")
@@ -283,7 +283,7 @@ let runQueuedPromptSubmissionPrequeuedScenario (channelId: int) (promptText: str
     let harness = createScriptedDisplayHarness ()
     harness.EnqueueScreenLine channelId submittedText
 
-    let ast = parseAstFromSource $"10 INPUT#{channelId},\"{promptText}\",a$\n20 PRINT a$\n"
+    let ast = parseAstFromSource $"10 INPUT#{channelId},\"{promptText}\";a$\n20 PRINT a$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneTextInDisplay harness.Display channelId promptText 3000, Is.True, $"Timed out waiting for scripted prequeued channel #{channelId} prompt.")
@@ -292,7 +292,7 @@ let runQueuedPromptSubmissionPrequeuedScenario (channelId: int) (promptText: str
 
 let runQueuedFlushScenario (channelId: int) =
     let harness = createScriptedDisplayHarness ()
-    let ast = parseAstFromSource $"10 INPUT#{channelId},\"Prompt\",a$\n20 PRINT a$\n"
+    let ast = parseAstFromSource $"10 INPUT#{channelId},\"Prompt\";a$\n20 PRINT a$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneTextInDisplay harness.Display channelId "Prompt" 3000, Is.True, $"Timed out waiting for scripted channel #{channelId} prompt.")
@@ -307,7 +307,7 @@ let runQueuedFlushScenario (channelId: int) =
 
 let runQueuedBuiltInFlushScenario () =
     let harness = createScriptedDisplayHarness ()
-    let ast = parseAstFromSource "10 FLUSH\n20 INPUT \"WHICH LEVEL?\",level\n30 PRINT level\n"
+    let ast = parseAstFromSource "10 FLUSH\n20 INPUT \"WHICH LEVEL?\";level\n30 PRINT level\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneTextInDisplay harness.Display 1 "WHICH LEVEL?" 3000, Is.True, "Timed out waiting for scripted prompt after FLUSH.")
@@ -320,7 +320,7 @@ let runQueuedBuiltInFlushScenario () =
 
 let runQueuedExplicitScreenChannelScenario () =
     let harness = createScriptedDisplayHarness ()
-    let ast = parseAstFromSource "10 INPUT#1,\"LEVEL?\",level\n20 PRINT level\n"
+    let ast = parseAstFromSource "10 INPUT#1,\"LEVEL?\";level\n20 PRINT level\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneTextInDisplay harness.Display 1 "LEVEL?" 3000, Is.True, "Timed out waiting for scripted explicit screen-channel prompt.")
@@ -331,7 +331,7 @@ let runQueuedExplicitScreenChannelScenario () =
 
 let runQueuedPositionedPromptScenario () =
     let harness = createScriptedDisplayHarness ()
-    let ast = parseAstFromSource "10 AT#0,3,5:INPUT#0,\"Angle\",a$\n20 PRINT a$\n"
+    let ast = parseAstFromSource "10 AT#0,3,5:INPUT#0,\"Angle\";a$\n20 PRINT a$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneTextInDisplay harness.Display 0 "Angle" 3000, Is.True, "Timed out waiting for scripted positioned channel #0 prompt.")
@@ -345,7 +345,7 @@ let runQueuedPositionedPromptScenario () =
 let runQueuedRepeatedPromptIterations (channelId: int) (iterations: int) =
     for iteration in 1 .. iterations do
         let harness = createScriptedDisplayHarness ()
-        let ast = parseAstFromSource $"10 INPUT#{channelId},\"Prompt\",a$\n20 PRINT a$\n"
+        let ast = parseAstFromSource $"10 INPUT#{channelId},\"Prompt\";a$\n20 PRINT a$\n"
         let worker, getResult = runProgramAsync harness.Host ast
 
         Assert.That(waitForPaneTextInDisplay harness.Display channelId "Prompt" 3000, Is.True, $"Timed out waiting for scripted channel #{channelId} prompt on iteration {iteration}.")

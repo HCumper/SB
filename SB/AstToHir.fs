@@ -199,12 +199,12 @@ and private bindLoopCounterStmt (counterName: string) (symbolId: SymbolId) stmt 
         If(bindLoopCounterExpr counterName symbolId condition, bindLoopCounterBlock counterName symbolId thenBlock, elseBlock |> Option.map (bindLoopCounterBlock counterName symbolId), pos)
     | For(loopId, innerSymbolId, startExpr, endExpr, stepExpr, body, pos) ->
         For(loopId, innerSymbolId, bindLoopCounterExpr counterName symbolId startExpr, bindLoopCounterExpr counterName symbolId endExpr, bindLoopCounterExpr counterName symbolId stepExpr, body, pos)
-    | ForSequence(loopId, innerSymbolId, prefixExprs, startExpr, endExpr, suffixExprs, stepExpr, body, pos) ->
-        ForSequence(loopId, innerSymbolId, prefixExprs |> List.map (bindLoopCounterExpr counterName symbolId), bindLoopCounterExpr counterName symbolId startExpr, bindLoopCounterExpr counterName symbolId endExpr, suffixExprs |> List.map (bindLoopCounterExpr counterName symbolId), bindLoopCounterExpr counterName symbolId stepExpr, body, pos)
+    | ForSequence(loopId, innerSymbolId, items, body, pos) ->
+        ForSequence(loopId, innerSymbolId, items |> List.map (mapForItem (bindLoopCounterExpr counterName symbolId)), body, pos)
     | Repeat(loopId, loopName, body, pos) ->
         Repeat(loopId, loopName, bindLoopCounterBlock counterName symbolId body, pos)
-    | WhenError(body, pos) ->
-        WhenError(bindLoopCounterBlock counterName symbolId body, pos)
+    | WhenError(trapLevel, body, pos) ->
+        WhenError(trapLevel, bindLoopCounterBlock counterName symbolId body, pos)
     | Goto(target, pos) ->
         Goto(bindLoopCounterExpr counterName symbolId target, pos)
     | OnGoto(selector, targets, pos) ->
@@ -345,6 +345,19 @@ let private endsWithSlice (args: Expr list) =
         | _ -> false)
 
 let private sliceIndexes (args: Expr list) = List.take (args.Length - 1) args
+
+/// The arguments of a call to one of the program's own routines, one for each parameter: a missing
+/// one is left out, as in PROC a,,b, and extra ones are dropped unevaluated (see validateCallArity).
+let private fitRoutineArgs ctx name pos (args: Expr list) =
+    let parameterCount =
+        match tryResolveSymbol ctx.CurrentScope name ctx.State.SymTab with
+        | Some(_, ProcedureSym symbol) -> Some symbol.Parameters.Length
+        | Some(_, FunctionSym symbol) -> Some symbol.Parameters.Length
+        | _ -> None
+    match parameterCount with
+    | Some count when args.Length > count -> List.take count args
+    | Some count when args.Length < count -> args @ List.replicate (count - args.Length) (mkIdentifier pos "")
+    | _ -> args
 
 let private makeBuiltInFunctionCall ctx pos name hirType args =
     requireSymbolIdForName ctx ctx.CurrentScope name pos
@@ -595,7 +608,7 @@ let rec private lowerExpr ctx expr =
         // Only a resident function is told which separators its arguments had.
         let args =
             match tryLookupResolvedSymbol ctx expr with
-            | Some(FunctionSym _) -> withoutArgumentSeparators args
+            | Some(FunctionSym _) -> routineArguments args |> fitRoutineArgs ctx name pos
             | _ -> args
         match getRecordedResolvedSymbol ctx expr with
         | _ when shouldLowerDynamicStorage ctx expr name ->
@@ -714,6 +727,13 @@ let rec private lowerExpr ctx expr =
     | SliceRange(_, pos, lhs, rhs) ->
         zip (getRecordedExprType ctx expr) (zip (lowerExpr ctx lhs) (lowerExpr ctx rhs))
         |> map (fun (hirType, (left, right)) -> Binary(HirBinaryOp.SliceRange, left, right, hirType, pos))
+    | BinaryExpr(_, pos, op, text, index) when op = literalSliceOperator ->
+        lowerExpr ctx text
+        |> bind (fun baseExpr ->
+            match index with
+            | SliceRange(_, _, startExpr, endExpr) ->
+                lowerStringSliceFromBase ctx pos baseExpr startExpr (if isEmptyIdentifier endExpr then None else Some endExpr)
+            | position -> lowerStringSliceFromBase ctx pos baseExpr position (Some position))
     | BinaryExpr(_, pos, op, lhs, rhs) ->
         zip (getRecordedExprType ctx expr) (zip (lowerExpr ctx lhs) (lowerExpr ctx rhs))
         |> map (fun (hirType, (left, right)) -> Binary(lowerBinaryOp op, left, right, hirType, pos))
@@ -729,7 +749,8 @@ and private lowerElementSlice ctx pos baseExpr (args: Expr list) =
     | _ -> unsupported ctx pos "an array slice without a TO range"
 
 and private lowerStringSliceFromBase ctx pos baseExpr startExpr endExprOpt =
-    lowerExpr ctx startExpr
+    // A slice without a start, a$( TO 3), starts at the first character.
+    (if isEmptyIdentifier startExpr then ok (Literal(ConstInt 1, HirType.Int, pos)) else lowerExpr ctx startExpr)
     |> bind (fun loweredStart ->
         let one = Literal(ConstInt 1, HirType.Int, pos)
         match endExprOpt with
@@ -800,6 +821,10 @@ and private canLowerAsTarget ctx expr =
 
 and private lowerCallArg ctx expr =
     match expr, tryLookupResolvedSymbol ctx expr with
+    // A slice, such as dt$(1 TO 4) or a$(2, 3 TO), is a value: it has no storage of its own to
+    // pass by reference, and SuperBASIC passes it as an expression.
+    | PostfixName(_, _, _, Some args), _ when args |> List.exists (function SliceRange _ -> true | _ -> false) ->
+        lowerExpr ctx expr |> map ValueArg
     | (Identifier(_, pos, name) | PostfixName(_, pos, name, None)), Some(VariableSym _ | ParameterSym _) ->
         zip (getRecordedExprType ctx expr) (requireSymbolIdForExpr ctx expr name pos)
         |> map (fun (hirType, symbolId) -> RefArg(WriteVar(symbolId, hirType, pos)))
@@ -827,20 +852,79 @@ and private lowerFunctionCallArg ctx expr =
 let private lowerCallArgList ctx exprs =
     exprs |> List.map (lowerCallArg ctx) |> collectResults
 
-let private lowerInputArgs ctx pos args =
-    let rec loop prompts targets inTargetPhase remaining =
+/// INPUT lays out its prompts as PRINT does (Decode_Print_Input, P 21746-21874): after a prompt,
+/// ',' moves to the next zone, '!' gives a space, '\' a new line and ';' nothing. A prompt may also
+/// follow a variable, as in INPUT "Name";n$,"Age";a. Each run of prompts and the variables after
+/// them is one Input statement, with the PRINT markers among its prompts; a run that is not the
+/// last, or that ends with a separator, ends with PRINT_CONTINUE, which keeps the cursor on the
+/// line. Variables separated by ',' or ';' stay in one run, as before. Prompts after the last
+/// variable are printed. The result is each run's prompts and variables, and whether it only prints.
+let private lowerInputArgs ctx pos (args: Expr list) =
+    let marker text = Literal(ConstString $"\uE000{text}\uE000", HirType.String, pos)
+    let layout separator =
+        match separator with
+        | Some "," -> [ marker "PRINT_COMMA" ]
+        | Some "!" -> [ marker "PRINT_PLING" ]
+        | Some "\\" -> [ marker "PRINT_NEWLINE" ]
+        | _ -> []
+    // Each argument with the separator after it. A comma between two arguments has no mark.
+    let items =
+        args
+        |> List.mapi (fun index arg ->
+            match arg with
+            | FollowedBySeparator(inner, separator) -> inner, Some separator
+            | other -> other, (if index < args.Length - 1 then Some "," else None))
+    let finishRun (prompts, targets) = List.rev prompts, List.rev targets
+    // afterTarget is the separator after the run's last variable, which lays out a prompt after it.
+    let rec loop runs prompts targets afterTarget remaining =
         match remaining with
-        | [] -> ok (List.rev prompts, List.rev targets)
-        | expr :: tail when canLowerAsTarget ctx expr ->
+        | [] -> ok (List.rev ((prompts, targets) :: runs) |> List.map finishRun)
+        | (expr, separator) :: tail when isOmittedArgument expr ->
+            loop runs (List.rev (layout separator) @ prompts) targets afterTarget tail
+        | (expr, separator) :: tail when canLowerAsTarget ctx expr ->
             lowerTarget ctx expr
-            |> bind (fun loweredTarget -> loop prompts (loweredTarget :: targets) true tail)
-        | expr :: tail when not inTargetPhase ->
-            lowerExpr ctx expr
-            |> bind (fun loweredPrompt -> loop (loweredPrompt :: prompts) targets false tail)
-        | expr :: _ ->
-            fail ctx.CurrentScope (Some(exprPosition expr)) "INPUT prompt expressions must appear before writable targets."
+            |> bind (fun loweredTarget ->
+                match separator with
+                // '\' or '!' after a variable lays out what follows it, so a new run starts.
+                | Some("\\" | "!") ->
+                    loop ((prompts, loweredTarget :: targets) :: runs) (List.rev (layout separator)) [] None tail
+                | _ -> loop runs prompts (loweredTarget :: targets) separator tail)
+        | (expr, separator) :: tail ->
+            // A prompt, or TO n, which moves to column n as in PRINT: INPUT #5,TO 8;"Name";n$.
+            let promptItems =
+                match expr with
+                | SliceRange(_, _, start, column) ->
+                    lowerExpr ctx column
+                    |> bind (fun loweredColumn ->
+                        let toColumn = [ marker "PRINT_TO"; loweredColumn ]
+                        if isOmittedArgument start then ok toColumn
+                        else lowerExpr ctx start |> map (fun loweredStart -> loweredStart :: toColumn))
+                | _ -> lowerExpr ctx expr |> map List.singleton
+            promptItems
+            |> bind (fun loweredPrompt ->
+                let promptAndLayout = List.rev (loweredPrompt @ layout separator)
+                if targets.IsEmpty then loop runs (promptAndLayout @ prompts) targets None tail
+                else loop ((prompts, targets) :: runs) (promptAndLayout @ List.rev (layout afterTarget)) [] None tail)
+    let endsWithSeparator =
+        match List.tryLast items with
+        | Some(_, Some _) -> true
+        | _ -> false
+    loop [] [] [] None items
+    |> map (fun runs ->
+        let runs = runs |> List.filter (fun (prompts, targets) -> not (prompts.IsEmpty && targets.IsEmpty))
+        let runs = if runs.IsEmpty then [ [], [] ] else runs
+        runs
+        |> List.mapi (fun index (prompts, targets) ->
+            let isLast = index = runs.Length - 1
+            let prompts = if not isLast || endsWithSeparator then prompts @ [ marker "PRINT_CONTINUE" ] else prompts
+            prompts, targets, (targets.IsEmpty && runs.Length > 1)))
 
-    loop [] [] false args
+/// The statements of an INPUT (see lowerInputArgs).
+let private inputStatements channel pos runs =
+    runs
+    |> List.map (fun (prompts, targets, printOnly) ->
+        if printOnly then BuiltInCall(BuiltInKind.Print, channel, prompts, pos)
+        else Input(channel, prompts, targets, pos))
 
 let rec private lowerStmt ctx stmt =
     // DIM and LOCal bounds become Dim statements where they stand (see HIR.Dim). A name with no
@@ -879,14 +963,13 @@ let rec private lowerStmt ctx stmt =
         |> map (fun (loweredSelector, loweredTargets) -> [ OnGosub(loweredSelector, loweredTargets, pos) ])
     | ProcedureCall(pos, name, args) ->
         if normalizeIdentifier name = "INPUT" then
-            lowerInputArgs ctx pos args
-            |> map (fun (prompts, loweredTargets) -> [ Input(None, prompts, loweredTargets, pos) ])
+            lowerInputArgs ctx pos args |> map (inputStatements None pos)
         else
             if lowersToBuiltInCall ctx name then
                 lowerExprList ctx args
                 |> map (fun loweredArgs -> [ BuiltInCall(lowerBuiltInKind name, None, loweredArgs, pos) ])
             else
-                lowerCallArgList ctx args
+                lowerCallArgList ctx (fitRoutineArgs ctx name pos args)
                 |> bind (fun loweredArgs ->
                     requireSymbolIdForName ctx ctx.CurrentScope name pos
                     |> map (fun symbolId -> [ ProcCall(symbolId, None, loweredArgs, pos) ]))
@@ -894,8 +977,7 @@ let rec private lowerStmt ctx stmt =
         lowerExpr ctx channel
         |> bind (fun loweredChannel ->
             if normalizeIdentifier name = "INPUT" then
-                lowerInputArgs ctx pos args
-                |> map (fun (prompts, loweredTargets) -> [ Input(Some(ExplicitChannel loweredChannel), prompts, loweredTargets, pos) ])
+                lowerInputArgs ctx pos args |> map (inputStatements (Some(ExplicitChannel loweredChannel)) pos)
             elif lowersToBuiltInCall ctx name then
                 lowerExprList ctx args
                 |> map (fun loweredArgs -> [ BuiltInCall(lowerBuiltInKind name, Some(ExplicitChannel loweredChannel), loweredArgs, pos) ])
@@ -908,8 +990,7 @@ let rec private lowerStmt ctx stmt =
         lowerExpr ctx channel
         |> bind (fun loweredChannel ->
             if normalizeIdentifier name = "INPUT" then
-                lowerInputArgs ctx pos args
-                |> map (fun (prompts, loweredTargets) -> [ Input(Some(ImplicitChannel loweredChannel), prompts, loweredTargets, pos) ])
+                lowerInputArgs ctx pos args |> map (inputStatements (Some(ImplicitChannel loweredChannel)) pos)
             elif lowersToBuiltInCall ctx name then
                 lowerExprList ctx args
                 |> map (fun loweredArgs -> [ BuiltInCall(lowerBuiltInKind name, Some(ImplicitChannel loweredChannel), loweredArgs, pos) ])
@@ -921,28 +1002,29 @@ let rec private lowerStmt ctx stmt =
     | ForStmt(pos, name, prefixExprs, startExpr, endExpr, suffixExprs, stepExpr, body, _) ->
         let loopId = nextLoopId ctx
         let loopCtx = withLoop ctx (NamedLoop name) loopId
-        let loweredStep =
-            match stepExpr with
-            | Some expr -> lowerExpr ctx expr
-            | None -> ok (Literal(HirConst.ConstInt 1, HirType.Int, pos))
+        let lowerItem item =
+            match item with
+            | ForListValue value -> lowerExpr ctx value |> map ForValue
+            | ForListRange(start, finish, step) ->
+                let loweredStep =
+                    match step with
+                    | Some expr -> lowerExpr ctx expr
+                    | None -> ok (Literal(HirConst.ConstInt 1, HirType.Int, pos))
+                zip (zip (lowerExpr ctx start) (lowerExpr ctx finish)) loweredStep |> map (fun ((a, b), c) -> ForRange(a, b, c))
 
-        zip (zip (zip (lowerExprList ctx prefixExprs) (lowerExpr ctx startExpr)) (zip (lowerExpr ctx endExpr) (lowerExprList ctx suffixExprs))) loweredStep
-        |> bind (fun ((((loweredPrefix, loweredStart), (loweredEnd, loweredSuffix))), loweredStepExpr) ->
+        forListItems prefixExprs startExpr endExpr suffixExprs stepExpr
+        |> List.map lowerItem
+        |> collectResults
+        |> bind (fun loweredItems ->
             lowerBlock loopCtx body
             |> bind (fun loweredBody ->
                 requireSymbolIdForName ctx ctx.CurrentScope name pos
-                    |> map (fun symbolId ->
-                        let boundPrefix = loweredPrefix |> List.map (bindLoopCounterExpr name symbolId)
-                        let boundStart = bindLoopCounterExpr name symbolId loweredStart
-                        let boundEnd = bindLoopCounterExpr name symbolId loweredEnd
-                        let boundSuffix = loweredSuffix |> List.map (bindLoopCounterExpr name symbolId)
-                        let boundStep = bindLoopCounterExpr name symbolId loweredStepExpr
-                        let boundBody = bindLoopCounterBlock name symbolId loweredBody
-
-                        if List.isEmpty boundPrefix && List.isEmpty boundSuffix then
-                            [ For(loopId, symbolId, boundStart, boundEnd, boundStep, boundBody, pos) ]
-                        else
-                            [ ForSequence(loopId, symbolId, boundPrefix, boundStart, boundEnd, boundSuffix, boundStep, boundBody, pos) ])))
+                |> map (fun symbolId ->
+                    let boundItems = loweredItems |> List.map (mapForItem (bindLoopCounterExpr name symbolId))
+                    let boundBody = bindLoopCounterBlock name symbolId loweredBody
+                    match boundItems with
+                    | [ ForRange(start, finish, step) ] -> [ For(loopId, symbolId, start, finish, step, boundBody, pos) ]
+                    | _ -> [ ForSequence(loopId, symbolId, boundItems, boundBody, pos) ])))
     | RepeatStmt(pos, label, body, _) ->
         let loopName = lowerLoopName label
         let loopId = nextLoopId ctx
@@ -984,7 +1066,7 @@ let rec private lowerStmt ctx stmt =
             let ranges = loweredClauses |> List.collect (fun clause -> clause.Ranges)
             let prefix, saved = captureSelector ctx pos loweredSelector ranges
             lowerSelectClauses saved loweredClauses |> map (fun body -> prefix @ body))
-    | WhenStmt(pos, condition, body) ->
+    | WhenStmt(pos, condition, body, trapLevel) ->
         let loweredCondition =
             match condition with
             | Some expr -> lowerExpr ctx expr |> map Some
@@ -994,7 +1076,7 @@ let rec private lowerStmt ctx stmt =
         |> map (fun (loweredConditionExpr, loweredBody) ->
             match loweredConditionExpr with
             | Some cond -> [ If(cond, loweredBody, None, pos) ]
-            | None -> [ WhenError(loweredBody, pos) ])
+            | None -> [ WhenError(trapLevel, loweredBody, pos) ])
     | ReturnStmt(pos, value) ->
         match value with
         | Some expr -> lowerExpr ctx expr |> map (fun lowered -> [ Return(Some lowered, pos) ])
@@ -1194,7 +1276,7 @@ let private collectDataItems ctx lines =
                     | Some block -> collectBlock nextState block
                     | None -> ok nextState))
                 (ok (slotIndex, entries, restorePoints))
-        | WhenStmt(_, _, body) ->
+        | WhenStmt(_, _, body, _) ->
             collectLines (slotIndex, entries, restorePoints) body
         | _ -> ok (slotIndex, entries, restorePoints)
 
@@ -1224,16 +1306,30 @@ let lowerToHir (state: ProcessingState) : Result<HirProgram, LoweringError list>
 
     let (Program(_, lines)) = state.Ast
 
-    let topLevelStatements =
-        lines
-        |> List.collect (fun (Line(_, _, stmts)) -> stmts)
+    // A routine may be defined among a block's lines, as in REPeat ... DEFine ... END DEFine ...
+    // END REPeat: SuperBASIC skips over the definition when it runs the block, so it is a
+    // routine of the program like any other. Statement lowering leaves it out of the block.
+    let rec routineDefinitions (stmts: Stmt list) =
+        stmts
+        |> List.collect (function
+            | ProcedureDef _
+            | FunctionDef _ as stmt -> [ stmt ]
+            | ForStmt(_, _, _, _, _, _, _, body, _)
+            | RepeatStmt(_, _, body, _) -> blockRoutineDefinitions body
+            | IfStmt(_, _, thenBlock, elseBlock) ->
+                blockRoutineDefinitions thenBlock @ (elseBlock |> Option.map blockRoutineDefinitions |> Option.defaultValue [])
+            | SelectStmt(_, _, clauses) ->
+                clauses |> List.collect (fun (SelectClause(_, _, _, body)) -> body |> Option.map blockRoutineDefinitions |> Option.defaultValue [])
+            | WhenStmt(_, _, body, _) -> lineRoutineDefinitions body
+            | _ -> [])
+    and blockRoutineDefinitions block =
+        match block with
+        | StatementBlock stmts -> routineDefinitions stmts
+        | LineBlock body -> lineRoutineDefinitions body
+    and lineRoutineDefinitions body = body |> List.collect (fun (Line(_, _, stmts)) -> routineDefinitions stmts)
 
     let routines =
-        topLevelStatements
-        |> List.choose (function
-            | ProcedureDef _ as stmt -> Some stmt
-            | FunctionDef _ as stmt -> Some stmt
-            | _ -> None)
+        lineRoutineDefinitions lines
         |> List.map (lowerRoutine symbolIds nextGeneratedId state)
         |> collectResults
 

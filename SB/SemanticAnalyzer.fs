@@ -57,8 +57,13 @@ let private validateLoopControl name pos (state: ProcessingState) =
     else
         appendDiagnostic SemanticDiagnosticCode.InvalidLoopControl (if normalized = "" then None else Some name) (Some pos) $"Loop control target '{name}' is not active at {pos.EditorLineNo}:{pos.Column}" state
 
-let private validateClosingName construct openingName closingName pos (state: ProcessingState) =
+let private validateClosingName construct openingName closingName (closingLine: int option) pos (state: ProcessingState) =
     match closingName with
+    // Turbo ignores the name after END DEFine (P 22886), so a different one is only a warning. Its
+    // position is the DEFine's, so the message names the END DEFine's line.
+    | Some specified when construct = "routine" && normalizeIdentifier specified <> normalizeIdentifier openingName ->
+        let endDefine = closingLine |> Option.map (fun line -> $"END DEFine at line {line}") |> Option.defaultValue "END DEFine"
+        appendWarning SemanticDiagnosticCode.Generic (Some specified) (Some pos) $"{endDefine} names '{specified}', but closes routine '{openingName}' at {pos.EditorLineNo}:{pos.Column}" state
     | Some specified when normalizeIdentifier specified <> normalizeIdentifier openingName ->
         appendDiagnostic SemanticDiagnosticCode.Generic (Some specified) (Some pos) $"Closing name '{specified}' does not match {construct} '{openingName}' at {pos.EditorLineNo}:{pos.Column}" state
     | _ -> state
@@ -169,7 +174,7 @@ let rec private collectReferenceParameterNamesFromStmt stmt =
         clauses
         |> List.collect (fun (SelectClause(_, _, _, body)) ->
             body |> Option.map collectReferenceParameterNamesFromBlock |> Option.defaultValue [])
-    | WhenStmt(_, _, lines) ->
+    | WhenStmt(_, _, lines, _) ->
         collectReferenceParameterNamesFromLines lines
     | ProcedureDef _
     | FunctionDef _ -> []
@@ -312,10 +317,21 @@ and collectDeclarations (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
             do! State.put nextState
 
         | LocalStmt(pos, items) ->
+            // LOCal x for a parameter x keeps the parameter: Turbo's LOCal saves a simple name's
+            // value to restore on return (template 110, P 24250), as it does for a parameter,
+            // so x keeps the value it was passed.
+            let isParameter (state: ProcessingState) name =
+                match Map.tryFind state.CurrentScope state.SymTab with
+                | Some scope ->
+                    match Map.tryFind (normalizeIdentifier name) scope.Symbols with
+                    | Some(ParameterSym _) -> true
+                    | _ -> false
+                | None -> false
             let nextState =
                 items
                 |> List.fold (fun state (name, dims) ->
                     match dims with
+                    | None when isParameter state name -> state
                     | Some dimExprs ->
                         let sizes = constantDimensionSizes state dimExprs
                         if isSizedStringDeclaration name dimExprs then
@@ -355,7 +371,7 @@ and collectDeclarations (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
         | ChannelProcedureCall(_, name, _, args)
         | ImplicitChannelProcedureCall(_, name, _, args) ->
             if isInputStatement name then
-                do! collectDeclarationWritableList mode args
+                do! collectDeclarationWritableList mode (args |> List.map withoutArgumentSeparator)
 
         | ForStmt(pos, name, _, _, _, _, _, body, _) ->
             let nextState = ensureVariableDeclaredInScope mode currentState.CurrentScope name pos currentState
@@ -384,7 +400,7 @@ and collectDeclarations (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
                 }
             do! collectClauses clauses
 
-        | WhenStmt(_, _, body) ->
+        | WhenStmt(_, _, body, _) ->
             do! collectDeclarationLineList mode body
 
         | ReturnStmt _
@@ -542,9 +558,9 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
     monad {
         let! currentState = State.get
         match node with
-        | ProcedureDef(pos, name, _, body, closingName, _)
-        | FunctionDef(pos, name, _, body, closingName, _) ->
-            do! State.put (validateClosingName "routine" name closingName pos currentState)
+        | ProcedureDef(pos, name, _, body, closingName, closingLine)
+        | FunctionDef(pos, name, _, body, closingName, closingLine) ->
+            do! State.put (validateClosingName "routine" name closingName closingLine pos currentState)
             do! resolveRoutineBody mode name body
 
         // Bounds are typed as well as resolved, so HIR can keep them as Dim statements.
@@ -667,15 +683,16 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
             let stateAfterCall = recordCall name pos currentState
             let stateAfterArity =
                 match tryResolveSymbol stateAfterCall.CurrentScope name stateAfterCall.SymTab with
-                | Some(_, symbol) -> validateCallArity name pos args.Length symbol stateAfterCall
+                | Some(_, symbol) -> validateCallArity name pos (statementArgumentCount args) symbol stateAfterCall
                 | None -> stateAfterCall
             do! State.put (validateStatementCallShape name pos stateAfterArity)
             if isInputStatement name then
+                // INPUT's arguments keep their separators (see AstToHir.lowerInputArgs).
                 let resolveInputArg expr =
-                    match expr with
+                    match withoutArgumentSeparator expr with
                     | Identifier _
-                    | PostfixName _ -> resolveWritableExpr mode expr
-                    | _ -> resolveExpr mode expr
+                    | PostfixName _ as plain -> resolveWritableExpr mode plain
+                    | plain -> resolveExpr mode plain
                 do! stateIter resolveInputArg args
             else
                 let! stateBeforeArgs = State.get
@@ -694,7 +711,7 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
             let stateAfterCall = recordCall name pos currentState
             let stateAfterArity =
                 match tryResolveSymbol stateAfterCall.CurrentScope name stateAfterCall.SymTab with
-                | Some(_, symbol) -> validateCallArity name pos args.Length symbol stateAfterCall
+                | Some(_, symbol) -> validateCallArity name pos (statementArgumentCount args) symbol stateAfterCall
                 | None -> stateAfterCall
             do! State.put (validateStatementCallShape name pos stateAfterArity)
             do! resolveExpr mode channel
@@ -708,11 +725,12 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
                     typedChannelState
             do! State.put stateAfterValidatedChannel
             if isInputStatement name then
+                // INPUT's arguments keep their separators (see AstToHir.lowerInputArgs).
                 let resolveInputArg expr =
-                    match expr with
+                    match withoutArgumentSeparator expr with
                     | Identifier _
-                    | PostfixName _ -> resolveWritableExpr mode expr
-                    | _ -> resolveExpr mode expr
+                    | PostfixName _ as plain -> resolveWritableExpr mode plain
+                    | plain -> resolveExpr mode plain
                 do! stateIter resolveInputArg args
             else
                 let! stateBeforeArgs = State.get
@@ -731,7 +749,7 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
             let stateAfterCall = recordCall name pos currentState
             let stateAfterArity =
                 match tryResolveSymbol stateAfterCall.CurrentScope name stateAfterCall.SymTab with
-                | Some(_, symbol) -> validateCallArity name pos args.Length symbol stateAfterCall
+                | Some(_, symbol) -> validateCallArity name pos (statementArgumentCount args) symbol stateAfterCall
                 | None -> stateAfterCall
             do! State.put (validateStatementCallShape name pos stateAfterArity)
             do! resolveExpr mode channel
@@ -741,11 +759,12 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
             let stateAfterValidatedChannel = validateImplicitChannelExpr pos channelType typedChannelState
             do! State.put stateAfterValidatedChannel
             if isInputStatement name then
+                // INPUT's arguments keep their separators (see AstToHir.lowerInputArgs).
                 let resolveInputArg expr =
-                    match expr with
+                    match withoutArgumentSeparator expr with
                     | Identifier _
-                    | PostfixName _ -> resolveWritableExpr mode expr
-                    | _ -> resolveExpr mode expr
+                    | PostfixName _ as plain -> resolveWritableExpr mode plain
+                    | plain -> resolveExpr mode plain
                 do! stateIter resolveInputArg args
             else
                 let! stateBeforeArgs = State.get
@@ -761,44 +780,39 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
             do! State.put stateAfterBuiltInValidation
 
         | ForStmt(pos, name, prefixExprs, startExpr, endExpr, suffixExprs, stepExpr, body, closingName) ->
-            do! State.put (validateClosingName "FOR loop" name closingName pos currentState)
+            do! State.put (validateClosingName "FOR loop" name closingName None pos currentState)
             let! currentState = State.get
             do! State.put (referenceSymbol None name pos currentState)
-            do! resolveExprList mode prefixExprs
-            do! resolveExpr mode startExpr
-            do! resolveExpr mode endExpr
-            do! resolveExprList mode suffixExprs
-            match stepExpr with
-            | Some expr -> do! resolveExpr mode expr
-            | None -> ()
+            let items = forListItems prefixExprs startExpr endExpr suffixExprs stepExpr
+            let boundExprs =
+                items |> List.collect (function
+                    | ForListValue value -> [ value ]
+                    | ForListRange(start, finish, step) -> [ start; finish ] @ Option.toList step)
+            do! resolveExprList mode boundExprs
             let! stateAfterBounds = State.get
-            let prefixTypes, afterPrefix = inferArgumentTypes prefixExprs stateAfterBounds
-            let startType, afterStart = inferExprType afterPrefix startExpr
-            let endType, afterEnd = inferExprType afterStart endExpr
-            let suffixTypes, afterSuffix = inferArgumentTypes suffixExprs afterEnd
-            let afterStep, stepType =
-                match stepExpr with
-                | Some expr ->
-                    let inferred, updatedState = inferExprType afterSuffix expr
-                    recordExprType stateAfterBounds.CurrentScope expr inferred updatedState, inferred
-                | None -> afterSuffix, SBType.Integer
+            let boundTypes, afterBounds = inferArgumentTypes boundExprs stateAfterBounds
             let typedBoundsState =
-                ((afterStep, List.zip prefixExprs prefixTypes)
-                 ||> List.fold (fun acc (expr, inferredType) -> recordExprType stateAfterBounds.CurrentScope expr inferredType acc))
-                |> recordExprType stateAfterBounds.CurrentScope startExpr startType
-                |> recordExprType stateAfterBounds.CurrentScope endExpr endType
-                |> fun state -> (state, List.zip suffixExprs suffixTypes)
-                                ||> List.fold (fun acc (expr, inferredType) -> recordExprType stateAfterBounds.CurrentScope expr inferredType acc)
-            let counterExpr = mkIdentifier pos name
+                (afterBounds, List.zip boundExprs boundTypes)
+                ||> List.fold (fun acc (expr, inferredType) -> recordExprType stateAfterBounds.CurrentScope expr inferredType acc)
+            // The counter is a float when a value or a range's start or end is.
+            let valueTypes =
+                items |> List.collect (function
+                    | ForListValue value -> [ value ]
+                    | ForListRange(start, finish, _) -> [ start; finish ])
+                |> List.map (fun expr -> boundTypes[List.findIndex (fun bound -> obj.ReferenceEquals(bound, expr)) boundExprs])
+                // A string bound is converted to a floating-point number.
+                |> List.map (fun boundType -> if boundType = SBType.String then SBType.Real else boundType)
             let counterType =
-                classifyNumericResultType startType endType
-
+                match valueTypes with
+                | [] -> SBType.Integer
+                | first :: rest -> List.fold classifyNumericResultType first rest
+            let counterExpr = mkIdentifier pos name
             let stateAfterCounter = updateWritableTargetType counterExpr counterType None typedBoundsState
             let finalState =
-                if (prefixTypes @ [ startType; endType ] @ suffixTypes @ [ stepType ]) |> List.exists (fun t -> t = SBType.String) then
-                    appendDiagnostic SemanticDiagnosticCode.InvalidForBounds None (Some pos) $"FOR bounds and step must be numeric at {pos.EditorLineNo}:{pos.Column}" (recordTargetType stateAfterBounds.CurrentScope counterExpr (classifyNumericResultType startType endType) stateAfterCounter)
+                if List.zip boundExprs boundTypes |> List.exists (fun (expr, t) -> not (isConvertibleToNumber stateAfterBounds expr t)) then
+                    appendDiagnostic SemanticDiagnosticCode.InvalidForBounds None (Some pos) $"FOR bounds and step must be numeric at {pos.EditorLineNo}:{pos.Column}" (recordTargetType stateAfterBounds.CurrentScope counterExpr counterType stateAfterCounter)
                 else
-                    recordTargetType stateAfterBounds.CurrentScope counterExpr (classifyNumericResultType startType endType) stateAfterCounter
+                    recordTargetType stateAfterBounds.CurrentScope counterExpr counterType stateAfterCounter
             do! State.put finalState
             do! State.put (pushLoop name finalState)
             do! resolveBlock mode body
@@ -806,7 +820,7 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
             do! State.put (popLoop stateAfterBody)
 
         | RepeatStmt(pos, name, body, closingName) ->
-            do! State.put (validateClosingName "REPEAT loop" name closingName pos currentState)
+            do! State.put (validateClosingName "REPEAT loop" name closingName None pos currentState)
             let! currentState = State.get
             do! State.put (pushLoop name currentState)
             do! resolveBlock mode body
@@ -878,7 +892,7 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
                 }
             do! resolveClauses clauses
 
-        | WhenStmt(_, condition, body) ->
+        | WhenStmt(_, condition, body, _) ->
             match condition with
             | Some expr ->
                 do! resolveExpr mode expr
@@ -940,6 +954,93 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
         | Remark _ -> ()
     }
 
+/// SuperBASIC passes a bare name to a procedure or function by reference, creating the variable
+/// when it does not exist, so a routine can return values through it: GET#3\0,x%, BGET#3,b, a
+/// toolkit's PFPAGEBBOXGET x,y, or a DEFine PROCedure that assigns its parameter. Turbo, which
+/// knows every name as a variable, compiles these too. Such a name is declared here, after the
+/// routines and the toolkit names are known. A ROM keyword takes values, so an undeclared name
+/// passed to one (INK GREEN%) is still reported.
+let private declareArgumentVariables mode (Program(_, lines)) (initialState: ProcessingState) =
+    let mutable state = initialState
+    let takesReferences scope name =
+        not (BuiltIns.isCallableBuiltIn name || BuiltIns.isCoreKeyword name || isInputStatement name)
+        && match tryResolveSymbol scope name state.SymTab with
+           | Some(_, (ProcedureSym _ | FunctionSym _ | BuiltInSym _)) -> true
+           | _ -> false
+    let rec expr scope node =
+        match node with
+        | GroupedExpr(_, _, inner)
+        | UnaryExpr(_, _, _, inner) -> expr scope inner
+        | SliceRange(_, _, lhs, rhs)
+        | BinaryExpr(_, _, _, lhs, rhs) ->
+            expr scope lhs
+            expr scope rhs
+        | PostfixName(_, _, name, Some args) -> call scope name args
+        | PostfixName _
+        | Identifier _
+        | NumberLiteral _
+        | StringLiteral _ -> ()
+    and call scope name args =
+        let byReference = takesReferences scope name
+        for arg in args do
+            match withoutArgumentSeparator arg with
+            | Identifier(_, pos, argName)
+            | PostfixName(_, pos, argName, None) when byReference && argName <> "" ->
+                if (tryResolveSymbol scope argName state.SymTab).IsNone then
+                    state <- ensureWritableDeclared mode scope argName pos state
+            | other -> expr scope other
+    let rec line scope (Line(_, _, stmts)) = stmts |> List.iter (stmt scope)
+    and block scope body =
+        match body with
+        | StatementBlock stmts -> stmts |> List.iter (stmt scope)
+        | LineBlock lines -> lines |> List.iter (line scope)
+    and stmt scope node =
+        match node with
+        | ProcedureDef(_, name, _, body, _, _)
+        | FunctionDef(_, name, _, body, _, _) -> body |> List.iter (line name)
+        | ProcedureCall(_, name, args) -> call scope name args
+        | ChannelProcedureCall(_, name, channel, args)
+        | ImplicitChannelProcedureCall(_, name, channel, args) ->
+            expr scope channel
+            call scope name args
+        | DimStmt(_, items) -> items |> List.iter (snd >> List.iter (expr scope))
+        | LocalStmt(_, items) -> items |> List.iter (snd >> Option.iter (List.iter (expr scope)))
+        | ManifestStmt(_, items) -> items |> List.iter (snd >> expr scope)
+        | Assignment(_, lhs, rhs) ->
+            expr scope lhs
+            expr scope rhs
+        | ReadStmt(_, items)
+        | ReferenceStmt(_, items)
+        | DataStmt(_, items) -> items |> List.iter (expr scope)
+        | ForStmt(_, _, prefix, start, finish, suffix, step, body, _) ->
+            prefix @ [ start; finish ] @ suffix @ Option.toList step |> List.iter (expr scope)
+            block scope body
+        | RepeatStmt(_, _, body, _) -> block scope body
+        | IfStmt(_, condition, thenBlock, elseBlock) ->
+            expr scope condition
+            block scope thenBlock
+            elseBlock |> Option.iter (block scope)
+        | SelectStmt(_, selector, clauses) ->
+            expr scope selector
+            for SelectClause(_, _, range, body) in clauses do
+                expr scope range
+                body |> Option.iter (block scope)
+        | WhenStmt(_, condition, body, _) ->
+            condition |> Option.iter (expr scope)
+            body |> List.iter (line scope)
+        | GotoStmt(_, target)
+        | GosubStmt(_, target) -> expr scope target
+        | OnGotoStmt(_, selector, targets)
+        | OnGosubStmt(_, selector, targets) -> selector :: targets |> List.iter (expr scope)
+        | ReturnStmt(_, value)
+        | RestoreStmt(_, value) -> value |> Option.iter (expr scope)
+        | ImplicitStmt _
+        | ExitStmt _
+        | NextStmt _
+        | Remark _ -> ()
+    lines |> List.iter (line globalScope)
+    state
+
 let addToTable (mode: SymbolAddMode) (node: Ast) (_incomingState: ProcessingState) : State<ProcessingState, unit> =
     monad {
         let (Program(_, children)) = node
@@ -952,5 +1053,7 @@ let addToTable (mode: SymbolAddMode) (node: Ast) (_incomingState: ProcessingStat
         // Keeping the passes explicit avoids many order-dependent bugs that come
         // from trying to resolve uses while declarations are still incomplete.
         do! collectDeclarationLineList mode children
+        let! declared = State.get
+        do! State.put (declareArgumentVariables mode node declared)
         do! resolveLineList mode children
     }

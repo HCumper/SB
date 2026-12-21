@@ -15,6 +15,13 @@ type SourcePosition = {
     Column: int
 }
 
+/// Where a message points: the BASIC line, then the line and column in the file, as in
+/// "line 20 (2:5)"; a line with no number gives "2:5".
+let describeSourcePosition (position: SourcePosition) =
+    match position.BasicLineNo with
+    | Some line -> $"line {line} ({position.EditorLineNo}:{position.Column})"
+    | None -> $"{position.EditorLineNo}:{position.Column}"
+
 type NodeId = NodeId of int
 
 type SBType =

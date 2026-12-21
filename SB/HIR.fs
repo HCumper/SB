@@ -163,6 +163,10 @@ type HirDataEntry = {
     LineNumber: int option
 }
 
+type HirForItem =
+    | ForValue of HirExpr
+    | ForRange of start: HirExpr * finish: HirExpr * step: HirExpr
+
 type HirBlock = HirStmt list
 
 and HirStmt =
@@ -170,10 +174,12 @@ and HirStmt =
     | ProcCall of SymbolId * HirChannel option * HirCallArg list * SourcePosition
     | BuiltInCall of BuiltInKind * HirChannel option * HirExpr list * SourcePosition
     | Input of HirChannel option * HirExpr list * HirTarget list * SourcePosition
-    | WhenError of HirBlock * SourcePosition
+    // level is Turbo's trap: 0 for WHEN ERROR, 1 for WHEN_ERROR 1, which is tried first.
+    | WhenError of level: int * HirBlock * SourcePosition
     | If of HirExpr * HirBlock * HirBlock option * SourcePosition
     | For of LoopId * SymbolId * HirExpr * HirExpr * HirExpr * HirBlock * SourcePosition
-    | ForSequence of LoopId * SymbolId * HirExpr list * HirExpr * HirExpr * HirExpr list * HirExpr * HirBlock * SourcePosition
+    /// A FOR whose list is more than one range: FOR i = 1, 5 TO 9 STEP 2, 20 TO 30.
+    | ForSequence of LoopId * SymbolId * HirForItem list * HirBlock * SourcePosition
     | Repeat of LoopId * LoopName * HirBlock * SourcePosition
     | Exit of LoopId * SourcePosition
     | Next of LoopId * SourcePosition
@@ -212,6 +218,17 @@ type HirProgram = {
 }
 
 /// A call argument without the mark of the separator after it.
+/// The expressions of a FOR list item, in the order they are evaluated: a value, or a range's start, end and step.
+let forItemExprs item =
+    match item with
+    | ForValue value -> [ value ]
+    | ForRange(start, finish, step) -> [ start; finish; step ]
+
+let mapForItem mapping item =
+    match item with
+    | ForValue value -> ForValue(mapping value)
+    | ForRange(start, finish, step) -> ForRange(mapping start, mapping finish, mapping step)
+
 let withoutSeparator arg =
     match arg with
     | Unary(FollowedBy _, inner, _, _) -> inner
@@ -235,7 +252,9 @@ let withoutArgSeparators args =
 /// joins the points (x1,y1) and (x2,y2), and ARC x1,y1 TO x2,y2,a draws between them.
 let flattensRangeArguments name =
     match name with
-    | "LINE" | "LINE_R" | "ARC" | "ARC_R" -> true
+    | "LINE" | "LINE_R" | "ARC" | "ARC_R"
+    // COPY a$ TO b$, and other file statements of the QL ROM and Toolkit II.
+    | "COPY" | "COPY_N" | "COPY_O" | "COPY_H" | "RENAME" | "SPL" | "SPLF" | "WCOPY" | "WREN" -> true
     | _ -> false
 
 /// Replaces each 'a TO b' argument by a and b, and a leading 'TO b' (an omitted argument

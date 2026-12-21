@@ -241,7 +241,7 @@ let ``generateCSharpFromHir emits dynamic scope lookups and sequence for support
           Main =
             [ Assign(DynamicWriteVar("SCORE", HirType.Int, pos), literalInt 1, pos)
               Assign(WriteVar(counterSymbol, HirType.Int, pos), DynamicReadVar("SCORE", HirType.Int, pos), pos)
-              ForSequence(LoopId 0, counterSymbol, [ literalInt 1; literalInt 2 ], literalInt 5, literalInt 6, [ literalInt 9 ], literalInt 1, [ Next(LoopId 0, pos) ], pos) ] }
+              ForSequence(LoopId 0, counterSymbol, [ ForValue(literalInt 1); ForValue(literalInt 2); ForRange(literalInt 5, literalInt 6, literalInt 1); ForValue(literalInt 9) ], [ Next(LoopId 0, pos) ], pos) ] }
 
     let generated = generateCSharpFromHir "DynamicProgram" program
 
@@ -249,10 +249,8 @@ let ``generateCSharpFromHir emits dynamic scope lookups and sequence for support
     Assert.That(generated, Does.Contain("v0_COUNTER.Value = LookupDynamicCell(\"SCORE\").Value;"))
     Assert.That(generated, Does.Contain("IEnumerable<object?> __loop0Values()"))
     Assert.That(generated, Does.Contain("foreach (var __loop0Value in __loop0Values())"))
-    Assert.That(generated, Does.Contain("var __loop0PrefixValues = new object?[] { 1, 2 };"))
-    Assert.That(generated, Does.Contain("foreach (var __loop0Prefix in __loop0PrefixValues)"))
-    Assert.That(generated, Does.Contain("var __loop0SuffixValues = new object?[] { 9 };"))
-    Assert.That(generated, Does.Contain("foreach (var __loop0Suffix in __loop0SuffixValues)"))
+    Assert.That(generated, Does.Contain("var __loop0Items = new object?[][] { new object?[] { 1 }, new object?[] { 2 }, new object?[] { 5, 6, 1 }, new object?[] { 9 } };"))
+    Assert.That(generated, Does.Contain("foreach (var __loop0Item in __loop0Items)"))
 
 [<Test>]
 let ``generateCSharpFromHir flattens sequence for loops when the body has numbered line targets`` () =
@@ -269,11 +267,7 @@ let ``generateCSharpFromHir flattens sequence for loops when the body has number
               ForSequence(
                 LoopId 0,
                 counterSymbol,
-                [ literalInt 1; literalInt 2 ],
-                literalInt 5,
-                literalInt 6,
-                [ literalInt 9 ],
-                literalInt 1,
+                [ ForValue(literalInt 1); ForValue(literalInt 2); ForRange(literalInt 5, literalInt 6, literalInt 1); ForValue(literalInt 9) ],
                 [ LineNumber(30, pos)
                   BuiltInCall(Print, None, [ ReadVar(counterSymbol, HirType.Int, pos) ], pos) ],
                 pos) ] }
@@ -281,9 +275,8 @@ let ``generateCSharpFromHir flattens sequence for loops when the body has number
     let generated = generateCSharpFromHir "FlatSequenceForProgram" program
 
     Assert.That(generated, Does.Contain("case 30: __jumpedLoopId = 0; goto line_30;"))
-    Assert.That(generated, Does.Contain("__loop0Phase = 0;"))
-    Assert.That(generated, Does.Contain("__loop0PrefixValues = new object?[] { 1, 2 };"))
-    Assert.That(generated, Does.Contain("__loop0SuffixValues = new object?[] { 9 };"))
+    Assert.That(generated, Does.Contain("__loop0ItemIndex = 0;"))
+    Assert.That(generated, Does.Contain("__loop0Items = new object?[][] { new object?[] { 1 }, new object?[] { 2 }, new object?[] { 5, 6, 1 }, new object?[] { 9 } };"))
     Assert.That(generated, Does.Not.Contain("__loop0Values()"))
     Assert.That(generated, Does.Not.Contain("FOR ... TO ... with prefix/suffix sequence"))
 
@@ -298,7 +291,7 @@ let ``generateCSharpFromHir emits gosub dispatch and when error runtime hooks`` 
           DataEntries = []
           RestorePoints = []
           Main =
-            [ WhenError([ BuiltInCall(NamedBuiltIn "CONTINUE", None, [], pos) ], pos)
+            [ WhenError(0, [ BuiltInCall(NamedBuiltIn "CONTINUE", None, [], pos) ], pos)
               LineNumber(100, pos)
               BuiltInCall(NamedBuiltIn "POKE_W", None, [ literalInt -1; literalInt 1 ], pos)
               OnGosub(literalInt 1, [ literalInt 100 ], pos)
@@ -331,7 +324,7 @@ let ``generateCSharpFromHir emits local dispatch for numbered lines inside when 
           DataEntries = []
           RestorePoints = []
           Main =
-            [ WhenError(
+            [ WhenError(0,
                 [ LineNumber(200, pos)
                   Goto(literalInt 210, pos)
                   LineNumber(205, pos)

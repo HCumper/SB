@@ -18,6 +18,9 @@ type private EmitterContext = {
     NextGosubReturnId: int ref
     NextStatementId: int ref
     NextWhenErrorId: int ref
+    // The ids of WHEN_ERROR 1 handlers, and whether the scope being emitted has one.
+    LevelOneWhenErrorIds: System.Collections.Generic.HashSet<int>
+    ScopeHasLevelOneWhenError: bool ref
 }
 
 let private indent level = String.replicate (level * 4) " "
@@ -73,7 +76,7 @@ let rec private collectReferencedLineNumbers (block: HirBlock) =
                 |> Option.defaultValue Set.empty
             Set.union (collectReferencedLineNumbers thenBlock) elseLines
         | For(_, _, _, _, _, body, _)
-        | ForSequence(_, _, _, _, _, _, _, body, _)
+        | ForSequence(_, _, _, body, _)
         | Repeat(_, _, body, _) ->
             collectReferencedLineNumbers body
         | Goto(target, _) ->
@@ -99,9 +102,9 @@ let rec private collectDeclaredLineNumbers (block: HirBlock) =
         | If(_, thenBlock, elseBlock, _) ->
             (collectDeclaredLineNumbers thenBlock |> Set.toList)
             @ (elseBlock |> Option.map (collectDeclaredLineNumbers >> Set.toList) |> Option.defaultValue [])
-        | WhenError(body, _) -> collectDeclaredLineNumbers body |> Set.toList
+        | WhenError(_, body, _) -> collectDeclaredLineNumbers body |> Set.toList
         | For(_, _, _, _, _, body, _)
-        | ForSequence(_, _, _, _, _, _, _, body, _)
+        | ForSequence(_, _, _, body, _)
         | Repeat(_, _, body, _) -> collectDeclaredLineNumbers body |> Set.toList
         | _ -> [])
     |> Set.ofList
@@ -115,7 +118,7 @@ let rec private countGosubSitesInBlock (block: HirBlock) =
             countGosubSitesInBlock thenBlock
             + (elseBlock |> Option.map countGosubSitesInBlock |> Option.defaultValue 0)
         | For(_, _, _, _, _, body, _)
-        | ForSequence(_, _, _, _, _, _, _, body, _)
+        | ForSequence(_, _, _, body, _)
         | Repeat(_, _, body, _) -> countGosubSitesInBlock body
         | _ -> 0)
 
@@ -130,7 +133,7 @@ let rec private blockHasLineControlFlow (block: HirBlock) =
             blockHasLineControlFlow thenBlock
             || (elseBlock |> Option.exists blockHasLineControlFlow)
         | For(_, _, _, _, _, body, _)
-        | ForSequence(_, _, _, _, _, _, _, body, _)
+        | ForSequence(_, _, _, body, _)
         | Repeat(_, _, body, _) -> blockHasLineControlFlow body
         | _ -> false)
 
@@ -145,7 +148,7 @@ let rec private blockHasDynamicLineControlFlow (block: HirBlock) =
             blockHasDynamicLineControlFlow thenBlock
             || (elseBlock |> Option.exists blockHasDynamicLineControlFlow)
         | For(_, _, _, _, _, body, _)
-        | ForSequence(_, _, _, _, _, _, _, body, _)
+        | ForSequence(_, _, _, body, _)
         | Repeat(_, _, body, _) -> blockHasDynamicLineControlFlow body
         | _ -> false)
 
@@ -157,8 +160,20 @@ let rec private blockHasWhenError (block: HirBlock) =
             blockHasWhenError thenBlock
             || (elseBlock |> Option.exists blockHasWhenError)
         | For(_, _, _, _, _, body, _)
-        | ForSequence(_, _, _, _, _, _, _, body, _)
+        | ForSequence(_, _, _, body, _)
         | Repeat(_, _, body, _) -> blockHasWhenError body
+        | _ -> false)
+
+let rec private blockHasLevelOneWhenError (block: HirBlock) =
+    block
+    |> List.exists (function
+        | WhenError(level, _, _) -> level <> 0
+        | If(_, thenBlock, elseBlock, _) ->
+            blockHasLevelOneWhenError thenBlock
+            || (elseBlock |> Option.exists blockHasLevelOneWhenError)
+        | For(_, _, _, _, _, body, _)
+        | ForSequence(_, _, _, body, _)
+        | Repeat(_, _, body, _) -> blockHasLevelOneWhenError body
         | _ -> false)
 
 let private buildContext programName (program: HirProgram) =
@@ -233,7 +248,9 @@ let private buildContext programName (program: HirProgram) =
       ProgramHasLineControlFlow = programHasLineControlFlow
       NextGosubReturnId = ref 0
       NextStatementId = ref 0
-      NextWhenErrorId = ref 0 }
+      NextWhenErrorId = ref 0
+      LevelOneWhenErrorIds = System.Collections.Generic.HashSet<int>()
+      ScopeHasLevelOneWhenError = ref false }
 
 let private nextGosubReturnId ctx =
     let id = !ctx.NextGosubReturnId
@@ -488,66 +505,51 @@ and private emitFor ctx builder level gosubReturnStart gosubReturnCount activeHa
     appendLine builder (level + 1) $"loop_{id}_exit: ;"
     appendLine builder level "}"
 
-and private emitForSequence ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine inheritedNextLine loopId symbolId prefixExprs startExpr endExpr suffixExprs stepExpr body =
+// Every value of the list is evaluated once, before the first iteration.
+and private emitForSequence ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine inheritedNextLine loopId symbolId (items: HirForItem list) body =
     let (LoopId id) = loopId
-    let prefixValues = prefixExprs |> List.map (emitExpr ctx) |> String.concat ", "
-    let suffixValues = suffixExprs |> List.map (emitExpr ctx) |> String.concat ", "
-    let counter = storageName ctx symbolId
-    let prefixValuesName = $"loop_{id}_prefix_values"
-    let prefixCountName = $"loop_{id}_prefix_count"
-    let prefixIndexName = $"loop_{id}_prefix_index"
+    let counterValue = cellValueExpr (storageCellRef ctx symbolId)
+    // One value for an item, or the start, end and step of a range.
+    let values = items |> List.collect forItemExprs |> List.map (emitExpr ctx) |> String.concat ", "
+    let widths = items |> List.map (forItemExprs >> List.length >> string) |> String.concat ", "
+    let valuesName = $"loop_{id}_values"
+    let widthsName = $"loop_{id}_widths"
+    let itemName = $"loop_{id}_item"
+    let offsetName = $"loop_{id}_offset"
+    let inRangeName = $"loop_{id}_in_range"
     let rangeIndexName = $"loop_{id}_range_index"
     let rangeEndName = $"loop_{id}_range_end"
     let rangeStepName = $"loop_{id}_range_step"
-    let suffixValuesName = $"loop_{id}_suffix_values"
-    let suffixCountName = $"loop_{id}_suffix_count"
-    let suffixIndexName = $"loop_{id}_suffix_index"
-    let phaseName = $"loop_{id}_phase"
     appendLine builder level "{"
-    if not prefixExprs.IsEmpty then
-        appendLine builder (level + 1) $"Value {prefixValuesName}[] = {{ {prefixValues} }};"
-    else
-        appendLine builder (level + 1) $"Value {prefixValuesName}[1];"
-    appendLine builder (level + 1) $"int {prefixCountName} = {prefixExprs.Length};"
-    appendLine builder (level + 1) $"int {prefixIndexName} = 0;"
-    appendLine builder (level + 1) $"int {rangeStepName} = as_int({emitExpr ctx stepExpr});"
-    appendLine builder (level + 1) $"int {rangeEndName} = as_int({emitExpr ctx endExpr});"
-    appendLine builder (level + 1) $"int {rangeIndexName} = as_int({emitExpr ctx startExpr});"
-    if not suffixExprs.IsEmpty then
-        appendLine builder (level + 1) $"Value {suffixValuesName}[] = {{ {suffixValues} }};"
-    else
-        appendLine builder (level + 1) $"Value {suffixValuesName}[1];"
-    appendLine builder (level + 1) $"int {suffixCountName} = {suffixExprs.Length};"
-    appendLine builder (level + 1) $"int {suffixIndexName} = 0;"
-    appendLine builder (level + 1) $"int {phaseName} = 0;"
+    appendLine builder (level + 1) $"Value {valuesName}[] = {{ {values} }};"
+    appendLine builder (level + 1) $"static const int {widthsName}[] = {{ {widths} }};"
+    for name in [ itemName; offsetName; inRangeName; rangeIndexName; rangeEndName; rangeStepName ] do
+        appendLine builder (level + 1) $"int {name} = 0;"
     appendLine builder (level + 1) $"loop_{id}_dispatch: ;"
-    appendLine builder (level + 1) $"if ({phaseName} == 0)"
+    appendLine builder (level + 1) $"while ({itemName} < {items.Length})"
     appendLine builder (level + 1) "{"
-    appendLine builder (level + 2) $"if ({prefixIndexName} < {prefixCountName})"
+    appendLine builder (level + 2) $"if ({widthsName}[{itemName}] == 1)"
     appendLine builder (level + 2) "{"
-    appendLine builder (level + 3) $"{cellValueExpr (storageCellRef ctx symbolId)} = {prefixValuesName}[{prefixIndexName}++];"
+    appendLine builder (level + 3) $"{counterValue} = {valuesName}[{offsetName}++];"
+    appendLine builder (level + 3) $"{itemName}++;"
     appendLine builder (level + 3) $"goto loop_{id}_body;"
     appendLine builder (level + 2) "}"
-    appendLine builder (level + 2) $"{phaseName} = 1;"
-    appendLine builder (level + 1) "}"
-    appendLine builder (level + 1) $"if ({phaseName} == 1)"
-    appendLine builder (level + 1) "{"
+    appendLine builder (level + 2) $"if (!{inRangeName})"
+    appendLine builder (level + 2) "{"
+    appendLine builder (level + 3) $"{rangeIndexName} = as_int({valuesName}[{offsetName}]);"
+    appendLine builder (level + 3) $"{rangeEndName} = as_int({valuesName}[{offsetName} + 1]);"
+    appendLine builder (level + 3) $"{rangeStepName} = as_int({valuesName}[{offsetName} + 2]);"
+    appendLine builder (level + 3) $"{inRangeName} = 1;"
+    appendLine builder (level + 2) "}"
     appendLine builder (level + 2) $"if (({rangeStepName} >= 0) ? ({rangeIndexName} <= {rangeEndName}) : ({rangeIndexName} >= {rangeEndName}))"
     appendLine builder (level + 2) "{"
-    appendLine builder (level + 3) $"{cellValueExpr (storageCellRef ctx symbolId)} = make_int({rangeIndexName});"
+    appendLine builder (level + 3) $"{counterValue} = make_int({rangeIndexName});"
     appendLine builder (level + 3) $"{rangeIndexName} += {rangeStepName};"
     appendLine builder (level + 3) $"goto loop_{id}_body;"
     appendLine builder (level + 2) "}"
-    appendLine builder (level + 2) $"{phaseName} = 2;"
-    appendLine builder (level + 1) "}"
-    appendLine builder (level + 1) $"if ({phaseName} == 2)"
-    appendLine builder (level + 1) "{"
-    appendLine builder (level + 2) $"if ({suffixIndexName} < {suffixCountName})"
-    appendLine builder (level + 2) "{"
-    appendLine builder (level + 3) $"{cellValueExpr (storageCellRef ctx symbolId)} = {suffixValuesName}[{suffixIndexName}++];"
-    appendLine builder (level + 3) $"goto loop_{id}_body;"
-    appendLine builder (level + 2) "}"
-    appendLine builder (level + 2) $"goto loop_{id}_exit;"
+    appendLine builder (level + 2) $"{inRangeName} = 0;"
+    appendLine builder (level + 2) $"{offsetName} += 3;"
+    appendLine builder (level + 2) $"{itemName}++;"
     appendLine builder (level + 1) "}"
     appendLine builder (level + 1) $"goto loop_{id}_exit;"
     appendLine builder (level + 1) $"loop_{id}_body: ;"
@@ -689,23 +691,31 @@ and private emitStmtCore ctx builder level gosubReturnStart gosubReturnCount act
                 | DynamicWriteArrayElem(_, _, typ, _)
                 | DynamicWriteStringChar(_, _, typ, _) -> $"read_input_value({index}, {typeTag typ})"
             appendLine builder level (emitTargetWriteValue ctx target (targetType target) valueExpr))
-    | WhenError(body, _) ->
+    | WhenError(trapLevel, body, _) ->
         let handlerId = nextWhenErrorId ctx
-        appendLine builder level $"{activeHandlerVar} = {handlerId};"
+        if trapLevel = 0 then
+            appendLine builder level $"{activeHandlerVar} = {handlerId};"
+        else
+            ctx.LevelOneWhenErrorIds.Add handlerId |> ignore
+            appendLine builder level $"__active_when_error1 = {handlerId};"
         appendLine builder level $"goto __when_error_after_{handlerId};"
         appendLine builder level $"__when_error_{handlerId}: ;"
         appendLine builder level "__handling_error = 1;"
         appendLine builder level "__error_action = 0;"
         appendLine builder level "__error_target_line = 0;"
         emitBlock ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar true currentLine nextLine body
-        appendLine builder level "runtime_not_supported(\"WHEN ERROR handler must exit with RETRY, CONTINUE, or STOP.\");"
+        if trapLevel = 0 then
+            appendLine builder level "runtime_not_supported(\"WHEN ERROR handler must exit with RETRY, CONTINUE, or STOP.\");"
+        else
+            // Turbo's END_WHEN passes a WHEN_ERROR 1 error on to the level 0 handler.
+            appendLine builder level "goto __when_error_resume;"
         appendLine builder level $"__when_error_after_{handlerId}: ;"
     | If(condition, thenBlock, elseBlock, _) ->
         emitIf ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine nextLine condition thenBlock elseBlock
     | For(loopId, symbolId, startExpr, endExpr, stepExpr, body, _) ->
         emitFor ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine nextLine loopId symbolId startExpr endExpr stepExpr body
-    | ForSequence(loopId, symbolId, prefixExprs, startExpr, endExpr, suffixExprs, stepExpr, body, _) ->
-        emitForSequence ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine nextLine loopId symbolId prefixExprs startExpr endExpr suffixExprs stepExpr body
+    | ForSequence(loopId, symbolId, items, body, _) ->
+        emitForSequence ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine nextLine loopId symbolId items body
     | Repeat(loopId, _, body, _) ->
         emitRepeat ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine nextLine loopId body
     | Exit(loopId, _) ->
@@ -785,7 +795,12 @@ and private emitStmt ctx builder level gosubReturnStart gosubReturnCount activeH
         appendLine builder (level + 1) "else"
         appendLine builder (level + 1) "{"
         appendLine builder (level + 2) "sb_pop_error_frame();"
-        appendLine builder (level + 2) $"if (__handling_error || {activeHandlerVar} < 0) sb_fail_last_error();"
+        if !ctx.ScopeHasLevelOneWhenError then
+            // An error in a WHEN_ERROR 1 handler passes to the level 0 handler.
+            appendLine builder (level + 2) "if (__handling_error && __in_level_one) { __handling_error = 0; goto __when_error_dispatch0; }"
+            appendLine builder (level + 2) $"if (__handling_error || ({activeHandlerVar} < 0 && __active_when_error1 < 0)) sb_fail_last_error();"
+        else
+            appendLine builder (level + 2) $"if (__handling_error || {activeHandlerVar} < 0) sb_fail_last_error();"
         appendLine builder (level + 2) $"__error_retry_stmt = {stmtId};"
         appendLine builder (level + 2) $"__error_continue_stmt = {nextStmtIdOpt |> Option.defaultValue -1};"
         appendLine builder (level + 2) "goto __when_error_dispatch;"
@@ -822,6 +837,72 @@ let private emitLineResumeDispatch ctx builder level targetVar =
     |> Set.iter (fun line -> appendLine builder (level + 1) $"case {line}: goto line_{line};")
     appendLine builder (level + 1) "default: sb_fail_last_error();"
     appendLine builder level "}"
+
+let private emitWhenErrorLocals builder hasLevelOne =
+    appendLine builder 1 "int __active_when_error = -1;"
+    appendLine builder 1 "int __handling_error = 0;"
+    appendLine builder 1 "int __error_action = 0;"
+    appendLine builder 1 "int __error_target_line = 0;"
+    appendLine builder 1 "int __error_retry_stmt = -1;"
+    appendLine builder 1 "int __error_continue_stmt = -1;"
+    appendLine builder 1 "void* __error_frames = NULL;"
+    if hasLevelOne then
+        appendLine builder 1 "int __active_when_error1 = -1;"
+        appendLine builder 1 "int __in_level_one = 0;"
+
+// Jumps to the active handler, then acts on how it ended. A WHEN_ERROR 1 handler is tried first;
+// unless it RETRYs, the error passes to the level 0 handler, as in Turbo.
+let private emitWhenErrorDispatch ctx builder hasLevelOne whenErrorStartId whenErrorEndId stmtStartId stmtEndId =
+    let ids = [ whenErrorStartId .. whenErrorEndId ]
+    appendBlankLine builder
+    // The end of the body is the end of the scope, not an error.
+    appendLine builder 1 "goto sb_exit;"
+    appendLine builder 1 "/* WHEN ERROR resume dispatch */"
+    appendLine builder 1 "__when_error_dispatch: ;"
+    appendLine builder 1 "__error_frames = sb_error_frame_mark();"
+    if hasLevelOne then
+        appendLine builder 1 "if (__active_when_error1 >= 0)"
+        appendLine builder 1 "{"
+        appendLine builder 2 "__in_level_one = 1;"
+        appendLine builder 2 "switch (__active_when_error1)"
+        appendLine builder 2 "{"
+        ids
+        |> List.filter ctx.LevelOneWhenErrorIds.Contains
+        |> List.iter (fun id -> appendLine builder 3 $"case {id}: goto __when_error_{id};")
+        appendLine builder 3 "default: break;"
+        appendLine builder 2 "}"
+        appendLine builder 1 "}"
+        appendLine builder 1 "__when_error_dispatch0: ;"
+        appendLine builder 1 "__in_level_one = 0;"
+    appendLine builder 1 "switch (__active_when_error)"
+    appendLine builder 1 "{"
+    ids
+    |> List.filter (ctx.LevelOneWhenErrorIds.Contains >> not)
+    |> List.iter (fun id -> appendLine builder 2 $"case {id}: goto __when_error_{id};")
+    appendLine builder 2 "default: sb_fail_last_error();"
+    appendLine builder 1 "}"
+    appendLine builder 1 "__when_error_resume: ;"
+    appendLine builder 1 "sb_error_frames_restore(__error_frames);"
+    appendLine builder 1 "__handling_error = 0;"
+    if hasLevelOne then
+        appendLine builder 1 "if (__in_level_one && __error_action != 1) goto __when_error_dispatch0;"
+    appendLine builder 1 "switch (__error_action)"
+    appendLine builder 1 "{"
+    appendLine builder 2 "case 1:"
+    appendLine builder 2 "if (__error_target_line != 0)"
+    appendLine builder 2 "{"
+    emitLineResumeDispatch ctx builder 3 "__error_target_line"
+    appendLine builder 2 "}"
+    emitStatementResumeDispatch builder 2 stmtStartId stmtEndId "__error_retry_stmt"
+    appendLine builder 2 "case 2:"
+    appendLine builder 2 "if (__error_target_line != 0)"
+    appendLine builder 2 "{"
+    emitLineResumeDispatch ctx builder 3 "__error_target_line"
+    appendLine builder 2 "}"
+    emitStatementResumeDispatch builder 2 stmtStartId stmtEndId "__error_continue_stmt"
+    appendLine builder 2 "case 3: goto sb_exit;"
+    appendLine builder 2 "default: runtime_not_supported(\"WHEN ERROR handler must exit with RETRY, CONTINUE, or STOP.\");"
+    appendLine builder 1 "}"
 
 let private emitRoutinePrototype (ctx: EmitterContext) (builder: StringBuilder) level (routine: HirRoutine) =
     let parameters =
@@ -861,18 +942,15 @@ let private emitRoutine (ctx: EmitterContext) (builder: StringBuilder) (routine:
     let gosubReturnCount = countGosubSitesInBlock routine.Body
     let gosubReturnStart = !ctx.NextGosubReturnId
     let hasWhenError = blockHasWhenError routine.Body
+    let hasLevelOne = blockHasLevelOneWhenError routine.Body
+    ctx.ScopeHasLevelOneWhenError.Value <- hasLevelOne
     let stmtStartId = !ctx.NextStatementId
     let whenErrorStartId = !ctx.NextWhenErrorId
     if gosubReturnCount > 0 then
         appendLine builder 1 $"int __gosub_stack[{gosubReturnCount}];"
         appendLine builder 1 "int __gosub_top = 0;"
     if hasWhenError then
-        appendLine builder 1 "int __active_when_error = -1;"
-        appendLine builder 1 "int __handling_error = 0;"
-        appendLine builder 1 "int __error_action = 0;"
-        appendLine builder 1 "int __error_target_line = 0;"
-        appendLine builder 1 "int __error_retry_stmt = -1;"
-        appendLine builder 1 "int __error_continue_stmt = -1;"
+        emitWhenErrorLocals builder hasLevelOne
     if not allBindings.IsEmpty then
         appendBlankLine builder
         allBindings
@@ -886,34 +964,7 @@ let private emitRoutine (ctx: EmitterContext) (builder: StringBuilder) (routine:
     let stmtEndId = !ctx.NextStatementId - 1
     let whenErrorEndId = !ctx.NextWhenErrorId - 1
     if hasWhenError then
-        appendBlankLine builder
-        appendLine builder 1 "/* WHEN ERROR resume dispatch */"
-        appendLine builder 1 "__when_error_dispatch: ;"
-        appendLine builder 1 "switch (__active_when_error)"
-        appendLine builder 1 "{"
-        [ whenErrorStartId .. whenErrorEndId ]
-        |> List.iter (fun id -> appendLine builder 2 $"case {id}: goto __when_error_{id};")
-        appendLine builder 2 "default: sb_fail_last_error();"
-        appendLine builder 1 "}"
-        appendLine builder 1 "__when_error_resume: ;"
-        appendLine builder 1 "__handling_error = 0;"
-        appendLine builder 1 "switch (__error_action)"
-        appendLine builder 1 "{"
-        appendLine builder 2 "case 1:"
-        appendLine builder 2 "if (__error_target_line != 0)"
-        appendLine builder 2 "{"
-        emitLineResumeDispatch ctx builder 3 "__error_target_line"
-        appendLine builder 2 "}"
-        emitStatementResumeDispatch builder 2 stmtStartId stmtEndId "__error_retry_stmt"
-        appendLine builder 2 "case 2:"
-        appendLine builder 2 "if (__error_target_line != 0)"
-        appendLine builder 2 "{"
-        emitLineResumeDispatch ctx builder 3 "__error_target_line"
-        appendLine builder 2 "}"
-        emitStatementResumeDispatch builder 2 stmtStartId stmtEndId "__error_continue_stmt"
-        appendLine builder 2 "case 3: goto sb_exit;"
-        appendLine builder 2 "default: runtime_not_supported(\"WHEN ERROR handler must exit with RETRY, CONTINUE, or STOP.\");"
-        appendLine builder 1 "}"
+        emitWhenErrorDispatch ctx builder hasLevelOne whenErrorStartId whenErrorEndId stmtStartId stmtEndId
     appendBlankLine builder
     appendLine builder 0 "sb_exit:"
     if not allBindings.IsEmpty then
@@ -980,18 +1031,15 @@ let generateCFromHir programName (program: HirProgram) =
     let mainGosubReturnCount = countGosubSitesInBlock program.Main
     let mainGosubReturnStart = !ctx.NextGosubReturnId
     let mainHasWhenError = blockHasWhenError program.Main
+    let mainHasLevelOne = blockHasLevelOneWhenError program.Main
+    ctx.ScopeHasLevelOneWhenError.Value <- mainHasLevelOne
     let mainStmtStartId = !ctx.NextStatementId
     let mainWhenErrorStartId = !ctx.NextWhenErrorId
     if mainGosubReturnCount > 0 then
         appendLine builder 1 $"int __gosub_stack[{mainGosubReturnCount}];"
         appendLine builder 1 "int __gosub_top = 0;"
     if mainHasWhenError then
-        appendLine builder 1 "int __active_when_error = -1;"
-        appendLine builder 1 "int __handling_error = 0;"
-        appendLine builder 1 "int __error_action = 0;"
-        appendLine builder 1 "int __error_target_line = 0;"
-        appendLine builder 1 "int __error_retry_stmt = -1;"
-        appendLine builder 1 "int __error_continue_stmt = -1;"
+        emitWhenErrorLocals builder mainHasLevelOne
     appendBlankLine builder
     appendLine builder 1 "sb_runtime_init();"
     program.Globals
@@ -1009,34 +1057,7 @@ let generateCFromHir programName (program: HirProgram) =
     let mainStmtEndId = !ctx.NextStatementId - 1
     let mainWhenErrorEndId = !ctx.NextWhenErrorId - 1
     if mainHasWhenError then
-        appendBlankLine builder
-        appendLine builder 1 "/* WHEN ERROR resume dispatch */"
-        appendLine builder 1 "__when_error_dispatch: ;"
-        appendLine builder 1 "switch (__active_when_error)"
-        appendLine builder 1 "{"
-        [ mainWhenErrorStartId .. mainWhenErrorEndId ]
-        |> List.iter (fun id -> appendLine builder 2 $"case {id}: goto __when_error_{id};")
-        appendLine builder 2 "default: sb_fail_last_error();"
-        appendLine builder 1 "}"
-        appendLine builder 1 "__when_error_resume: ;"
-        appendLine builder 1 "__handling_error = 0;"
-        appendLine builder 1 "switch (__error_action)"
-        appendLine builder 1 "{"
-        appendLine builder 2 "case 1:"
-        appendLine builder 2 "if (__error_target_line != 0)"
-        appendLine builder 2 "{"
-        emitLineResumeDispatch ctx builder 3 "__error_target_line"
-        appendLine builder 2 "}"
-        emitStatementResumeDispatch builder 2 mainStmtStartId mainStmtEndId "__error_retry_stmt"
-        appendLine builder 2 "case 2:"
-        appendLine builder 2 "if (__error_target_line != 0)"
-        appendLine builder 2 "{"
-        emitLineResumeDispatch ctx builder 3 "__error_target_line"
-        appendLine builder 2 "}"
-        emitStatementResumeDispatch builder 2 mainStmtStartId mainStmtEndId "__error_continue_stmt"
-        appendLine builder 2 "case 3: goto sb_exit;"
-        appendLine builder 2 "default: runtime_not_supported(\"WHEN ERROR handler must exit with RETRY, CONTINUE, or STOP.\");"
-        appendLine builder 1 "}"
+        emitWhenErrorDispatch ctx builder mainHasLevelOne mainWhenErrorStartId mainWhenErrorEndId mainStmtStartId mainStmtEndId
     appendBlankLine builder
     appendLine builder 0 "sb_exit:"
     appendLine builder 1 "return 0;"

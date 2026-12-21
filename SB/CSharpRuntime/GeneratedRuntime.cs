@@ -1653,7 +1653,13 @@ public static class GeneratedRuntime
                 break;
             }
             case "SDATE":
-                if (args.Length >= 1)
+                if (args.Length == 6)
+                {
+                    // SDATE year, month, day, hours, minutes, seconds
+                    var desired = new DateTime(AsInt(args[0]), AsInt(args[1]), AsInt(args[2]), AsInt(args[3]), AsInt(args[4]), AsInt(args[5]), DateTimeKind.Utc);
+                    __clockOffsetSeconds = (int)desired.Subtract(QlEpoch).TotalSeconds - SecondsSinceQlEpoch();
+                }
+                else if (args.Length >= 1)
                 {
                     __clockOffsetSeconds = AsInt(args.ElementAtOrDefault(0)) - SecondsSinceQlEpoch();
                 }

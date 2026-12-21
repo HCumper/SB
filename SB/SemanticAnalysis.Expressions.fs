@@ -545,33 +545,49 @@ let validateWritableIndexedTarget name position args symbol (state: ProcessingSt
     else
         validateWritableTarget name position true symbol state
 
+/// How many arguments a statement gives: 'a TO b', as in COPY a$ TO b$, is two, since TO separates
+/// them as a comma does.
+let statementArgumentCount (args: Expr list) =
+    args |> List.sumBy (function SliceRange _ -> 2 | _ -> 1)
+
 let validateCallArity name position argumentCount resolvedSymbol (state: ProcessingState) =
     let appendExpected expected =
         appendDiagnostic SemanticDiagnosticCode.InvalidCallArity (Some name) (Some position) $"Call to '{name}' expects {expected} argument(s) but received {argumentCount} at {position.EditorLineNo}:{position.Column}" state
 
+    // A call to one of the program's own routines may give fewer or more arguments than it has
+    // parameters, as in Turbo (P 21254-21318): a missing one is its type's empty value, and extra
+    // ones are not evaluated.
+    let routineArity expected =
+        if argumentCount < expected then
+            appendWarning SemanticDiagnosticCode.InvalidCallArity (Some name) (Some position) $"Call to '{name}' gives {argumentCount} of its {expected} argument(s): the rest are empty at {position.EditorLineNo}:{position.Column}" state
+        elif argumentCount > expected then
+            appendWarning SemanticDiagnosticCode.InvalidCallArity (Some name) (Some position) $"Call to '{name}' gives {argumentCount} argument(s) but it takes {expected}: the rest are ignored at {position.EditorLineNo}:{position.Column}" state
+        else state
+
     match resolvedSymbol with
-    | FunctionSym symbol ->
-        let expected = symbol.Parameters.Length
-        if expected = argumentCount then state else appendExpected expected
-    | ProcedureSym symbol ->
-        let expected = symbol.Parameters.Length
-        if expected = argumentCount then state else appendExpected expected
+    | FunctionSym symbol -> routineArity symbol.Parameters.Length
+    | ProcedureSym symbol -> routineArity symbol.Parameters.Length
     | BuiltInSym _ ->
         match BuiltIns.tryGetFixedArity name with
         | Some expected when expected <> argumentCount -> appendExpected expected
         | _ -> state
     | _ -> state
 
-let private validateBuiltInNumericArgument name position index expr exprType (state: ProcessingState) =
-    let isCoercibleConstantString =
-        match exprType, tryEvaluateConstantExpr state expr with
-        | SBType.String, Some value ->
-            match tryCoerceValueText SBType.Real value with
-            | Some _ -> true
-            | None -> false
-        | _ -> false
+/// A string where a number is wanted is converted when the program runs, as SuperBASIC and Turbo
+/// (Coerce, P 19182) convert it; only a constant string that is not a number can be rejected now.
+let isConvertibleToNumber (state: ProcessingState) expr exprType =
+    match exprType with
+    | SBType.Integer
+    | SBType.Real
+    | SBType.Unknown -> true
+    | SBType.String ->
+        match tryEvaluateConstantExpr state expr with
+        | Some value -> tryCoerceValueText SBType.Real value |> Option.isSome
+        | None -> true
+    | _ -> false
 
-    if exprType = SBType.Integer || exprType = SBType.Real || exprType = SBType.Unknown || isCoercibleConstantString then
+let private validateBuiltInNumericArgument name position index expr exprType (state: ProcessingState) =
+    if isConvertibleToNumber state expr exprType then
         state
     else
         appendDiagnostic SemanticDiagnosticCode.InvalidBuiltInArgument (Some name) (Some position) $"Built-in '{name}' argument {index} must be numeric-compatible at {position.EditorLineNo}:{position.Column}" state
@@ -616,13 +632,17 @@ let validateBuiltInArguments name position argData (state: ProcessingState) =
     // built-ins are left partially modeled.
     match BuiltIns.tryGetSignature name with
     | Some { ArgumentKinds = _ } when normalizeIdentifier name = "INPUT" ->
+        // INPUT's arguments keep their separators (AstToHir.lowerInputArgs). A name must be a
+        // variable to read into, unless it is a string to print. Any other expression is a prompt,
+        // printed as text as Turbo prints it (Eval string_mask%, P 21862), or TO n.
         argData
-        |> List.mapi (fun i (expr, exprType) -> i + 1, expr, exprType)
+        |> List.mapi (fun i (expr, exprType) -> i + 1, withoutArgumentSeparator expr, exprType)
         |> List.fold (fun currentState (index, expr, exprType) ->
-            if isWritableExpression currentState expr || exprType = SBType.String || exprType = SBType.Unknown then
-                currentState
-            else
-                validateBuiltInWritableArgument name index expr currentState) state
+            match expr with
+            | Identifier _
+            | PostfixName _ when not (isWritableExpression currentState expr || exprType = SBType.String || exprType = SBType.Unknown) ->
+                validateBuiltInWritableArgument name index expr currentState
+            | _ -> currentState) state
     | Some { ArgumentKinds = Some argumentKinds } when argumentKinds.Length = argData.Length ->
         (argumentKinds, argData)
         ||> List.zip
@@ -724,7 +744,7 @@ let rec inferExprType (state: ProcessingState) expr =
             let arityCheckedState =
                 match symbol with
                 | FunctionSym _ ->
-                    validateCallArity name pos (args |> Option.defaultValue [] |> withoutArgumentSeparators |> List.length) symbol validatedState
+                    validateCallArity name pos (args |> Option.defaultValue [] |> routineArguments |> List.length) symbol validatedState
                 | BuiltInSym _ -> validateCallArity name pos (args |> Option.defaultValue [] |> List.length) symbol validatedState
                 | _ -> validatedState
             let signatureCheckedState =
@@ -803,6 +823,11 @@ let rec inferExprType (state: ProcessingState) expr =
                 | _ -> appendDiagnostic SemanticDiagnosticCode.InvalidOperandTypes None (Some pos) $"Operator '{op}' expects a numeric-compatible expression at {pos.EditorLineNo}:{pos.Column}" nextState
             typed coercedType coercedState
         | _ -> typed innerType nextState
+    // A string literal's slice: "abc"(2 TO 3) or "abc"(2).
+    | BinaryExpr(_, _, op, text, index) when op = literalSliceOperator ->
+        let _, afterText = inferExprType state text
+        let _, afterIndex = inferExprType afterText index
+        typed SBType.String afterIndex
     | BinaryExpr(_, pos, op, lhs, rhs) ->
         // Binary operators are where the coercion table is applied. Unknown+Unknown
         // stays permissive so partially inferred real-world fixtures do not gain

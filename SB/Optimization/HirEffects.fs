@@ -88,7 +88,7 @@ let statementExpressions = function
     | Input(ch,prompts,targets,_) -> channelExpressions ch @ prompts @ List.collect targetIndexes targets
     | If(x,_,_,_) | Goto(x,_) | Gosub(x,_) -> [x]
     | For(_,_,a,b,step,_,_) -> [a;b;step]
-    | ForSequence(_,_,prefix,a,b,suffix,step,_,_) -> prefix @ [a;b] @ suffix @ [step]
+    | ForSequence(_,_,items,_,_) -> List.collect forItemExprs items
     | OnGoto(x,targets,_) | OnGosub(x,targets,_) -> x::targets
     | Return(x,_) | Restore(x,_) -> Option.toList x
     | Dim(_,bounds,_) -> bounds
@@ -100,8 +100,8 @@ let rec statements body = seq {
         yield stmt
         match stmt with
         | If(_,yes,no,_) -> yield! statements yes; yield! statements (Option.defaultValue [] no)
-        | For(_,_,_,_,_,body,_) | ForSequence(_,_,_,_,_,_,_,body,_)
-        | Repeat(_,_,body,_) | WhenError(body,_) -> yield! statements body
+        | For(_,_,_,_,_,body,_) | ForSequence(_,_,_,body,_)
+        | Repeat(_,_,body,_) | WhenError(_,body,_) -> yield! statements body
         | _ -> () }
 
 // A free name in a procedure can refer to a caller's dynamic binding. Resolve
@@ -413,8 +413,8 @@ let rec statement context scope stmt =
     | Read(targets,_) -> combineAll [evaluated; targets |> List.map (targetWrite context scope) |> combineAll; {empty with MayThrow=true;ControlBarrier=true}]
     | Dim(s,_,_) -> combine evaluated {loopInitialisation context scope s with MayThrow=true;Allocates=true}
     | If(_,yes,no,_) -> combineAll [evaluated;nested yes;nested (Option.defaultValue [] no)]
-    | For(_,s,_,_,_,body,_) | ForSequence(_,s,_,_,_,_,_,body,_) -> combineAll [evaluated;readRoot(resolve context scope s);loopInitialisation context scope s;nested body;{empty with MayThrow=true;ControlBarrier=true}]
-    | Repeat(_,_,body,_) | WhenError(body,_) -> combine (nested body) {empty with ControlBarrier=true}
+    | For(_,s,_,_,_,body,_) | ForSequence(_,s,_,body,_) -> combineAll [evaluated;readRoot(resolve context scope s);loopInitialisation context scope s;nested body;{empty with MayThrow=true;ControlBarrier=true}]
+    | Repeat(_,_,body,_) | WhenError(_,body,_) -> combine (nested body) {empty with ControlBarrier=true}
     | Gosub _ | OnGosub _ -> combine evaluated unknown
     | Goto _ | OnGoto _ | Exit _ | Next _ | Return _ | Restore _ -> {evaluated with ControlBarrier=true}
 

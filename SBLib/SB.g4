@@ -23,8 +23,10 @@ options {
     private bool IsEndDefLineAhead() =>
         TokenStream.LA(1) == End || (TokenStream.LA(1) == Integer && TokenStream.LA(2) == End);
 
-    private bool IsEndWhenLineAhead() =>
-        TokenStream.LA(1) == End || (TokenStream.LA(1) == Integer && TokenStream.LA(2) == End);
+    private bool IsEndWhenLineAhead() {
+        int first = TokenStream.LA(1) == Integer ? TokenStream.LA(2) : TokenStream.LA(1);
+        return first == End || first == EndWhenKw;
+    }
 
     private bool IsEndSelectLineAhead() =>
         TokenStream.LA(1) == End || (TokenStream.LA(1) == Integer && TokenStream.LA(2) == End);
@@ -70,7 +72,8 @@ options {
 
 program: line* EOF;
 
-line: lineNumber? stmtlist? Newline | lineNumber Colon Newline;
+// A line may hold nothing but colons, as in '100 ::'.
+line: lineNumber? stmtlist? Newline | lineNumber? Colon+ Newline;
 
 stmtlist: Colon* stmt (Colon+ stmt)* Colon*;
 
@@ -143,11 +146,13 @@ stmtTail: stmtSegment+;
 
 stmtSegment: separator stmtArg? | stmtArg;
 
-stmtArg: chanArg | toChanArg | rangedExpr;
+// CONNECT #4 TO #3 joins two channels.
+stmtArg: chanArg (To chanArg)? | toChanArg | rangedExpr;
 
 toChanArg: To expr;
 
-rangedExpr: expr (To expr)?;
+// SAVE f$, 100 TO names every line from 100 on.
+rangedExpr: expr (To expr?)?;
 
 chanArg: Hash expr;
 
@@ -160,13 +165,17 @@ arg: chanArg | expr;
 // A second bracket group slices an element: c$(i)(a TO b) is c$(i, a TO b).
 postfixName: ID postfixArg? postfixArg?;
 
+// A bracket group after a string literal picks characters from it: "JanFebMar"(m*3-2 TO m*3).
+stringSlice: String LeftParen postfixArgItem RightParen;
+
 postfixArg: LeftParen postfixArgList? RightParen;
 
 // A resident function may take ';', '\' or '!' between its arguments, or a leading separator,
 // as in FLEN(\file$). Semantic analysis rejects them in subscripts.
 postfixArgList: separator* postfixArgItem (separator+ postfixArgItem)*;
 
-postfixArgItem: chanArg | expr (To expr?)?;
+// Either end of a slice may be left out: a$( TO 3), a$(4 TO), a$( TO ).
+postfixArgItem: chanArg | expr (To expr?)? | To expr?;
 
 // ============================================================
 // Procedure / Function definitions
@@ -200,16 +209,17 @@ endIf: End If;
 
 endSelect: End SelectKw;
 
-endWhen: End When;
+// END_WHEN is the Turbo toolkit's name for END WHEN, as WHEN_ERROR is for WHEN ERROR.
+endWhen: End When | EndWhenKw;
 
 // ============================================================
 // Control flow
 // ============================================================
 
+// The list may mix values and ranges in any order, and each range has its own STEP:
+// FOR i = 1, 3 TO 9 STEP 2, 20 TO 30.
 forStmt:
-    For ID Equal forPrefixItem* forStartExpr To forEndExpr forSuffixItem* (
-        Step forStepExpr
-    )? (
+    For ID Equal forItem (Comma forItem)* (
         Colon Comment Newline forBody // long form + trailing remark
         | Colon endFor ID? // short form, empty body
         | Colon stmtlist (Colon endFor ID?)? // short form, optional trailing END FOR
@@ -217,13 +227,11 @@ forStmt:
     )
 ;
 
-forPrefixItem: expr Comma;
+forItem: forStartExpr (To forEndExpr (Step forStepExpr)?)?;
 
 forStartExpr: expr;
 
 forEndExpr: expr;
-
-forSuffixItem: Comma expr;
 
 forStepExpr: expr;
 
@@ -231,7 +239,7 @@ forBody: forBodyLine*? forTerminator;
 
 forBodyLine:
     lineNumber? plainStmtlist? Newline
-    | lineNumber Colon Newline
+    | lineNumber? Colon+ Newline
 ;
 
 forTerminator:
@@ -257,13 +265,19 @@ repeatTerminator:
 
 ifStmt:
     If expr (
-        Then Newline ifBlock elseBlock? ifTerminator // long form
-        | Newline ifBlock elseBlock? ifTerminator // long form
+        // Long form. As in Turbo, "IF a:" with nothing after the colon opens one too.
+        (Then | Colon)? Newline ifBlock elseBlock? ifTerminator
         // Short form; an END IF on the same line closes it, and the line's later
         // statements run whatever the condition.
-        | (Then | Colon) stmtlist (Colon Else (Colon? stmtlist)?)? (Colon endIf)?
+        | (Then | Colon) thenStmts (Colon Else (Colon? elseStmts)?)? (Colon endIf)?
+        // The THEN part may be empty: "IF a: ELSE b" and "IF a THEN : ELSE b".
+        | (Then | Colon) Colon* Else (Colon? elseStmts)? (Colon endIf)?
     )
 ;
+
+thenStmts: stmtlist;
+
+elseStmts: stmtlist;
 
 ifBlock: ifBodyLine*;
 
@@ -280,10 +294,15 @@ ifTerminator:
 
 // SELect ON expr
 //   ON expr = range : stmts
+//   = range : stmts
 //   ...
 // END SELect
+//
+// The short form is all on one line: SELect ON x = 1, 5 TO 9 : stmts, or with its clauses
+// after a colon: SELect ON x : =1 : stmts : =2 : stmts. ON may be left out of either form.
 selectStmt:
-    SelectKw On expr Newline selectBodyItem* lineNumber? endSelect
+    SelectKw On? expr (Colon+ Comment?)? Newline selectBodyItem* lineNumber? endSelect
+    | SelectKw On? postfixName Colon* selectClauseHead+ (Colon endSelect)?
 ;
 
 selectBodyItem: {!IsEndSelectLineAhead()}? selectItem;
@@ -291,12 +310,18 @@ selectBodyItem: {!IsEndSelectLineAhead()}? selectItem;
 selectItem: onClause | compactOnClause | line;
 
 onClause:
-    lineNumber? On expr Equal selectRangeList (Colon stmtlist)? Newline
+    lineNumber? On expr Equal selectRangeList clauseStmts? selectClauseHead* Newline
 ;
 
 compactOnClause:
-    lineNumber? Equal selectRangeList (Colon stmtlist)? Newline compactClauseBodyLine*
+    lineNumber? selectClauseHead+ Newline compactClauseBodyLine*
 ;
+
+// One line may hold several clauses: =1 : a : =2 : b.
+selectClauseHead: (On postfixName)? Equal selectRangeList clauseStmts?;
+
+// "=1:" may end at its colon, with its statements on the following lines.
+clauseStmts: Colon+ stmtlist?;
 
 selectRangeList: rangeexpr (Comma rangeexpr)*;
 
@@ -310,7 +335,7 @@ dimItem: ID LeftParen exprList RightParen;
 
 // WHEN ERROR ... END WHEN
 // WHEN expr  ... END WHEN
-whenStmt: (When ErrorKw | WhenErrorKw) Newline whenBodyLine* lineNumber? endWhen # WhenErrorStmt
+whenStmt: (When ErrorKw | WhenErrorKw Integer?) Newline whenBodyLine* lineNumber? endWhen # WhenErrorStmt
     | When expr Newline whenBodyLine* lineNumber? endWhen                        # WhenCondStmt
 ;
 
@@ -331,9 +356,13 @@ andExpr: notExpr ((And | AmpAmp) notExpr)*;
 // ~~ (bitwise NOT) shares NOT's priority, as in Turbo's parser.
 notExpr: (Not | TildeTilde) notExpr | compareExpr;
 
+// The priorities are SuperBASIC's, which Turbo's parser shares (priority%, P 11246): from the
+// highest, unary + and -, &, INSTR, ^, * / DIV MOD, + -, comparisons, NOT, AND, OR and XOR.
+// So "n="&a+1 is ("n="&a)+1, and a$ INSTR b$ - 1 is (a$ INSTR b$) - 1.
+
 // Includes == case-sensitive equality
 compareExpr:
-    instrExpr (
+    addExpr (
         (
             Equal
             | NotEqual
@@ -342,28 +371,29 @@ compareExpr:
             | Greater
             | GreaterEqual
             | CaseSensEq
-        ) instrExpr
+        ) addExpr
     )*
 ;
-
-// INSTR sits between comparison and concatenation in precedence
-instrExpr: concatExpr (Instr concatExpr)?;
-
-concatExpr: addExpr (Amp addExpr)*;
 
 addExpr: mulExpr ((Plus | Minus) mulExpr)*;
 
 mulExpr: powExpr ((Multiply | Divide | Mod | Div) powExpr)*;
 
-powExpr: unaryExpr (Caret unaryExpr)*;
+powExpr: instrExpr (Caret instrExpr)*;
 
-// Unary minus/plus handled here — NOT in the Real lexer rule
-unaryExpr: (Plus | Minus | Not | TildeTilde) unaryExpr | primary;
+instrExpr: concatExpr (Instr concatExpr)*;
+
+concatExpr: unaryExpr (Amp unaryExpr)*;
+
+// Unary minus/plus handled here — NOT in the Real lexer rule. After another operator NOT still
+// takes everything of a higher priority: x = NOT a + b is x = (NOT (a + b)).
+unaryExpr: (Plus | Minus) unaryExpr | (Not | TildeTilde) compareExpr | primary;
 
 primary:
     Integer
     | HexInteger
     | Real
+    | stringSlice
     | String
     | LeftParen expr RightParen
     | postfixName
@@ -402,18 +432,20 @@ lineNumber: Integer;
 
 Define: 'DEF' ('INE')?;
 ProcedureKw: 'PROC' ('EDURE')?;
-FunctionKw: 'FUNC' ('TION')?;
+// SuperBASIC's FuNction and LOCal may be shortened to their capitals, FN and LOC.
+FunctionKw: 'FUNC' ('TION')? | 'FN';
 End: 'END';
 SelectKw: 'SEL' ('ECT')?;
 ErrorKw: 'ERROR';
 WhenErrorKw: 'WHEN_ERROR';
+EndWhenKw: 'END_WHEN';
 
 Refer: 'REFERENCE';
 Implic: 'IMPLICIT%' | 'IMPLICIT$';
 ImplicBool: 'IMPLICITB';
 ImplicDouble: 'IMPLICITD';
 ImplicLong: 'IMPLICITL';
-Local: 'LOCal';
+Local: 'LOC' ('AL')?;
 Dimension: 'DIM';
 If: 'IF';
 Else: 'ELSE';
@@ -487,8 +519,8 @@ Newline: '\r'? '\n';
 Let: 'LET' -> skip;
 
 // ---------- Comments ----------
-// REMark consumes to end of line as a single token
-Comment: 'REMark' ~[\r\n]*;
+// REMark, or its short form REM, consumes to end of line as a single token
+Comment: 'REMark' ~[\r\n]* | 'REM' (~[0-9A-Za-z_%$\r\n] ~[\r\n]*)?;
 
 // ---------- Identifiers ----------
 // Must appear after ALL keyword rules so keywords take lexer precedence

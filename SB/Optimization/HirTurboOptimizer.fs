@@ -260,10 +260,10 @@ let private rewrite (target: TurboIrOptions) (program: HirProgram) =
                 | None -> [ If(condition, yes, no, p) ]
             | _ -> [ If(condition, yes, no, p) ]
         | For(id, s, first, last, step, body, p) -> [ For(id, s, expression first, expression last, expression step, block body, p) ]
-        | ForSequence(id, s, prefix, first, last, suffix, step, body, p) ->
-            [ ForSequence(id, s, List.map expression prefix, expression first, expression last, List.map expression suffix, expression step, block body, p) ]
+        | ForSequence(id, s, items, body, p) ->
+            [ ForSequence(id, s, List.map (mapForItem expression) items, block body, p) ]
         | Repeat(id, name, body, p) -> [ Repeat(id, name, block body, p) ]
-        | WhenError(body, p) -> [ WhenError(block body, p) ]
+        | WhenError(trapLevel, body, p) -> [ WhenError(trapLevel, block body, p) ]
         | Return(value, p) -> [ Return(Option.map expression value, p) ]
         // Preserve DATA/RESTORE, declaration bounds, branch target spelling and
         // numbered anchors exactly, including computed/unsupported target forms.
@@ -304,10 +304,10 @@ let validate (before: HirProgram) (after: HirProgram) =
         | Restore(e, p) -> [ $"restore:{e}:{p}" ] | Dim(s, bounds, p) -> [ $"dim:{s}:{bounds}:{p}" ]
         | Remark(text, p) -> [ $"remark:{text}:{p}" ]
         | For(id, s, a, b, step, body, p) -> $"for:{id}:{s}:{p}" :: (List.collect exprContract [a;b;step] @ contract body)
-        | ForSequence(id, s, prefix, a, b, suffix, step, body, p) ->
-            $"for-sequence:{id}:{s}:{p}" :: (List.collect exprContract (prefix @ [a;b] @ suffix @ [step]) @ contract body)
+        | ForSequence(id, s, items, body, p) ->
+            $"for-sequence:{id}:{s}:{p}" :: (List.collect exprContract (List.collect forItemExprs items) @ contract body)
         | Repeat(id, name, body, p) -> $"repeat:{id}:{name}:{p}" :: contract body
-        | WhenError(body, p) -> $"handler:{p}" :: contract body
+        | WhenError(trapLevel, body, p) -> $"handler:{trapLevel}:{p}" :: contract body
         | If(e, yes, no, _) -> exprContract e @ contract yes @ (no |> Option.map contract |> Option.defaultValue [])
         | Assign(t, e, _) -> targetContract t @ exprContract e
         | ProcCall(s, ch, args, p) -> $"procedure:{s}:{p}:{List.map argumentKey args}" :: (channelContract ch @ List.collect argContract args)

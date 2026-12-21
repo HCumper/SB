@@ -340,11 +340,7 @@ let ``generated csharp executable supports numbered line targets inside sequence
             [ ForSequence(
                 LoopId 0,
                 counterSymbol,
-                [ literalInt 1; literalInt 2 ],
-                literalInt 5,
-                literalInt 6,
-                [ literalInt 9 ],
-                literalInt 1,
+                [ ForValue(literalInt 1); ForValue(literalInt 2); ForRange(literalInt 5, literalInt 6, literalInt 1); ForValue(literalInt 9) ],
                 [ LineNumber(30, pos)
                   BuiltInCall(Print, None, [ ReadVar(counterSymbol, HirType.Int, pos) ], pos)
                   Next(LoopId 0, pos) ],
@@ -376,11 +372,7 @@ let ``generated csharp executable supports jumps into sequence for loop bodies``
               ForSequence(
                 LoopId 0,
                 counterSymbol,
-                [ literalInt 1; literalInt 2 ],
-                literalInt 5,
-                literalInt 6,
-                [ literalInt 9 ],
-                literalInt 1,
+                [ ForValue(literalInt 1); ForValue(literalInt 2); ForRange(literalInt 5, literalInt 6, literalInt 1); ForValue(literalInt 9) ],
                 [ LineNumber(30, pos)
                   Assign(WriteVar(countSymbol, HirType.Int, pos), Binary(Add, ReadVar(countSymbol, HirType.Int, pos), literalInt 1, HirType.Int, pos), pos)
                   Goto(literalInt 100, pos) ],
@@ -741,7 +733,7 @@ let ``generated csharp executable supports when error continue`` () =
           DataEntries = []
           RestorePoints = []
           Main =
-            [ WhenError(
+            [ WhenError(0,
                 [ Assign(WriteVar(errorFlagSymbol, HirType.Int, pos), CallFunc(ernumSymbol, [], HirType.Int, pos), pos)
                   BuiltInCall(Print, None, [ ReadVar(errorFlagSymbol, HirType.Int, pos) ], pos)
                   BuiltInCall(NamedBuiltIn "CONTINUE", None, [], pos) ],
@@ -774,8 +766,8 @@ let ``generated csharp executable continues a loop after an error in the last st
 // FOR loop, and prefix values, start, end, suffix values and step for a FOR sequence.
 [<TestCase("single-line FOR", "10 FOR i = f(1) TO f(2) STEP f(3) : PRINT \"BODY\"\n", "1\n2\n3\nBODY")>]
 [<TestCase("numbered FOR", "10 FOR i = f(1) TO f(2) STEP f(3)\n20 PRINT \"BODY\"\n30 END FOR i\n", "1\n2\n3\nBODY")>]
-[<TestCase("single-line FOR sequence", "10 FOR i = f(1), f(2) TO f(3), f(5) STEP f(4) : PRINT \"BODY\"\n", "1\n2\n3\n5\n4\nBODY\nBODY\nBODY")>]
-[<TestCase("numbered FOR sequence", "10 FOR i = f(1), f(2) TO f(3), f(5) STEP f(4)\n20 PRINT \"BODY\"\n30 END FOR i\n", "1\n2\n3\n5\n4\nBODY\nBODY\nBODY")>]
+[<TestCase("single-line FOR sequence", "10 FOR i = f(1), f(2) TO f(3) STEP f(4), f(5) : PRINT \"BODY\"\n", "1\n2\n3\n4\n5\nBODY\nBODY\nBODY")>]
+[<TestCase("numbered FOR sequence", "10 FOR i = f(1), f(2) TO f(3) STEP f(4), f(5)\n20 PRINT \"BODY\"\n30 END FOR i\n", "1\n2\n3\n4\n5\nBODY\nBODY\nBODY")>]
 let ``generated csharp executable evaluates for bounds in the same order as the interpreter`` (shape: string) (loop: string) (expected: string) =
     let exitCode, stdout, stderr =
         generateCompileAndRun
@@ -815,7 +807,7 @@ let ``generated csharp executable evaluates for bounds in the same order as the 
             "1 2 1 3")>]
 [<TestCase("int_results",
             "10 a = 1\n20 PRINT 2147483647 + a\n30 b% = 7 : c% = 2\n40 PRINT b% * c%, b% - c%, -b%\n50 x = 2.5 : PRINT x * 2, -x\n",
-            "2147483647\n14      5       -7\n5       -2.5")>]
+            "2147483648\n14      5       -7\n5       -2.5")>]
 let ``generated csharp executable matches the interpreter`` (name: string) (source: string) (expected: string) =
     let exitCode, stdout, stderr = generateCompileAndRun source None
     let actual =
@@ -838,7 +830,7 @@ let ``generated csharp executable continues a single-line repeat loop after an e
           DataEntries = []
           RestorePoints = []
           Main =
-            [ WhenError([ BuiltInCall(NamedBuiltIn "CONTINUE", None, [], pos) ], pos)
+            [ WhenError(0, [ BuiltInCall(NamedBuiltIn "CONTINUE", None, [], pos) ], pos)
               Assign(WriteVar(countSymbol, HirType.Int, pos), literalInt 0, pos)
               Repeat(
                 LoopId 0,
@@ -868,7 +860,7 @@ let ``generated csharp executable supports numbered line jumps inside when error
           DataEntries = []
           RestorePoints = []
           Main =
-            [ WhenError(
+            [ WhenError(0,
                 [ LineNumber(200, pos)
                   Goto(literalInt 210, pos)
                   LineNumber(205, pos)
@@ -1299,3 +1291,24 @@ let ``source SELECT supports exact matching string ranges and REMAINDER`` () =
     let exitCode, stdout, stderr = generateCompileAndRun source None
     Assert.That(exitCode, Is.EqualTo(0), stderr)
     Assert.That(stdout.TrimEnd(), Is.EqualTo("number\nstring\nremainder"))
+
+// Turbo's WHEN_ERROR 1 is tried first; unless it RETRYs, the error passes on to WHEN ERROR.
+[<Test>]
+let ``generated csharp executable tries a when_error 1 handler before when error`` () =
+    let exitCode, stdout, stderr =
+        generateCompileAndRun
+            "10 n=0 : z=0\n20 WHEN ERRor\n30 PRINT \"level 0\"\n40 CONTINUE\n50 END WHEN\n60 WHEN_ERROR 1\n70 n=n+1 : PRINT \"level 1\"\n80 IF n=1 THEN z=1 : RETRY\n90 END_WHEN\n100 x=1 DIV z : PRINT \"retried\"\n110 z=0 : x=1 DIV z\n120 PRINT \"end\"\n"
+            None
+
+    Assert.That(exitCode, Is.EqualTo(0), stderr)
+    Assert.That(stdout.Replace("\r\n", "\n").Trim(), Is.EqualTo("level 1\nretried\nlevel 1\nlevel 0\nend"))
+
+[<Test>]
+let ``generated csharp executable passes a slice to a procedure as a value`` () =
+    let exitCode, stdout, stderr =
+        generateCompileAndRun
+            "10 d$=\"2026-12-21\" : DIM a$(2,10) : a$(1)=\"abcdef\"\n20 word d$(1 TO 4) : show a$(1,2 TO 4) : show d$(9 TO)\n30 DEFine PROCedure word(n)\n40 PRINT n+1\n50 END DEFine\n60 DEFine PROCedure show(s$)\n70 PRINT s$\n80 END DEFine\n"
+            None
+
+    Assert.That(exitCode, Is.EqualTo(0), stderr)
+    Assert.That(stdout.Replace("\r\n", "\n").Trim(), Is.EqualTo("2027\nbcd\n21"))

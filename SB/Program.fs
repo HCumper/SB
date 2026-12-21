@@ -78,18 +78,17 @@ let private printParseError error =
 let private formatHirLoweringError (error: HirLoweringError) =
     let location =
         match error.Position with
-        | Some pos -> $" at %d{pos.EditorLineNo}:%d{pos.Column}"
+        | Some pos -> $" at {Types.describeSourcePosition pos}"
         | None -> String.Empty
 
     $"[{error.Scope}] {error.Message}{location}"
 
 let private formatRuntimeError (error: RuntimeError) =
-    let location =
-        match error.Position with
-        | Some pos -> $" at %d{pos.EditorLineNo}:%d{pos.Column}"
-        | None -> String.Empty
-
-    $"{error.Message}{location}"
+    // The interpreter's messages already name their line (Interpreter.runtimeError).
+    match error.Position with
+    | Some pos when not (error.Message.Contains(Types.describeSourcePosition pos)) ->
+        $"{error.Message} at {Types.describeSourcePosition pos}"
+    | _ -> error.Message
 
 let private normalizeBackendName (backend: string) =
     if String.IsNullOrWhiteSpace backend then
@@ -126,12 +125,12 @@ let rec private blockContainsInput (block: HIR.HirBlock) =
     |> List.exists (fun (stmt: HIR.HirStmt) ->
         match stmt with
         | HIR.HirStmt.Input(_, _, _, _) -> true
-        | HIR.HirStmt.WhenError(body, _) -> blockContainsInput body
+        | HIR.HirStmt.WhenError(_, body, _) -> blockContainsInput body
         | HIR.HirStmt.If(_, thenBlock, elseBlock, _) ->
             blockContainsInput thenBlock
             || (elseBlock |> Option.exists blockContainsInput)
         | HIR.HirStmt.For(_, _, _, _, _, body, _) -> blockContainsInput body
-        | HIR.HirStmt.ForSequence(_, _, _, _, _, _, _, body, _) -> blockContainsInput body
+        | HIR.HirStmt.ForSequence(_, _, _, body, _) -> blockContainsInput body
         | HIR.HirStmt.Repeat(_, _, body, _) -> blockContainsInput body
         | _ -> false)
 
@@ -163,7 +162,7 @@ let private executionThrottleFromSettings settings =
         None
 
 let private run settings =
-    match loadAstFromInput settings with
+    match loadProgramFromInput settings with
     | Error parseError ->
         printParseError parseError
     | Ok(parseTree, inputStream, ast) ->
@@ -181,6 +180,9 @@ let private run settings =
                 Console.Error.WriteLine("If an unresolved name is a keyword of a resident toolkit, declare it with --extensions=<names|file>.")
             1
         else
+            // Warnings, such as a call that leaves out arguments, do not stop compilation.
+            for diagnostic in state.Diagnostics do
+                Console.Error.WriteLine(formatDiagnostic diagnostic)
             match runHirLowering state with
             | Error loweringErrors ->
                 Console.Error.WriteLine("HIR lowering failed:")
@@ -223,6 +225,8 @@ let private run settings =
                                                 |> Result.map (fun hir -> { Ast = mergedAst; Hir = hir })) }
                             | None ->
                                 { defaultRuntimeOptions with
+                                    // A terminal shows the text of every window, #1 and #2 included.
+                                    Host = SBRuntime.DefaultHost.createConsole consoleHostOptions (fun text -> Console.Out.Write text)
                                     ExecutionThrottle = executionThrottleFromSettings settings
                                     InitialSourceProgram = Some ast
                                     LoadProgram = loadRuntimeProgram settings.SyntaxChecking settings.Verbose settings.Logger

@@ -203,12 +203,28 @@ let ``loadAstFromInput relaxed syntax checking logs parser recovery warnings`` (
         match loadAstFromInput settings with
         | Error err -> Assert.Fail($"Expected relaxed syntax checking to recover, got %A{err}")
         | Ok _ ->
-            Assert.That(sink.Messages, Has.Some.Contains("line 3:6 missing 'FOR'"))
+            Assert.That(sink.Messages, Has.Some.Contains("line 30 (3:6): missing 'FOR'"))
     )
 
+// Lines out of order are put in number order, as LOAD puts them; a later copy of a line
+// replaces an earlier one.
+let private topLevelLineNumbers source =
+    withTempSource source (fun path ->
+        match loadAstFromInput (testSettingsWithSyntaxChecking Relaxed path) with
+        | Ok(_, _, Program(_, lines)) -> lines |> List.choose (fun (Line(_, number, _)) -> number)
+        | Error problem -> failwithf "%A" problem)
+
 [<Test>]
-let ``loadAstFromInput relaxed syntax checking rejects out of sequence top level line numbers`` () =
-    withTempSource "20 PRINT 2\n10 PRINT 1\n" (fun path ->
+let ``loadAstFromInput puts out of sequence top level line numbers in order`` () =
+    Assert.That(topLevelLineNumbers "20 PRINT 2\n10 PRINT 1\n20 PRINT 3\n", Is.EqualTo<int list>([ 10; 20 ]))
+
+[<Test>]
+let ``loadAstFromInput puts out of sequence routine body line numbers in order`` () =
+    Assert.That(topLevelLineNumbers "10 DEFine PROCedure demo\n30 PRINT 3\n20 PRINT 2\n40 END DEFine\n", Is.EqualTo<int list>([ 10 ]))
+
+[<Test>]
+let ``loadAstFromInput relaxed syntax checking rejects out of sequence line numbers among unnumbered lines`` () =
+    withTempSource "20 PRINT 2\n10 PRINT 1\nPRINT 3\n" (fun path ->
         match loadAstFromInput (testSettingsWithSyntaxChecking Relaxed path) with
         | Error(ParseError message) -> Assert.That(message, Does.Contain("Out-of-sequence line number 10 after 20"))
         | Error(FileNotFound fileName) -> Assert.Fail($"Expected line sequence error, got missing file %s{fileName}")
@@ -216,22 +232,14 @@ let ``loadAstFromInput relaxed syntax checking rejects out of sequence top level
     )
 
 [<Test>]
-let ``loadAstFromInput relaxed syntax checking rejects out of sequence routine body line numbers`` () =
-    withTempSource "10 DEFine PROCedure demo\n30 PRINT 3\n20 PRINT 2\n40 END DEFine\n" (fun path ->
-        match loadAstFromInput (testSettingsWithSyntaxChecking Relaxed path) with
-        | Error(ParseError message) -> Assert.That(message, Does.Contain("Out-of-sequence line number 20 after 30 in routine 'demo'"))
-        | Error(FileNotFound fileName) -> Assert.Fail($"Expected line sequence error, got missing file %s{fileName}")
-        | Ok _ -> Assert.Fail("Expected relaxed mode to reject out-of-sequence routine line numbers.")
-    )
-
-[<Test>]
 let ``loadAstFromInput relaxed syntax checking reports the syntax errors when the recovered tree cannot become an AST`` () =
-    // The grammar needs a TO range in a FOR list, so FOR j = 1, 2, 3 is a syntax error. Inside another
-    // FOR loop, the tree ANTLR builds while recovering has a FOR body with no END FOR or NEXT.
-    withTempSource "10 FOR i = 1 TO 2\n20 FOR j = 1, 2, 3\n30 END FOR j\n40 END FOR i\n" (fun path ->
+    // STEP follows only a TO range (For_List, P 23742-23758), so FOR j = 1, 2 STEP 3 is a syntax
+    // error. Inside another FOR loop, the tree ANTLR builds while recovering has a FOR body with no
+    // END FOR or NEXT.
+    withTempSource "10 FOR i = 1 TO 2\n20 FOR j = 1, 2 STEP 3\n30 END FOR j\n40 END FOR i\n" (fun path ->
         match loadAstFromInput (testSettingsWithSyntaxChecking Relaxed path) with
         | Error(ParseError message) ->
-            Assert.That(message, Does.Contain("line 2:18 no viable alternative"))
+            Assert.That(message, Does.Contain("line 20 (2:"))
             Assert.That(message, Does.Contain("has no END FOR or NEXT."))
         | Error(FileNotFound fileName) -> Assert.Fail($"Expected a parse error, got missing file %s{fileName}")
         | Ok _ -> Assert.Fail("Expected the malformed FOR list to be rejected.")
@@ -379,3 +387,52 @@ let ``DEBUG declarations in remarks and text leave conditional compilation activ
 let ``an abbreviated DEBUG procedure declaration keeps its calls`` () =
     let source = "10 DEBUG 1\n20 PRINT \"after\"\n30 STOP\n40 DEF PROC DEBUG(n)\n50 PRINT n\n60 END DEF\n"
     Assert.That(executeNumberedProgram source, Is.EqualTo("1\nafter\n"))
+
+[<Test>]
+let ``a FOR list runs its values and ranges in order`` () =
+    let source = "10 FOR i=1 TO 3,7,10 TO 6 STEP -2,20\n20 PRINT i\n30 END FOR i\n"
+    Assert.That(executeNumberedProgram source, Is.EqualTo("1\n2\n3\n7\n10\n8\n6\n20\n"))
+
+[<Test>]
+let ``a string literal can be sliced`` () =
+    let source = "10 PRINT \"JanFebMar\"(4 TO 6)\n20 PRINT \"abcdef\"(3)\n30 a$=\"abcdef\":PRINT a$( TO 2);a$(5 TO )\n"
+    Assert.That(executeNumberedProgram source, Is.EqualTo("Feb\nc\nabef\n"))
+
+[<Test>]
+let ``short SELect forms test the value on the SELect line`` () =
+    let source = "10 j=8\n20 SELect ON j=0,8,32:PRINT \"hit\"\n30 SELect ON j:=1:PRINT \"one\":=8:PRINT \"eight\"\n40 SELect ON j=1:PRINT \"wrong\"\n50 PRINT \"end\"\n"
+    Assert.That(executeNumberedProgram source, Is.EqualTo("hit\neight\nend\n"))
+
+[<Test>]
+let ``an empty THEN still runs the ELSE part`` () =
+    let source = "10 a=0\n20 IF a THEN PRINT \"t\":ELSE PRINT \"f\"\n30 IF a: ELSE PRINT \"e\"\n40 IF a THEN ELSE PRINT \"g\"\n"
+    Assert.That(executeNumberedProgram source, Is.EqualTo("f\ne\ng\n"))
+
+[<Test>]
+let ``a one-line DEFine called with a channel gets the channel as its first argument`` () =
+    let source = "10 pp #1\n20 STOP\n30 DEFine PROCedure pp(ch):PRINT ch:END DEFine\n"
+    Assert.That(executeNumberedProgram source, Is.EqualTo("1\n"))
+
+[<Test>]
+let ``RUN restarts the program and RUN n goes to line n`` () =
+    let source = "10 n=n+1:PRINT n\n20 IF n<2:RUN\n30 IF n<4:RUN 10\n"
+    Assert.That(executeNumberedProgram source, Is.EqualTo("1\n2\n3\n4\n"))
+
+[<Test>]
+let ``a line SB cannot read stops the compile`` () =
+    withTempSource "10 PRINT 1\n20 PRINT (2\n" (fun path ->
+        match loadProgramFromInput (testSettingsWithSyntaxChecking Relaxed path) with
+        | Ok _ -> Assert.Fail("Expected the unreadable line to be an error")
+        | Error problem -> Assert.That($"%A{problem}", Does.Contain("line 20 (2:11): no viable alternative")))
+
+[<Test>]
+let ``syntax errors are reported without the line order errors their recovery causes`` () =
+    // Recovering from "STEP 3" leaves a line numbered 3 after line 30.
+    withTempSource "10 PRINT 1\n20 PRINT (2\n30 FOR i=1,2 STEP 3:PRINT i\n" (fun path ->
+        match loadProgramFromInput (testSettingsWithSyntaxChecking Relaxed path) with
+        | Ok _ -> Assert.Fail("Expected the unreadable lines to be errors")
+        | Error problem ->
+            let message = $"%A{problem}"
+            Assert.That(message, Does.Contain("line 20 (2:11): no viable alternative"))
+            Assert.That(message, Does.Contain("line 30 (3:13): extraneous input 'STEP'"))
+            Assert.That(message, Does.Not.Contain("Out-of-sequence")))

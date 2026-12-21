@@ -110,7 +110,7 @@ let build (context:Context) scope body =
             forRegions[loop]<-{Initialiser=init;Check=test;Advance=advance;Members=members}
             normal init test
             init
-        | ForSequence(loop,s,prefix,first,last,suffix,step,body,_) ->
+        | ForSequence(loop,s,items,body,_) ->
             uncertain <- true
             // Enumeration/range sequencing has several saved continuations.
             // Keep the full cycle but make its counter unconstrained.
@@ -120,14 +120,14 @@ let build (context:Context) scope body =
             let inside = block ((loop,(advance,next))::loops) body advance
             normal test inside
             edge test next BranchFalse Unconditional false (Set.singleton s)
-            let init = node(ForInitialise(s,prefix@[first;last]@suffix@[step],None))
+            let init = node(ForInitialise(s,List.collect forItemExprs items,None))
             normal init test
             init
         | Repeat(loop,_,body,_) ->
             let top = node(Join "REPeat")
             normal top (block ((loop,(top,next))::loops) body top)
             top
-        | WhenError(body,position) ->
+        | WhenError(trapLevel,body,position) ->
             uncertain <- true
             // Falling off END WHEN is an implicit CONTINUE, not job exit.
             // Its saved retry context can resume at an unnumbered boundary.
@@ -135,7 +135,7 @@ let build (context:Context) scope body =
             arbitraryContinuations.Add resume |> ignore
             let handler = block loops body resume
             handlers.Add handler
-            let install = node(Statement(WhenError([],position)))
+            let install = node(Statement(WhenError(trapLevel,[],position)))
             normal install next
             install
         | _ ->

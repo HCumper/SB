@@ -14,6 +14,13 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
   priority table (P 11242-11250).
 - Unary `+` and `-` accept a value whose type is known only at run time, such as an untyped
   parameter, as the binary operators do.
+- The other operators bind as in Turbo's table (P 11246), tightest first: `&`, `INSTR`, `^`,
+  `*` `/` `MOD` `DIV`, `+` `-`, the comparisons, `NOT`, `AND`, then `OR` and `XOR`. So
+  `"n="&1+1` is `("n="&1)+1`, an error as on the QL: write `"n="&(1+1)`. `NOT a=b` is
+  `NOT (a=b)`.
+- A string literal can be sliced, and either end of a slice left out: `"JanFebMar"(4 TO 6)` is
+  `Feb`, `"abcdef"(3)` is `c`, `a$( TO 3)` and `a$(5 TO )` take the start and the rest.
+- `REM` is short for `REMark` when no letter, digit, `_`, `$` or `%` follows it.
 
 ## Statements and lines
 
@@ -29,6 +36,32 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
 - `SELect ON` a plain variable tests the variable itself at each clause, as Turbo does, rather
   than a copy declared LOCal on every call of the routine (Getsym, P 24858). The selector is
   copied only when it is not a plain variable or a clause value calls a function.
+- `IF a THEN` or `IF a :` with nothing after it starts a long-form IF; anything after the
+  `THEN` or colon, a `REMark` included, makes it short-form (P 22298). The THEN part may be
+  empty: `IF a THEN : ELSE b`, `IF a : ELSE b` and `IF a THEN ELSE b`.
+- `FOR` takes a list of values and ranges, run in order: `FOR i = 1 TO 3, 7, 10 TO 6 STEP -2, 20`
+  gives 1, 2, 3, 7, 10, 8, 6, 20.
+- `SELect` can test on its own line: `SELect ON j=0,8,32 : PRINT "hit"`, or `SELect ON j :
+  =1 : a : =8 : b`. Several `=` clauses may share a line; the lines after it belong to the last.
+- A routine can be defined on one line: `DEFine PROCedure p(x) : PRINT x : END DEFine`. It
+  may also be defined among a block's lines, as SuperBASIC skips over a definition when it runs
+  the block.
+  `END DEFine`'s name is ignored, as Turbo ignores it (P 22886); SB warns when it differs.
+- A call gives the program's own routine the arguments it lists. Missing ones are empty and
+  extra ones are ignored, with a warning, as Turbo's "Missing parameter(s) assumed" and "Excess
+  parameter(s) ignored" (P 21254-21318). A channel is the first argument: `p #2,x` passes 2 and
+  x. `TO` separates arguments as a comma does: `CopyRec f$,i% TO f$,i%+1` passes four, and
+  `COPY a$ TO b$` two.
+- A name that looks like a device or file, such as `ram1_x`, `flp1_`, `win1_dir_f`, `ser1` or
+  `con_512x256a0x0`, is passed to a resident routine as its own name when the program never
+  assigns or declares it, as SuperBASIC passes an unset name: `OPEN #3,ser1`, `DELETE ram1_x`.
+- `INPUT` lays out its prompts with PRINT's separators, and a prompt may follow a variable:
+  `INPUT "Name";n$,"Age";a`. Turbo compiles one INPUT context (IR 282) for the statement; SB
+  compiles one for each run of prompts and the variables after them, which looks the same on
+  screen.
+- `RUN` goes back to the start of the program without clearing its variables, and `RUN n` to
+  line n, as `GO TO n` (P 21606-21634).
+- `SDATE` takes the seconds since 1961, or the year, month, day, hours, minutes and seconds.
 - In `PRINT`, a leading `\` is the newline separator: `PRINT \"text"`. After a channel, the
   first separator only ends the channel, whatever it is: `PRINT #1\\"text"` starts one new line
   and `PRINT #1,"text"` does not move to a zone (P 21758-21762).
@@ -41,10 +74,42 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
   declaration is read keeps its full rank; its sizes are found at run time.
 - `TURBO_objdat n` sets the compiled job's dataspace to n KiB and `TURBO_objstk n` its stack, as
   Turbo passes them to its code generator (P 14102-14106, 20454-20478): the last of each wins,
-  and a stack below 350 bytes becomes 348.
+  and a stack below 350 bytes becomes 348. `DATA_AREA n` is the Turbo Toolkit's name for
+  `TURBO_objdat n` (P 14066).
+- `WHEN_ERROR 1` ... `END_WHEN` is Turbo's second error trap (IR 328, P 23282). An error goes to
+  it first. Unless it RETRYs or STOPs, the error then passes to the `WHEN ERROR` (level 0)
+  handler: at `END_WHEN`, at `CONTINUE`, or when the handler fails, when that error passes
+  instead. Every back end follows this. In compiled code `RETRY` resumes after the last
+  `RETRY_HERE` for its level, as in Turbo; SB's other back ends retry the statement.
+- Lines out of number order are put in order, as LOAD puts them, with a warning; a later line
+  with the same number replaces an earlier one. This applies when every line is numbered.
+- A block left unfinished is closed where Turbo's parser closes it, with a warning
+  (P 22842-23058, 23466, 23602-23714). A `DEFine`, an `END DEFine` or the end of the program
+  closes the blocks open in a routine. An `END IF`, `END SELect` or `END WHEN` closes the
+  blocks opened inside the one it ends. An `END FOR` or `END REPeat` reached through an open
+  IF or SELect is taken as `NEXT`: the loop's pass ends there and the loop is left after the
+  block. An `ELSE` closes the blocks opened inside its IF. A spare `END` or `ELSE`, with no
+  block of its kind open, is ignored, as Turbo's "Spare END or ELSE ignored": the statements
+  after a spare `ELSE` run whatever the condition.
+- In `INPUT`, a leading `\` is the newline separator before the prompt, as in PRINT:
+  `INPUT\"Name? ";n$`. It is not Toolkit II's `\file` form.
+- `FuNction` and `LOCal` may be shortened to their capitals: `DEF FN sq(x)`, `LOC a$`.
 
 ## Names, types and parameters
 
+- A name with no `$` or `%` holds a floating point value, unless `IMPLICIT` says otherwise: after
+  `n=1:n=n/2`, `n` is 0.5. A parameter takes its argument's type.
+- A string is converted where a number is expected, as Turbo's Coerce converts it (P 19182):
+  `ABS("-7")` is 7 and `FOR i=1 TO "3"` runs three times. A constant that is not a number is
+  still an error.
+- A variable that first gets its value as an argument, as in `p e` where `p` sets its parameter,
+  is created there: SuperBASIC passes a variable by reference.
+- A slice, such as `d$(1 TO 4)` or `a$(2,3 TO)`, is passed to a routine as a value, converted to
+  the parameter's type as Turbo's Resolve_Param converts it (P 21358, 18510): `word d$(1 TO 4)`
+  gives `word`'s parameter `n` the number 2026. `+` always adds numbers; `&` joins strings.
+- `LOCal x` in a routine whose parameter is `x` keeps the parameter and the value passed: Turbo's
+  LOCal saves a simple name's value for the return (P 24250), as it does a parameter's.
+- Byte `$7F`, the QL's copyright sign, is kept in strings and remarks.
 - A `MANIFEST` is a constant of the whole program wherever it is written: Turbo's parser
   declares its constants inside a procedure (P 10286-10426) and uses them everywhere.
 - The Turbo Toolkit procedures and functions in Turbo's own name table (P 11662-11898), such
@@ -59,7 +124,9 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
   P 21494-21566): `FLEN(\f$)`, `SET_FUPDT \f$,date`, `SEXEC_O a$ TO b$`. A compiled procedure
   takes no notice of them. Subscripts accept a comma only.
 - A numeric variable that stands alone as an argument goes to a resident routine by reference
-  (IR 108), so a toolkit procedure can change it. An expression is a value, `+n%` and `n%+0`
+  (IR 108), so a toolkit procedure can change it. So does a whole array: its vector (IR 108) and
+  the array marker 0 (IR 263) give the routine the array itself (P 18754-18766), which it reads
+  through the BASIC array descriptor the runtime builds. An expression is a value, `+n%` and `n%+0`
   included; parentheses alone do not make one. Routines with typed parameters in Turbo's name
   table, such as `OPEN`, `LBYTES` and `SIN`, take values (Set_ref1, P 27478). Strings are values
   too, as Turbo passes a DIMensioned one.
@@ -67,7 +134,8 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
   itself or a string holding it.
 - A slice can be assigned: `a$(2 TO 3)="XY"`, `b$(i,4 TO)=c$` (IR 176).
 - `REFERENCE` may stand before the `DEFine` it describes, as Turbo has it (P 15754), or inside
-  the routine. `REFERENCE v$(0,0)` gives an array's rank.
+  the routine. `REFERENCE v$(0,0)` gives an array's rank, so `DIMN(v$,2)` gives the bounds of
+  the array passed.
 - A routine may index an array that a caller declares with `LOCal`: SuperBASIC's LOCal names
   are visible to the routines a routine calls. A routine's own scalar still cannot be indexed.
 - `LEN` takes any value; a number is measured as its string form, so `LEN(123)` is 3.
@@ -90,18 +158,26 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
 ## Toolkit keywords
 
 Turbo takes the keywords of every toolkit loaded in the machine it runs on. SB knows those of the
-ROM, the Turbo Toolkit and Toolkit II. Name any others when compiling, either in the option or in
-a file of names; `AppSettings:Extensions` in `appsettings.json` takes the same:
+ROM, the Turbo Toolkit, Toolkit II and SMSQ/E, with its Pointer Environment, Hotkey System, Window
+Manager and device drivers. They are listed in [ExtensionNames.fs](../SB/ExtensionNames.fs). Name
+any others when compiling, either in the option or in a file of names; `AppSettings:Extensions` in
+`appsettings.json` takes the same:
 
 ```powershell
 SB program.bas program_exe false turbo --extensions=MORE,UPPER$,RAMTOP
 SB program.bas program_exe false turbo --extensions=toolkit-names.txt
 ```
 
-A name that the program declares or assigns anywhere stays its own. A name that nothing in the
-program sets is compiled as an unset variable, with a warning, since a missing toolkit function
-looks the same: `PRINT UPPER$(a$)`. The compiled program needs the toolkit when it runs, and SB's
-other back ends cannot call one.
+A name that the program declares or assigns anywhere stays its own. SB rejects an unknown
+procedure, and an unknown function outside a routine. Inside a routine the function's name could be
+a variable that a caller declares, so SB compiles one that nothing in the program sets as an unset
+variable, with a warning: `PRINT UPPER$(a$)`. The compiled program needs the toolkit when it runs,
+and a keyword known to SB is no sign that the QL has it. SB's other back ends cannot call one.
+
+When the program starts, Turbo's runtime looks each keyword up in SuperBASIC's name list, matching
+upper and lower case exactly, and reports `GETHEAD is not loaded.` for one it cannot find. SB writes
+the names in upper case, as nearly every toolkit defines them, except `GetHEAD` and `SetHEAD`, which
+the Turbo Toolkit defines in mixed case (P 11874, 11878).
 
 Only Turbo's 15 compiler directives (P 11790-11846), such as `TURBO_taskn` and `TURBO_optim`, are
 left out of the program. Any other `TURBO_` name is a call.
@@ -120,9 +196,8 @@ was built with them, and they decide its speed: see the
 
 ## Limits
 
-- An array, or an element or slice of a string array, cannot be passed to a resident routine by
-  reference as Turbo does. SB rejects a whole array and passes an element or slice as a value,
-  so a routine that changes one changes a copy.
+- An element or slice of a string array cannot be passed to a resident routine by reference as
+  Turbo does. SB passes it as a value, so a routine that changes one changes a copy.
 - Only the `turbo` and `turboir` back ends can assign a slice.
 - `$hex` literals are accepted, but the JS ROM's SuperBASIC does not load them; Minerva and
   SMSQ/E do.

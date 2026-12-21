@@ -1394,6 +1394,21 @@ let ``built-ins use their templates and other routines go through the resident l
     """ (section "10003:" "0" output)
 
 [<Test>]
+let ``resident names keep Turbo Toolkit's mixed-case spelling`` () =
+    // Turbo's runtime matches names in SuperBASIC's name list byte for byte, and Turbo Toolkit
+    // defines GetHEAD and SetHEAD in mixed case, so GETHEAD would not be found.
+    let output = compile (source """
+        10 gethead #3,1000
+        20 SETHEAD #3,1000
+        30 Print_Using #1,"#",1
+    """)
+    let names =
+        listingLines output
+        |> List.filter (fun line -> line.StartsWith "261 " && not (line.StartsWith "261 -1"))
+        |> List.map (fun line -> line.Split('"').[1])
+    Assert.That(String.concat " " names, Is.EqualTo("GetHEAD SetHEAD PRINT_USING"))
+
+[<Test>]
 let ``MANIFEST constants are folded and IMPLICIT% types storage`` () =
     let output = compile (source """
         10 MANIFEST limit = 10
@@ -1593,6 +1608,22 @@ let ``TURBO_objdat and TURBO_objstk give the job's dataspace and stack`` () =
     Assert.That(intercom "10 TURBO_objstk 400\n20 TURBO_objstk 200\n30 TURBO_objdat 5\n40 TURBO_objdat 7", Is.EqualTo({ DataspaceKiB = Some 7; StackSize = Some 348 }))
     Assert.That(intercom "10 TURBO_objstk 40000", Is.EqualTo({ DataspaceKiB = None; StackSize = Some 32000 }))
 
+// DATA_AREA is the Turbo Toolkit's name for TURBO_objdat (P 14066).
+[<Test>]
+let ``DATA_AREA gives the job's dataspace as TURBO_objdat does`` () =
+    let intercom text = intercomDirectives (snd (lowerSource (source text)))
+    Assert.That(intercom "10 DATA_AREA 37\n20 PRINT 1", Is.EqualTo({ DataspaceKiB = Some 37; StackSize = None }))
+
+// Byte 0x7F, the QL's copyright sign, reaches the program unchanged.
+[<Test>]
+let ``a string holding byte 0x7F keeps that byte`` () =
+    let state, hir = lowerFile [| yield! "10 a$=\""B |> Seq.map byte; 0x7Fuy; yield! "\":PRINT a$\n"B |> Seq.map byte |]
+    match generateTurboExecutableFromLoweredHirWithRegisterAllocation HirTurboOptimizer.defaultOptions false false state "t" hir with
+    | Result.Ok(_, executable) ->
+        let bytes = TurboCodegen.executableFile executable
+        Assert.That(bytes |> Array.windowed 3 |> Array.exists (fun w -> w = [| 0uy; 1uy; 0x7Fuy |]), Is.True)
+    | Result.Error errors -> failwith (String.concat "; " errors)
+
 [<Test>]
 let ``TURBO_objdat sizes the executable's dataspace`` () =
     let state, hir = lowerSource (source "10 TURBO_objdat 100\n20 PRINT 1")
@@ -1675,10 +1706,12 @@ let ``resident routine arguments keep TO, a leading TO and a later '#'`` () =
 // ---------------------------------------------------------------------------
 
 [<Test>]
-let ``RUN is rejected`` () =
-    let errors = compileWith id (source "10 RUN") |> expectErrors
+let ``RUN jumps to the program body and RUN n to line n`` () =
+    let output = compile (source "10 PRINT 1\n20 RUN 10\n30 RUN")
 
-    Assert.That(errors, Is.EquivalentTo([ "line 10 (1:3): RUN has no Turbo IR equivalent in the specification." ]))
+    Assert.That(listingLines output, Does.Contain("20010: ; line 10"))
+    Assert.That(body output, Does.Contain("242 20010"))
+    Assert.That(body output, Does.Contain("242 10002"))
 
 [<Test>]
 let ``characters outside the QL character set are rejected`` () =
@@ -2301,7 +2334,7 @@ let ``a program the backend rejects fails the command`` () =
     withTempDirectory (fun dir ->
         let sourcePath = Path.Combine(dir, "run.bas")
         let outputPath = Path.Combine(dir, "run.ir")
-        File.WriteAllText(sourcePath, source "10 RUN")
+        File.WriteAllText(sourcePath, source "10 n=20\n20 GO TO n")
 
         let exitCode = Program.main [| sourcePath; outputPath |]
 
@@ -2354,6 +2387,24 @@ let ``a resident routine is told the separators of its arguments`` (statement: s
 let ``only a routine without typed parameters gets numeric variables by reference`` (statement: string) (expected: string) =
     // Set_ref1, P 27478; the typed lists are in the parser's name table, P 11610-12448.
     Assert.That(residentCallsOf statement, Is.EqualTo<string list>([ expected ]))
+
+[<TestCase("OPEN_OVER #3,\"ram1_x\"", "[93 01] OPEN_OVER")>]
+[<TestCase("OPEN_OVER #3,ram1_x", "[93 01] OPEN_OVER")>]
+[<TestCase("OPEN_DIR #3,flp1_", "[93 01] OPEN_DIR")>]
+[<TestCase("OPEN_DIR #3,f$", "[93 01] OPEN_DIR")>]
+[<TestCase("NET n%", "[03] NET")>]
+[<TestCase("QUIT", "[] QUIT")>]
+[<TestCase("WIN_USE \"flp\"", "[01] WIN_USE")>]
+[<TestCase("EXEP f$;\"x\"", "[21 01] EXEP")>]
+[<TestCase("PRINT MACHINE", "[] MACHINE")>]
+[<TestCase("PRINT DMEDIUM_NAME$(\\f$)", "[30 01] DMEDIUM_NAME$")>]
+let ``Toolkit II and SMSQ/E keywords need no declaration`` (statement: string) (expected: string) =
+    Assert.That(residentCallsOf statement, Is.EqualTo<string list>([ expected ]))
+
+[<Test>]
+let ``OPEN_OVER takes an unquoted device name as OPEN does`` () =
+    let opened name = body (compile (source $"10 OPEN_OVER #3,{name}"))
+    Assert.That(opened "ram1_x", Is.EqualTo<string list>(opened "\"ram1_x\""))
 
 [<Test>]
 let ``a variable goes to a toolkit routine as its vector offset`` () =
@@ -2473,3 +2524,59 @@ let ``REFERENCE before the DEFine is the same as inside it`` () =
     let within = compile (program "" "60 REFERENCE c%,v$(0,0)")
     Assert.That(body outside, Is.EqualTo<string list>(body within))
     Assert.That(body outside |> List.exists (fun line -> line.StartsWith "246 "), Is.True)
+
+[<Test>]
+let ``INPUT lays out its prompts as PRINT does`` () =
+    let output = compile (source "10 INPUT \"n?\"\\\"m?\";m$")
+
+    assertLines """
+        106 1
+        282
+        169 "n?"
+        186
+        203
+        169 "m?"
+        186
+        180
+        264 1 ; M$
+        203
+        220
+    """ (body output)
+
+[<Test>]
+let ``INPUT takes a prompt after a variable and ends the line once`` () =
+    let output = compile (source "10 INPUT \"a\";x;\" b\";y")
+    let lines = body output
+
+    // One INPUT context for each run of prompts and variables; only the last ends the line.
+    Assert.That(lines |> List.filter ((=) "282") |> List.length, Is.EqualTo(2))
+    Assert.That(lines |> List.filter ((=) "203") |> List.length, Is.EqualTo(1))
+    Assert.That(lines, Does.Contain("169 \" b\""))
+    Assert.That(String.concat " " lines[lines.Length - 2 ..], Is.EqualTo("203 220"))
+
+[<Test>]
+let ``INPUT moves to a column with TO`` () =
+    let output = compile (source "10 INPUT TO 8;\"Have \";yn$")
+
+    assertLines """
+        106 1
+        282
+        106 8
+        205
+        169 "Have "
+        186
+        180
+        264 1 ; YN$
+        203
+        220
+    """ (body output)
+
+[<Test>]
+let ``INPUT lays out what follows a variable with its separator`` () =
+    let output = compile (source "10 INPUT x\\y!z")
+    let lines = body output
+
+    // '\' after x starts a new line before y, and '!' after y gives a space before z.
+    Assert.That(lines |> List.filter ((=) "282") |> List.length, Is.EqualTo(3))
+    Assert.That(lines |> List.filter ((=) "203") |> List.length, Is.EqualTo(2))
+    Assert.That(lines, Does.Contain("204"))

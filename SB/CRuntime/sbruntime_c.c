@@ -168,6 +168,18 @@ void sb_pop_error_frame(void)
     free(frame);
 }
 
+/* RETRY and CONTINUE leave a handler from inside a statement's frame; its scope restores the
+   frames it had when the error was dispatched. */
+void* sb_error_frame_mark(void)
+{
+    return sb_error_frames;
+}
+
+void sb_error_frames_restore(void* mark)
+{
+    while (sb_error_frames && (void*)sb_error_frames != mark) sb_pop_error_frame();
+}
+
 void sb_record_error_context(int line, int retry_line, int continue_line)
 {
     sb_error_line = line;
@@ -439,13 +451,15 @@ Value concat_value(Value left, Value right)
     return make_string(buffer);
 }
 
-Value add_value(Value left, Value right) { return (left.type == TYPE_STRING || right.type == TYPE_STRING) ? concat_value(left, right) : make_float(as_double(left) + as_double(right)); }
+/* + adds numbers, converting a string operand as SuperBASIC does: "2026"+1 is 2027. & concatenates. */
+Value add_value(Value left, Value right) { return make_float(as_double(left) + as_double(right)); }
 Value subtract_value(Value left, Value right) { return make_float(as_double(left) - as_double(right)); }
 Value multiply_value(Value left, Value right) { return make_float(as_double(left) * as_double(right)); }
 Value divide_value(Value left, Value right) { return make_float(as_double(left) / as_double(right)); }
 Value power_value(Value left, Value right) { return make_float(pow(as_double(left), as_double(right))); }
-Value integer_divide_value(Value left, Value right) { return make_int(as_int(left) / as_int(right)); }
-Value modulo_value(Value left, Value right) { return make_int(as_int(left) % as_int(right)); }
+/* DIV or MOD by zero is SuperBASIC's overflow error, which WHEN ERROR can trap. */
+Value integer_divide_value(Value left, Value right) { int divisor = as_int(right); if (divisor == 0) sb_raise_error(-18, "ERR_OV", "Overflow"); return make_int(as_int(left) / divisor); }
+Value modulo_value(Value left, Value right) { int divisor = as_int(right); if (divisor == 0) sb_raise_error(-18, "ERR_OV", "Overflow"); return make_int(as_int(left) % divisor); }
 Value bitwise_and_value(Value left, Value right) { return make_int(as_int(left) & as_int(right)); }
 Value bitwise_or_value(Value left, Value right) { return make_int(as_int(left) | as_int(right)); }
 Value bitwise_xor_value(Value left, Value right) { return make_int(as_int(left) ^ as_int(right)); }
@@ -478,7 +492,8 @@ Value compare_less_than(Value left, Value right) { return make_int((left.type ==
 Value compare_less_than_or_equal(Value left, Value right) { return make_int((left.type == TYPE_STRING || right.type == TYPE_STRING) ? strcmp(as_string(left), as_string(right)) <= 0 : as_double(left) <= as_double(right)); }
 Value compare_greater_than(Value left, Value right) { return make_int((left.type == TYPE_STRING || right.type == TYPE_STRING) ? strcmp(as_string(left), as_string(right)) > 0 : as_double(left) > as_double(right)); }
 Value compare_greater_than_or_equal(Value left, Value right) { return make_int((left.type == TYPE_STRING || right.type == TYPE_STRING) ? strcmp(as_string(left), as_string(right)) >= 0 : as_double(left) >= as_double(right)); }
-Value instr_value(Value left, Value right) { const char* source = as_string(left); const char* found = strstr(source, as_string(right)); return make_int(found ? (int)(found - source) + 1 : 0); }
+/* a$ INSTR b$ is where a$ is found in b$, as in the interpreter and the C# runtime. */
+Value instr_value(Value left, Value right) { const char* source = as_string(right); const char* found = strstr(source, as_string(left)); return make_int(found ? (int)(found - source) + 1 : 0); }
 Value slice_range_value(Value left, Value right) { (void)left; return right; }
 Value unsupported_unary(const char* name, Value value) { runtime_not_supported(name); return value; }
 Value unsupported_binary(const char* name, Value left, Value right) { runtime_not_supported(name); return left; }
@@ -1574,12 +1589,51 @@ void execute_input(Value channel, int prompt_count, ...)
     va_list args;
     int i;
     sb_runtime_init();
+    int column = 0;
+    int separate = 0;
     va_start(args, prompt_count);
+    /* The prompts are laid out by the PRINT markers among them, as PRINT's items are; other
+       prompts that meet are separated by a space, as before. */
     for (i = 0; i < prompt_count; i++)
     {
         Value prompt = va_arg(args, Value);
-        write_to_channel(channel, as_string(prompt));
-        if (i + 1 < prompt_count) write_to_channel(channel, " ");
+        const char* text = as_string(prompt);
+        if (strcmp(text, "\xEE\x80\x80" "PRINT_CONTINUE" "\xEE\x80\x80") == 0) continue;
+        if (strcmp(text, "\xEE\x80\x80" "PRINT_COMMA" "\xEE\x80\x80") == 0)
+        {
+            int next = (column / 8 + 1) * 8;
+            while (column < next) { write_to_channel(channel, " "); column++; }
+            separate = 0;
+            continue;
+        }
+        if (strcmp(text, "\xEE\x80\x80" "PRINT_PLING" "\xEE\x80\x80") == 0)
+        {
+            if (column > 0) { write_to_channel(channel, " "); column++; }
+            separate = 0;
+            continue;
+        }
+        if (strcmp(text, "\xEE\x80\x80" "PRINT_NEWLINE" "\xEE\x80\x80") == 0)
+        {
+            write_to_channel(channel, "\n");
+            column = 0;
+            separate = 0;
+            continue;
+        }
+        if (strcmp(text, "\xEE\x80\x80" "PRINT_TO" "\xEE\x80\x80") == 0)
+        {
+            if (i + 1 < prompt_count)
+            {
+                int target = as_int(va_arg(args, Value));
+                i++;
+                while (column < target) { write_to_channel(channel, " "); column++; }
+            }
+            separate = 0;
+            continue;
+        }
+        if (separate) { write_to_channel(channel, " "); column++; }
+        write_to_channel(channel, text);
+        column += (int)strlen(text);
+        separate = 1;
     }
     va_end(args);
     if (!read_line_from_channel(channel, sb_input_buffer, sizeof(sb_input_buffer))) sb_input_buffer[0] = '\0';

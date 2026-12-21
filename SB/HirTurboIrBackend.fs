@@ -377,6 +377,7 @@ module private Op =
     let retry = 325
     let retryHere = 326
     let whenGlobal = 327
+    let whenLocal = 328
     let stringToInt = 333
     let floatToInt = 334
     let retry1Here = 346
@@ -831,6 +832,8 @@ let private printCommaSentinel = "PRINT_COMMA"
 let private printContinueSentinel = "PRINT_CONTINUE"
 let private printPlingSentinel = "\uE000PRINT_PLING\uE000"
 let private printToSentinel = "\uE000PRINT_TO\uE000"
+/// '\\' among INPUT's prompts (AstToHir.lowerInputArgs); PRINT starts a new statement instead.
+let private printNewlineSentinel = "\uE000PRINT_NEWLINE\uE000"
 
 let private fitsWord (value: int) = value >= -32768 && value <= 32767
 
@@ -893,9 +896,9 @@ let rec private iterStatements (visit: HirStmt -> unit) (block: HirBlock) =
     for stmt in block do
         visit stmt
         match stmt with
-        | WhenError(body, _)
+        | WhenError(_, body, _)
         | For(_, _, _, _, _, body, _)
-        | ForSequence(_, _, _, _, _, _, _, body, _)
+        | ForSequence(_, _, _, body, _)
         | Repeat(_, _, body, _) -> iterStatements visit body
         | If(_, thenBlock, elseBlock, _) ->
             iterStatements visit thenBlock
@@ -942,7 +945,7 @@ let private statementExprs stmt =
     | Input(channel, prompts, targets, _) -> channelExprs channel @ prompts @ (targets |> List.map targetAsExpr)
     | If(condition, _, _, _) -> [ condition ]
     | For(_, _, start, finish, step, _, _) -> [ start; finish; step ]
-    | ForSequence(_, _, prefix, start, finish, suffix, step, _, _) -> prefix @ [ start; finish ] @ suffix @ [ step ]
+    | ForSequence(_, _, items, _, _) -> List.collect forItemExprs items
     | Goto(target, _)
     | Gosub(target, _) -> [ target ]
     | OnGoto(selector, targets, _)
@@ -992,6 +995,17 @@ let private routinesWithTypedParameters =
     // Turbo holds no type for ATAN's argument, but the ROM function only reads it, and SB's
     // native loops rely on that.
     |> Set.ofArray |> Set.add "ATAN"
+
+/// The spelling a resident routine's name must have in the program's name list. Turbo's runtime
+/// finds each name in SuperBASIC's name list by an exact, case-sensitive byte comparison
+/// (Library 5.37, L998), and Turbo Toolkit defines these two in mixed case, as Turbo's own table
+/// spells them (P 11874, 11878). Every other name in that table, and in the ROM and Toolkit II, is
+/// upper case.
+let residentNameSpelling (name: string) =
+    match normalizeIdentifier name with
+    | "GETHEAD" -> "GetHEAD"
+    | "SETHEAD" -> "SetHEAD"
+    | upper -> upper
 
 /// Whether a resident routine is handed the variables among its arguments by reference.
 let takesVariablesByReference name =
@@ -1044,10 +1058,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
     let mutable windowCount = options.WindowCount
     let mutable current = code
 
-    let describe (pos: SourcePosition) =
-        match pos.BasicLineNo with
-        | Some line -> $"line {line} ({pos.EditorLineNo}:{pos.Column})"
-        | None -> $"{pos.EditorLineNo}:{pos.Column}"
+    let describe = describeSourcePosition
 
     let fail (pos: SourcePosition) (message: string) = errors.Add($"{describe pos}: {message}")
 
@@ -1927,11 +1938,19 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                         this.EmitAs(scope, TurboInt, inner)
                         0x80 ||| 3
                 | _ when this.IsArrayName expr ->
-                    // TURBO-IR GAP: whole-array arguments to resident routines use the 108
-                    // vector-offset protocol (spec 8.3), which this emitter does not implement.
                     let arrayName = this.NameOf expr |> Option.defaultValue "" |> normalizeIdentifier
-                    fail pos $"passing array '{arrayName}' to resident routine '{name}' is not supported."
-                    0
+                    if takesVariablesByReference name then
+                        // A whole array (spec 8.3; Examine_ExprName P 18754-18766): 108 pushes its
+                        // vector offset and 263 the array marker 0, "a bare array variable" to the
+                        // runtime's parameter set-up (lib m_p_d3). Bits 3 and 2 of the descriptor
+                        // mark it a reference and an array (Ad_Hoc_Para_List P 21554).
+                        let vector = this.ArrayOf(arrayName, pos)
+                        opc Op.pushVectorOffset [ Word vector.Id ] vector.Name
+                        op0 Op.quickZero
+                        0x0C ||| romTypeCode vector.Type
+                    else
+                        fail pos $"'{name}' takes values, not array '{arrayName}'."
+                        0
                 | _ ->
                     match this.ReferencedVariable(name, expr, pos), declared with
                     | Some vector, _ -> emitReference vector
@@ -2150,9 +2169,13 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
     /// '!' is 204 and 'TO n' the column then 205; SB turns '\' into a separate PRINT, which
     /// gives the same 203 between the parts.
     member private this.EmitPrint(scope: Scope, channel: HirChannel option, args: HirExpr list, pos: SourcePosition) =
-        let printScope = { scope with InPrintInput = true }
         this.EmitChannel(scope, channel, "PRINT", pos)
         op0 Op.printContext
+        if not (this.EmitPrintItems({ scope with InPrintInput = true }, args)) then op0 Op.printNewline
+
+    /// PRINT's items, or INPUT's prompts, with their layout markers (see ParseTreeVisitor). True
+    /// when they end with PRINT_CONTINUE, which keeps the cursor on the line.
+    member private this.EmitPrintItems(printScope: Scope, args: HirExpr list) =
         let isSentinel sentinel expr =
             match expr with
             | Literal(ConstString text, _, _) -> text = sentinel
@@ -2170,6 +2193,9 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             | item :: rest when isSentinel printPlingSentinel item ->
                 op0 Op.printPling
                 emitItems rest
+            | item :: rest when isSentinel printNewlineSentinel item ->
+                op0 Op.printNewline
+                emitItems rest
             | item :: column :: rest when isSentinel printToSentinel item ->
                 // TO: the column as an integer, then 205 (Discard_Int : Codegen 205, P 21798).
                 this.EmitAs(printScope, TurboInt, column)
@@ -2182,17 +2208,16 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                 op0 Op.printString
                 emitItems rest
         emitItems items
-        if not keepCursor then op0 Op.printNewline
+        keepCursor
 
-    /// INPUT (P 21758-21914): channel, 282, prompts printed with 186, then for each target its
-    /// subscripts, 116/148/180 and the store, then 203.
+    /// INPUT (P 21758-21914): channel, 282, prompts printed with 186 and laid out as PRINT's items,
+    /// then for each target its subscripts, 116/148/180 and the store, then 203 unless the prompts
+    /// end with PRINT_CONTINUE.
     member private this.EmitInput(scope: Scope, channel: HirChannel option, prompts: HirExpr list, targets: HirTarget list, pos: SourcePosition) =
         let inputScope = { scope with InPrintInput = true }
         this.EmitChannel(scope, channel, "INPUT", pos)
         op0 Op.inputContext
-        for prompt in prompts do
-            this.EmitAs(inputScope, TurboString, prompt)
-            op0 Op.printString
+        let keepCursor = this.EmitPrintItems(inputScope, prompts)
         for target in targets do
             this.EmitStore(inputScope, target, fun turboType ->
                 op0 (
@@ -2200,7 +2225,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                     | TurboInt -> Op.inputInt
                     | TurboFloat -> Op.inputFloat
                     | TurboString -> Op.inputString))
-        op0 Op.printNewline
+        if not keepCursor then op0 Op.printNewline
 
     member private this.EmitBuiltInStatement(scope: Scope, name: string, channel: HirChannel option, callArgs: HirExpr list, pos: SourcePosition) =
         let args = withoutSeparators callArgs
@@ -2261,7 +2286,11 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                 op0 Op.pokeString
             | _ -> this.ArityError(name, pos)
         | "RUN" ->
-            fail pos "RUN has no Turbo IR equivalent in the specification."
+            // Parse_Oddball_Procs (P 21606-21634): RUN jumps to the program body, and RUN n is GO TO n.
+            match args with
+            | [] -> op Op.jump [ LabelRef TurboIrLabels.body ]
+            | [ target ] -> op Op.jump [ LabelRef(this.LineLabel(scope, target, "RUN", pos)) ]
+            | _ -> this.ArityError(name, pos)
         | _ ->
             this.WarnIfNotRom name
             let vector = this.Vector(name, ResidentVector, pos)
@@ -2384,14 +2413,15 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
         | BuiltInCall(kind, _, _, pos) ->
             fail pos $"built-in statement {kind} has no Turbo IR lowering."
         | Input(channel, prompts, targets, pos) -> this.EmitInput(scope, channel, prompts, targets, pos)
-        | WhenError(body, pos) ->
-            // WHEN ERROR (P 23282-23358): threaded code, 327 to install the handler and skip to
-            // the label after it, the handler, then 364 (CONTINUE) at END WHEN.
+        | WhenError(trapLevel, body, pos) ->
+            // WHEN ERROR (P 23282-23358): threaded code, 327 (328 for WHEN_ERROR 1) to install
+            // the handler and skip to the label after it, the handler, then 364 (CONTINUE) at
+            // END WHEN, which passes a level 1 error on to the level 0 handler.
             if scope.InHandler then
                 fail pos "WHEN ERROR blocks cannot be nested."
             let after = newLabel pos
             op Op.slow []
-            op Op.whenGlobal [ LabelRef after ]
+            op (if trapLevel = 0 then Op.whenGlobal else Op.whenLocal) [ LabelRef after ]
             this.EmitBlock({ scope with InHandler = true }, body)
             op0 Op.continueOp
             define after "END WHEN"
@@ -2412,11 +2442,13 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
         | For(loopId, symbol, start, finish, step, body, pos) ->
             this.EmitForLoop(scope, loopId, symbol, (fun vector top endLabel ->
                 this.EmitForRange(scope, vector, start, finish, step, top, endLabel)), body, pos)
-        | ForSequence(loopId, symbol, prefix, start, finish, suffix, step, body, pos) ->
+        | ForSequence(loopId, symbol, items, body, pos) ->
+            // Each item in turn, as For_List does (P 23722): a value is one instance, a range a run.
             this.EmitForLoop(scope, loopId, symbol, (fun vector top endLabel ->
-                for value in prefix do this.EmitForInstance(scope, vector, value, top)
-                this.EmitForRange(scope, vector, start, finish, step, top, endLabel)
-                for value in suffix do this.EmitForInstance(scope, vector, value, top)), body, pos)
+                for item in items do
+                    match item with
+                    | ForValue value -> this.EmitForInstance(scope, vector, value, top)
+                    | ForRange(start, finish, step) -> this.EmitForRange(scope, vector, start, finish, step, top, endLabel)), body, pos)
         | Repeat(loopId, _, body, pos) ->
             // REPeat (P 22686-22702, 23222-23238): top label, body, 242 back, end label.
             let top = newLabel pos
@@ -2734,6 +2766,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                 | Gosub(target, _) -> this.ResolveLine target
                 | OnGoto(_, targets, _)
                 | OnGosub(_, targets, _) -> targets |> List.iter this.ResolveLine
+                | BuiltInCall(BuiltInKind.NamedBuiltIn "RUN", _, [ target ], _) -> this.ResolveLine target
                 | _ -> ())
 
         for text, pos in orderedDirectives program do
@@ -2765,6 +2798,18 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                                     fail (exprPos inner) $"array parameter '{formalNames[symbol]}' is indexed with inconsistent ranks."
                                 | _ -> arrayFormalBounds[symbol] <- indexes.Length
                         | _ -> ()))
+            // REFERENCE st$(0,0) makes a formal an array with that many bounds, a string array's
+            // last being its length (Parse_Reference, P 15794-15830), which DIMN needs.
+            routine.Body
+            |> iterStatements (function
+                | BuiltInCall(BuiltInKind.Reference, _, args, _) ->
+                    for arg in args do
+                        match arg with
+                        | ReadArrayElem(symbol, indexes, _, _) when formalNames.ContainsKey symbol ->
+                            arrayFormals.Add symbol |> ignore
+                            arrayFormalBounds[symbol] <- indexes.Length
+                        | _ -> ()
+                | _ -> ())
             for parameter in routine.Parameters do
                 match parameter.Storage.Type with
                 | Array _ -> arrayFormals.Add parameter.Storage.Symbol |> ignore
@@ -2776,7 +2821,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             |> iterStatements (fun stmt ->
                 match stmt with
                 | For(_, symbol, _, _, _, _, _)
-                | ForSequence(_, symbol, _, _, _, _, _, _, _) when locals.Contains symbol -> localForSymbols.Add symbol |> ignore
+                | ForSequence(_, symbol, _, _, _) when locals.Contains symbol -> localForSymbols.Add symbol |> ignore
                 | _ -> ())
 
         // Vector ids: globals, then each routine's name, formals and locals, in HIR order. Names
@@ -2867,7 +2912,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             |> iterStatements (fun stmt ->
                 match stmt with
                 | For(_, symbol, _, _, _, _, _)
-                | ForSequence(_, symbol, _, _, _, _, _, _, _) when not (localForSymbols.Contains symbol) ->
+                | ForSequence(_, symbol, _, _, _) when not (localForSymbols.Contains symbol) ->
                     let isFormal =
                         routine |> Option.exists (fun r -> r.Parameters |> List.exists (fun p -> p.Storage.Symbol = symbol))
                     if not isFormal then
@@ -2942,7 +2987,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
         current <- residentNames
         for vector in vectorOrder do
             if vector.Kind = ResidentVector then
-                match this.EncodeText(vector.Name, program.Main |> List.tryHead |> Option.map (fun _ -> { BasicLineNo = None; EditorLineNo = 0; Column = 0 }) |> Option.defaultValue { BasicLineNo = None; EditorLineNo = 0; Column = 0 }) with
+                match this.EncodeText(residentNameSpelling vector.Name, program.Main |> List.tryHead |> Option.map (fun _ -> { BasicLineNo = None; EditorLineNo = 0; Column = 0 }) |> Option.defaultValue { BasicLineNo = None; EditorLineNo = 0; Column = 0 }) with
                 | Some bytes when bytes.Length <= 255 -> opc Op.romName [ Word vector.Id; Bytes8 bytes ] vector.Name
                 | _ -> errors.Add $"Resident routine name '{vector.Name}' cannot be encoded."
 

@@ -591,11 +591,7 @@ let ``generated c executable supports sequence for loops`` () =
             [ ForSequence(
                 LoopId 0,
                 counterSymbol,
-                [ literalInt 1; literalInt 2 ],
-                literalInt 5,
-                literalInt 6,
-                [ literalInt 9 ],
-                literalInt 1,
+                [ ForValue(literalInt 1); ForValue(literalInt 2); ForRange(literalInt 5, literalInt 6, literalInt 1); ForValue(literalInt 9) ],
                 [ BuiltInCall(Print, None, [ ReadVar(counterSymbol, HirType.Int, pos) ], pos)
                   Next(LoopId 0, pos) ],
                 pos)
@@ -619,7 +615,7 @@ let ``generated c executable supports when error continue`` () =
           DataEntries = []
           RestorePoints = []
           Main =
-            [ WhenError(
+            [ WhenError(0,
                 [ Assign(WriteVar(errorFlagSymbol, HirType.Int, pos), CallFunc(errNiSymbol, [], HirType.Int, pos), pos)
                   BuiltInCall(Print, None, [ ReadVar(errorFlagSymbol, HirType.Int, pos) ], pos)
                   BuiltInCall(NamedBuiltIn "CONTINUE", None, [], pos) ],
@@ -704,7 +700,7 @@ let ``generated c executable supports when error continue to line target`` () =
           DataEntries = []
           RestorePoints = []
           Main =
-            [ WhenError(
+            [ WhenError(0,
                 [ BuiltInCall(Print, None, [ literalString "ERR" ], pos)
                   BuiltInCall(NamedBuiltIn "CONTINUE", None, [ literalInt 40 ], pos) ],
                 pos)
@@ -1089,3 +1085,38 @@ let ``source SELECT supports exact matching string ranges and REMAINDER`` () =
     let exitCode, stdout, stderr = generateCompileAndRun source None
     Assert.That(exitCode, Is.EqualTo(0), stderr)
     Assert.That(stdout.TrimEnd(), Is.EqualTo("number\nstring\nremainder"))
+
+[<Test>]
+let ``source INPUT takes a prompt after a variable`` () =
+    let source = "10 INPUT \"a\";x;\" b\";y\n20 PRINT x+y\n"
+    let exitCode, stdout, stderr = generateCompileAndRun source (Some "1\n2\n")
+    Assert.That(exitCode, Is.EqualTo(0), stderr)
+    Assert.That(stdout.TrimEnd(), Is.EqualTo("a b3"))
+
+[<Test>]
+let ``source COPY takes its two files separated by TO and device names need no quotes`` () =
+    let source = "10 OPEN_NEW #3,ram1_t1:PRINT #3,\"hello\":CLOSE #3\n20 COPY ram1_t1 TO ram1_t2\n30 OPEN_IN #4,ram1_t2:INPUT #4,a$:CLOSE #4:PRINT a$\n"
+    let exitCode, stdout, stderr = generateCompileAndRun source None
+    Assert.That(exitCode, Is.EqualTo(0), stderr)
+    Assert.That(stdout.TrimEnd(), Is.EqualTo("hello"))
+
+// Turbo's WHEN_ERROR 1 is tried first; unless it RETRYs, the error passes on to WHEN ERROR.
+[<Test>]
+let ``generated c executable tries a when_error 1 handler before when error`` () =
+    let exitCode, stdout, stderr =
+        generateCompileAndRun
+            "10 n=0 : z=0\n20 WHEN ERRor\n30 PRINT \"level 0\"\n40 CONTINUE\n50 END WHEN\n60 WHEN_ERROR 1\n70 n=n+1 : PRINT \"level 1\"\n80 IF n=1 THEN z=1 : RETRY\n90 END_WHEN\n100 x=1 DIV z : PRINT \"retried\"\n110 z=0 : x=1 DIV z\n120 PRINT \"end\"\n"
+            None
+
+    Assert.That(exitCode, Is.EqualTo(0), stderr)
+    Assert.That(stdout.Replace("\r\n", "\n").Trim(), Is.EqualTo("level 1\nretried\nlevel 1\nlevel 0\nend"))
+
+[<Test>]
+let ``generated c executable passes a slice to a procedure as a value`` () =
+    let exitCode, stdout, stderr =
+        generateCompileAndRun
+            "10 d$=\"2026-12-21\" : DIM a$(2,10) : a$(1)=\"abcdef\"\n20 word d$(1 TO 4) : show a$(1,2 TO 4) : show d$(9 TO)\n30 DEFine PROCedure word(n)\n40 PRINT n+1\n50 END DEFine\n60 DEFine PROCedure show(s$)\n70 PRINT s$\n80 END DEFine\n"
+            None
+
+    Assert.That(exitCode, Is.EqualTo(0), stderr)
+    Assert.That(stdout.Replace("\r\n", "\n").Trim(), Is.EqualTo("2027\nbcd\n21"))

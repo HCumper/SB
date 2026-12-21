@@ -2236,3 +2236,49 @@ let ``string slices can be assigned and taken from a reference array`` (index: i
         let result = run 2000000L executable
         Assert.That(result.Output, Is.EqualTo expected)
         Assert.That(result.ExitCode, Is.Zero))
+
+/// ARRAY0 adds 1 to the first element of the integer array it is given, through the BASIC
+/// array descriptor that the runtime builds for a whole-array argument.
+let private arrayToolkit =
+    let code (words: string) = Convert.FromHexString(words.Replace(" ", ""))
+    [ { Name = "ARRAY0"
+        // MOVEA.L 4(A6,A3.L),A0; ADDA.L $28(A6),A0; MOVEA.L 0(A6,A0.L),A1; ADDA.L $28(A6),A1;
+        // ADDQ.W #1,0(A6,A1.L); MOVEQ #0,D0; RTS
+        Code = code "2076B804 D1EE0028 22768800 D3EE0028 52769800 7000 4E75" } ]
+
+[<Test>]
+let ``a whole array is passed to a toolkit procedure by reference`` () =
+    let source = "10 DIM a%(3):a%(0)=41:a%(1)=7\n20 ARRAY0 a%\n30 PRINT a%(0);\" \";a%(1)"
+    withCompiledProgramMode true [ "--extensions=ARRAY0" ] ".bas" source (fun executable ->
+        let result = runWithToolkit arrayToolkit 2000000L executable
+        Assert.That(result.Output, Is.EqualTo "42 7\n")
+        Assert.That(result.ExitCode, Is.Zero))
+
+[<Test>]
+let ``DIMN gives the bounds of an array passed to a REFERENCE parameter`` () =
+    let source = "10 DIM d$(2,8)\n20 PRINT m(d$)\n30 STOP\n40 REFERENCE v$(0,0)\n50 DEFine FuNction m(v$)\n60 RETurn DIMN(v$,1)*100+DIMN(v$,2)\n70 END DEFine"
+    withCompiledProgram ".bas" source (fun executable ->
+        let result = run 2000000L executable
+        Assert.That(result.Output, Is.EqualTo "208\n")
+        Assert.That(result.ExitCode, Is.Zero))
+
+// Turbo's WHEN_ERROR 1 is tried first; unless it RETRYs, the error passes to WHEN ERROR.
+// RETRY resumes after RETRY_HERE, which sets both levels' points.
+[<Test>]
+let ``a when_error 1 handler is tried before when error`` () =
+    let source = "10 n%=0:z%=0\n20 WHEN ERROR\n30 PRINT \"level 0 \";ERNUM:STOP\n40 END WHEN\n50 WHEN_ERROR 1\n60 n%=n%+1:PRINT \"level 1\"\n70 IF n%=1 THEN z%=1:RETRY\n80 END_WHEN\n85 RETRY_HERE\n90 x%=1 DIV z%:PRINT \"retried\"\n100 z%=0:x%=1 DIV z%\n110 PRINT \"wrong\""
+    withCompiledProgram ".bas" source (fun executable ->
+        let result = run 2000000L executable
+        Assert.That(result.Output, Is.EqualTo "level 1\nretried\nlevel 1\nlevel 0 -18\n")
+        Assert.That(result.ExitCode, Is.Zero))
+
+// A slice has no storage of its own, so it goes to a compiled procedure as a value. Turning
+// "2026" into the number n takes the ROM's conversion, so this runs under the JS ROM.
+[<Test>]
+let ``a slice is passed to a compiled procedure as a value`` () =
+    let rom = requireJsRom ()
+    let source = "10 d$=\"2026-12-21\" : DIM a$(2,10) : a$(1)=\"abcdef\"\n20 word d$(1 TO 4) : show a$(1,2 TO 4) : show d$(9 TO)\n30 DEFine PROCedure word(n)\n40 PRINT n+1\n50 END DEFine\n60 DEFine PROCedure show(s$)\n70 PRINT s$\n80 END DEFine\n"
+    withCompiledProgram ".bas" source (fun executable ->
+        let result = runWithRom (Some rom) 200000000L executable
+        Assert.That(result.Output, Is.EqualTo "2027\nbcd\n21\n")
+        Assert.That(result.ExitCode, Is.Zero))

@@ -170,8 +170,9 @@ and private appendStmt (builder: StringBuilder) level stmt =
         appendLine builder level $"BuiltIn {formatBuiltInKind kind}{formatChannel channel} ({formatExprList args}) @{formatPosition pos}"
     | Input(channel, prompts, targets, pos) ->
         appendLine builder level $"Input{formatChannel channel}{formatPromptList prompts} targets=[{formatTargetList targets}] @{formatPosition pos}"
-    | WhenError(body, pos) ->
-        appendLine builder level $"WhenError @{formatPosition pos}"
+    | WhenError(trapLevel, body, pos) ->
+        let levelText = if trapLevel = 0 then "" else $" level {trapLevel}"
+        appendLine builder level $"WhenError{levelText} @{formatPosition pos}"
         appendBlock builder (level + 1) body
     | If(condition, thenBlock, elseBlock, pos) ->
         appendLine builder level $"If {formatExpr condition} @{formatPosition pos}"
@@ -185,8 +186,12 @@ and private appendStmt (builder: StringBuilder) level stmt =
     | For(loopId, symbolId, startExpr, endExpr, stepExpr, body, pos) ->
         appendLine builder level $"For {formatLoopId loopId} counter={formatSymbolId symbolId} start={formatExpr startExpr} end={formatExpr endExpr} step={formatExpr stepExpr} @{formatPosition pos}"
         appendBlock builder (level + 1) body
-    | ForSequence(loopId, symbolId, prefixExprs, startExpr, endExpr, suffixExprs, stepExpr, body, pos) ->
-        appendLine builder level $"ForSequence {formatLoopId loopId} counter={formatSymbolId symbolId} prefix=[{formatExprList prefixExprs}] start={formatExpr startExpr} end={formatExpr endExpr} suffix=[{formatExprList suffixExprs}] step={formatExpr stepExpr} @{formatPosition pos}"
+    | ForSequence(loopId, symbolId, items, body, pos) ->
+        let formatItem = function
+            | ForValue value -> formatExpr value
+            | ForRange(start, finish, step) -> $"{formatExpr start} TO {formatExpr finish} STEP {formatExpr step}"
+        let itemsText = items |> List.map formatItem |> String.concat ", "
+        appendLine builder level $"ForSequence {formatLoopId loopId} counter={formatSymbolId symbolId} items=[{itemsText}] @{formatPosition pos}"
         appendBlock builder (level + 1) body
     | Repeat(loopId, loopName, body, pos) ->
         appendLine builder level $"Repeat {formatLoopId loopId} name={formatLoopName loopName} @{formatPosition pos}"

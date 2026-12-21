@@ -35,6 +35,9 @@ let private codes =
         if code <> 0x60 then map[char code] <- byte code
     map['£'] <- 0x60uy
     map['©'] <- 0x7Fuy
+    // A QL file that is otherwise ASCII reads as UTF-8, which keeps its 0x7F as U+007F (DEL).
+    // DEL is no character a program prints, so it is the QL's copyright sign that byte stands for.
+    map['\u007F'] <- 0x7Fuy
     highCharacters |> Seq.iteri (fun index ch -> map[ch] <- byte (0x80 + index))
     map
 

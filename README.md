@@ -27,7 +27,7 @@ The three guides are also available for Psion Quill on the QL. Mount the `docs` 
 
 The active pipeline is:
 
-1. Load `.bas`, `.sb`, or `.ssb` source.
+1. Load `.bas`, `.sb`, or `.ssb` source, putting numbered lines in order as LOAD does.
 2. Classify the source as numbered SuperBASIC or Structured SuperBASIC.
 3. Preprocess `.ssb` into numbered SuperBASIC when needed.
 4. Parse with ANTLR.
@@ -150,8 +150,8 @@ Important settings:
 - `AppSettings:OutputFile` is the default generated output path.
 - `AppSettings:Verbose` prints diagnostics, symbol tables, HIR, and backend progress.
 - `AppSettings:Backend` selects `interpret`, `csharp`, `c`, `dotnetexe`, `turboir`, or `turbo` when not overridden.
-- `AppSettings:RuntimeHost` selects `console` or `avalonia` for interpreter runs.
-- `AppSettings:SyntaxChecking` accepts `relaxed` or `rigorous`; unknown or blank values fall back to `relaxed`.
+- `AppSettings:RuntimeHost` selects `console` or `avalonia` for interpreter runs. The console host prints the text of every window (`#0`, `#1`, `#2` and any opened `con_` or `scr_` window) to standard output as it is printed, with its line breaks, and reads `INPUT` from standard input. Graphics, colours and cursor positions are not shown.
+- `AppSettings:SyntaxChecking` accepts `relaxed` or `rigorous`; unknown or blank values fall back to `relaxed`. In either mode, a line SB cannot read stops a compile or run with the parser's messages. Semantic warnings, such as a call with too few arguments, are printed and do not stop it. Parser and semantic messages, and the interpreter's run-time errors, name the BASIC line and then the line and column in the file, as in `line 20 (2:11): no viable alternative at input 'PRINT(2'`, `Warning InvalidCallArity [p] line 40 (4:3): Call to 'p' gives 0 of its 1 argument(s): the rest are empty` or `Runtime error [ReadPastData] line 20 (2:3): READ moved past the end of DATA.` For an SSB source the BASIC line is the one SB generated.
 - `AppSettings:ExecutionThrottle` can slow interpreter execution for host/UI responsiveness.
 
 Command-line values override `InputFile`, `OutputFile`, `Verbose`, `Backend`, and `RuntimeHost` when the matching arguments are supplied. `SyntaxChecking` and `ExecutionThrottle` are currently configured through appsettings.

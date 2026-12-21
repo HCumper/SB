@@ -192,9 +192,10 @@ and private prettyStmt level stmt =
             [ $"{pad}SelectStmt @{formatPosition pos}\n"
               prettyExpr (level + 2) selector
               clauses |> List.map (prettyClause (level + 2)) |> String.concat "" ]
-    | WhenStmt(pos, condition, body) ->
+    | WhenStmt(pos, condition, body, trapLevel) ->
+        let levelText = if trapLevel = 0 then "" else $" level {trapLevel}"
         String.concat ""
-            [ $"{pad}WhenStmt @{formatPosition pos}\n"
+            [ $"{pad}WhenStmt{levelText} @{formatPosition pos}\n"
               condition |> Option.map (prettyExpr (level + 2)) |> Option.defaultValue ""
               body |> List.map (prettyLine (level + 2)) |> String.concat "" ]
     | ReturnStmt(pos, value) ->
@@ -561,8 +562,9 @@ and private writeStmt (writer: Utf8JsonWriter) stmt =
         writer.WriteStartArray()
         clauses |> List.iter (writeSelectClause writer)
         writer.WriteEndArray()
-    | WhenStmt(pos, condition, body) ->
+    | WhenStmt(pos, condition, body, trapLevel) ->
         writer.WriteString("kind", "WhenStmt")
+        if trapLevel <> 0 then writer.WriteNumber("level", trapLevel)
         writer.WritePropertyName("position")
         writePosition writer pos
         writer.WritePropertyName("condition")

@@ -64,18 +64,35 @@ let appendDiagnostic code symbolName position message (state: ProcessingState) =
         Diagnostics = state.Diagnostics @ [ diagnostic ]
         Errors = state.Errors @ [ message ] }
 
+/// A diagnostic that does not stop compilation: it is not one of the state's Errors.
+let appendWarning code symbolName position message (state: ProcessingState) =
+    let diagnostic =
+        { Code = code
+          Severity = DiagnosticSeverity.Warning
+          Message = message
+          Position = position
+          Scope = state.CurrentScope
+          SymbolName = symbolName }
+    { state with Diagnostics = state.Diagnostics @ [ diagnostic ] }
+
 let formatDiagnostic (diagnostic: SemanticDiagnostic) =
     // CLI formatting stays intentionally compact: stable code, optional symbol,
-    // optional position, then the human-readable message.
-    let positionText =
+    // optional position, then the human-readable message. The position names the BASIC line
+    // (describeSourcePosition), so the file position most messages end with is left off.
+    let positionText, message =
         match diagnostic.Position with
-        | Some position -> $" ({position.EditorLineNo}:{position.Column})"
-        | None -> ""
+        | Some position ->
+            let fileSuffix = $" at {position.EditorLineNo}:{position.Column}"
+            let message =
+                if diagnostic.Message.EndsWith fileSuffix then diagnostic.Message.Substring(0, diagnostic.Message.Length - fileSuffix.Length)
+                else diagnostic.Message
+            $" {describeSourcePosition position}", message
+        | None -> "", diagnostic.Message
     let symbolText =
         match diagnostic.SymbolName with
         | Some name -> $" [{name}]"
         | None -> ""
-    $"{diagnostic.Severity} {diagnostic.Code}{symbolText}{positionText}: {diagnostic.Message}"
+    $"{diagnostic.Severity} {diagnostic.Code}{symbolText}{positionText}: {message}"
 
 let appendError message (state: ProcessingState) =
     appendDiagnostic SemanticDiagnosticCode.Generic None None message state

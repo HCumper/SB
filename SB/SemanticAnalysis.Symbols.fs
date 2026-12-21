@@ -198,10 +198,18 @@ let declareSymbol mode scopeName symbol state =
     let symTab = addSymbolToNamedScope mode symbol scopeName state.SymTab
     { state with SymTab = symTab }
 
+/// The type of a variable or array. SuperBASIC stores a name with no '$' or '%' suffix and no
+/// IMPLICIT rule as a floating-point number, whatever is assigned to it: n=d$ converts d$, and
+/// n=1 leaves n able to hold 0.5. (A parameter instead takes its argument's type.)
+let variableStorageType (state: ProcessingState) scopeName name =
+    match inferredVariableType state scopeName name with
+    | SBType.Unknown -> SBType.Real
+    | known -> known
+
 let declareVariable mode scopeName name position state =
     // Declaration helpers centralize both symbol creation and declaration-site fact
     // recording so callers do not need to remember to do both.
-    let inferredType = inferredVariableType state scopeName name
+    let inferredType = variableStorageType state scopeName name
     let symbol = createVariableSymbol name position inferredType
     state
     |> declareSymbol mode scopeName symbol
@@ -214,7 +222,7 @@ let declareConstant mode scopeName name position evaluatedType valueText state =
     |> recordFact DeclarationSite (Some SymbolCategory.Constant) name scopeName position (Some evaluatedType) valueText
 
 let declareArray mode scopeName name position dimensions state =
-    let inferredType = inferredVariableType state scopeName name
+    let inferredType = variableStorageType state scopeName name
     let symbol = createArraySymbol name position inferredType dimensions
     state
     |> declareSymbol mode scopeName symbol

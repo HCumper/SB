@@ -181,7 +181,6 @@ let private fixedArityBuiltIns =
       "RIGHT$", 2
       "RND", 1
       "ROUND", 1
-      "SDATE", 1
       "SGN", 1
       "SIN", 1
       "SQRT", 1
@@ -274,7 +273,8 @@ let private builtInSignatures =
       signature "RND" (Some 1) (Some [ Numeric ])
       signature "RIGHT$" (Some 2) (Some [ String; Numeric ])
       signature "ROUND" (Some 1) (Some [ Numeric ])
-      signature "SDATE" (Some 1) (Some [ Numeric ])
+      // SDATE seconds, or the QL ROM's SDATE year, month, day, hours, minutes, seconds.
+      signature "SDATE" None None
       signature "S_FONT" (Some 2) (Some [ Numeric; Numeric ])
       signature "SGN" (Some 1) (Some [ Numeric ])
       signature "SIN" (Some 1) (Some [ Numeric ])

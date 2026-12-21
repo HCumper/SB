@@ -356,7 +356,8 @@ let ``q3 fixture semantic output keeps folded shortlist value and structured cal
 
     match analyzed.SymTab[globalScope].Symbols[normalizeIdentifier "shortlist"] with
     | VariableSym sym ->
-        Assert.That(sym.Common.EvaluatedType, Is.EqualTo(SBType.Integer))
+        // A name with no suffix is floating point.
+        Assert.That(sym.Common.EvaluatedType, Is.EqualTo(SBType.Real))
         Assert.That(sym.ValueText, Is.EqualTo(Some "9"))
     | other -> Assert.Fail($"Expected variable symbol for shortlist, got %A{other}")
 
@@ -398,7 +399,8 @@ let ``project planner fixture semantic output keeps folded field width values`` 
 
     match analyzed.SymTab[globalScope].Symbols[normalizeIdentifier "fieldWidth3"] with
     | VariableSym sym ->
-        Assert.That(sym.Common.EvaluatedType, Is.EqualTo(SBType.Integer))
+        // A name with no suffix is floating point.
+        Assert.That(sym.Common.EvaluatedType, Is.EqualTo(SBType.Real))
         Assert.That(sym.ValueText, Is.EqualTo(Some "3"))
     | other -> Assert.Fail($"Expected variable symbol for fieldWidth3, got %A{other}")
 

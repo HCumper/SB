@@ -638,7 +638,7 @@ let ``interpreter runtime errors prefer BASIC line numbers in messages`` () =
         interpretProgramWithOptions defaultRuntimeOptions hir
         |> assertRuntimeError MissingDynamicStorageCell
 
-    Assert.That(err.Message, Does.Contain("at BASIC line 120"))
+    Assert.That(err.Message, Does.StartWith("Runtime error [MissingDynamicStorageCell] line 120 (9:3): "))
 
 [<Test>]
 let ``interpreter when error exposes ernum and erlin and can continue`` () =
@@ -648,7 +648,7 @@ let ``interpreter when error exposes ernum and erlin and can continue`` () =
     let ast =
         Program(
             pos,
-            [ Line(pos, Some 10, [ WhenStmt(pos, None, handlerBody) ])
+            [ Line(pos, Some 10, [ WhenStmt(pos, None, handlerBody, 0) ])
               Line(pos, Some 20, [ ChannelProcedureCall(pos, "CLOSE", num "1", []) ])
               Line(pos, Some 40, [ ProcedureCall(pos, "PRINT", [ str "\"ok\"" ]) ]) ])
 
@@ -663,7 +663,7 @@ let ``interpreter when error report writes last error to channel zero`` () =
     let ast =
         Program(
             pos,
-            [ Line(pos, Some 10, [ WhenStmt(pos, None, handlerBody) ])
+            [ Line(pos, Some 10, [ WhenStmt(pos, None, handlerBody, 0) ])
               Line(pos, Some 20, [ ChannelProcedureCall(pos, "CLOSE", num "1", []) ])
               Line(pos, Some 40, [ ProcedureCall(pos, "PRINT", [ str "\"done\"" ]) ]) ])
 
@@ -690,7 +690,7 @@ let ``interpreter bare continue resumes at next statement on same line`` () =
     let ast =
         Program(
             pos,
-            [ Line(pos, Some 10, [ WhenStmt(pos, None, handlerBody) ])
+            [ Line(pos, Some 10, [ WhenStmt(pos, None, handlerBody, 0) ])
               Line(pos, Some 20, [ ChannelProcedureCall(pos, "CLOSE", num "1", [])
                                    ProcedureCall(pos, "PRINT", [ str "\"same-line\"" ]) ])
               Line(pos, Some 30, [ ProcedureCall(pos, "PRINT", [ str "\"done\"" ]) ]) ])
@@ -706,7 +706,7 @@ let ``interpreter continue preserves when error for subsequent errors`` () =
     let ast =
         Program(
             pos,
-            [ Line(pos, Some 10, [ WhenStmt(pos, None, handlerBody) ])
+            [ Line(pos, Some 10, [ WhenStmt(pos, None, handlerBody, 0) ])
               Line(pos, Some 20, [ ChannelProcedureCall(pos, "CLOSE", num "1", [])
                                    ProcedureCall(pos, "PRINT", [ str "\"after-first\"" ]) ])
               Line(pos, Some 30, [ ChannelProcedureCall(pos, "CLOSE", num "1", [])
@@ -726,8 +726,8 @@ let ``interpreter later when error replaces previous handler`` () =
     let ast =
         Program(
             pos,
-            [ Line(pos, Some 10, [ WhenStmt(pos, None, firstHandler) ])
-              Line(pos, Some 20, [ WhenStmt(pos, None, secondHandler) ])
+            [ Line(pos, Some 10, [ WhenStmt(pos, None, firstHandler, 0) ])
+              Line(pos, Some 20, [ WhenStmt(pos, None, secondHandler, 0) ])
               Line(pos, Some 30, [ ChannelProcedureCall(pos, "CLOSE", num "1", []) ])
               Line(pos, Some 60, [ ProcedureCall(pos, "PRINT", [ str "\"after\"" ]) ]) ])
 
@@ -850,7 +850,7 @@ let ``interpreter runtime errors fall back to editor line and column in messages
         interpretProgramWithOptions defaultRuntimeOptions hir
         |> assertRuntimeError InvalidReferenceActual
 
-    Assert.That(err.Message, Does.Contain("at editor line 9, column 3"))
+    Assert.That(err.Message, Does.StartWith("Runtime error [InvalidReferenceActual] 9:3: "))
 
 [<Test>]
 let ``interpreter reads data and restores by line`` () =
@@ -1021,7 +1021,7 @@ let ``interpreter input preserves dynamic string targets`` () =
     let ast =
         Program(
             pos,
-            [ Line(pos, Some 10, [ ProcedureCall(pos, "INPUT", [ str "\"Enter\""; id "a$" ]) ])
+            [ Line(pos, Some 10, [ ProcedureCall(pos, "INPUT", [ UnaryExpr(freshNodeId(), pos, ";", str "\"Enter\""); id "a$" ]) ])
               Line(pos, Some 20, [ ProcedureCall(pos, "PRINT", [ id "a$" ]) ]) ])
     let hir = lowerProgram ast
 
@@ -3953,5 +3953,26 @@ let ``default host maps unchanneled print and input prompt to output window`` ()
     | Result.Error err ->
         Assert.Fail($"Expected interpretation to succeed, got %A{err}")
 
+[<Test>]
+let ``console host shows the text of every window with its line breaks`` () =
+    let written = Text.StringBuilder()
+    let inputs = Queue<string>([ "bob" ])
+    let hostOptions =
+        { ReadLine = fun () -> if inputs.Count > 0 then Some(inputs.Dequeue()) else None
+          ReadScreenLine = fun _ -> if inputs.Count > 0 then Some(inputs.Dequeue()) else None
+          FlushInput = fun () -> ()
+          ReadKey = fun () -> None
+          KeyAvailable = fun () -> false
+          KeyRowState = fun _ -> 0
+          WriteLine = ignore }
+    let source =
+        "10 PRINT \"start\"\n20 PRINT \"a\";\"b\",\n30 PRINT \"c\"\\\"d\"\n40 PRINT #2,\"two\"\n50 PRINT #0,\"zero\"\n"
+        + "60 INPUT \"Name? \";n$\n70 PRINT \"Hello \";n$\n80 OPEN #3,\"scr_100x50a10x10\":PRINT #3,\"three\":CLOSE #3\n"
+    let options =
+        { defaultRuntimeOptions with
+            Host = DefaultHost.createConsole hostOptions (fun text -> written.Append(text) |> ignore) }
 
+    runHirProgramWithOptions options (lowerProgram (parseAstFromSource source)) |> ignore
 
+    // PRINT goes to #1; a terminal shows every window's text, as written, with its line breaks.
+    Assert.That(written.ToString(), Is.EqualTo("start\nab      c\nd\ntwo\nzero\nName? Hello bob\nthree\n"))

@@ -28,6 +28,8 @@ type private EmitterContext = {
     // handler), and the label of the switch that RETURN jumps to in order to reach them.
     GosubReturnIds: ResizeArray<int>
     GosubReturnDispatchLabel: string
+    // Whether the scope being emitted has a WHEN_ERROR 1 handler, which is tried first.
+    ScopeHasLevelOneWhenError: bool
 }
 
 let cSharpRuntimeFileName = "GeneratedRuntime.cs"
@@ -143,9 +145,9 @@ let private exprType = function
 // The blocks a statement owns, in source order.
 let private childBlocks = function
     | If(_, thenBlock, elseBlock, _) -> thenBlock :: Option.toList elseBlock
-    | WhenError(body, _)
+    | WhenError(_, body, _)
     | For(_, _, _, _, _, body, _)
-    | ForSequence(_, _, _, _, _, _, _, body, _)
+    | ForSequence(_, _, _, body, _)
     | Repeat(_, _, body, _) -> [ body ]
     | _ -> []
 
@@ -188,6 +190,12 @@ let private blockHasWhenError block =
         | WhenError _ -> true
         | _ -> false)
 
+let private blockHasLevelOneWhenError block =
+    statementsIn true block
+    |> Seq.exists (function
+        | WhenError(level, _, _) -> level <> 0
+        | _ -> false)
+
 // A jump target is a label that code outside the block jumps to: a numbered line (reached from the
 // line dispatcher) or a GOSUB return point (reached from RETURN). C# cannot jump into a nested block
 // or a try block, so a construct whose body holds one is emitted flat and is not wrapped in a try.
@@ -211,7 +219,7 @@ let private collectLineNumbersInBlockIncludingHandlers block =
 let private flatLoopId stmt =
     match stmt with
     | For(loopId, _, _, _, _, body, _)
-    | ForSequence(loopId, _, _, _, _, _, _, body, _)
+    | ForSequence(loopId, _, _, body, _)
     | Repeat(loopId, _, body, _) when blockContainsJumpTargets body -> Some loopId
     | _ -> None
 
@@ -277,7 +285,8 @@ let private buildContext className (program: HirProgram) =
       DispatchTargetName = "__targetLine"
       DispatchLabelName = "__dispatch"
       GosubReturnIds = ResizeArray()
-      GosubReturnDispatchLabel = "__gosubReturnDispatch" }
+      GosubReturnDispatchLabel = "__gosubReturnDispatch"
+      ScopeHasLevelOneWhenError = false }
 
 let private storageName ctx symbolId =
     Map.tryFind symbolId ctx.StorageNames
@@ -566,15 +575,21 @@ let private emitWithErrorHandler ctx builder level continueLabelOpt returnText s
         match continueLabelOpt with
         | Some label -> $"goto {label};"
         | None -> returnText
+    // A WHEN_ERROR 1 handler is tried before the WHEN ERROR one.
+    let noHandler, handler =
+        if ctx.ScopeHasLevelOneWhenError then
+            "(__activeErrorHandler is null && __activeLevelOneHandler is null)", "(__activeLevelOneHandler ?? __activeErrorHandler)!"
+        else
+            "__activeErrorHandler is null", "__activeErrorHandler"
     appendBlock builder level "try" emitBody
     appendTemplate builder level $$"""
         catch (Exception __sbError)
         {
-            if (__inErrorHandler || __activeErrorHandler is null || IsControlFlowException(__sbError))
+            if (__inErrorHandler || {{noHandler}} || IsControlFlowException(__sbError))
             {
                 throw;
             }
-            var __errorAction = __activeErrorHandler(__sbError);
+            var __errorAction = {{handler}}(__sbError);
             switch (__errorAction.Kind)
             {
                 case ErrorActionKind.Retry:
@@ -731,73 +746,62 @@ and private emitFor ctx builder level currentLine inheritedNextLine returnText g
                 emitLoopControlCatch builder level id
                 appendLine builder level $"{loopIndexName} += {stepName};"))
 
-// Every value is evaluated once, before the first iteration, in the interpreter's order: the prefix
-// values, start, end, the suffix values, then step.
-and private emitForSequence ctx builder level currentLine inheritedNextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId symbolId prefixExprs startExpr endExpr suffixExprs stepExpr body =
+// Every value of the list is evaluated once, before the first iteration, in the list's order.
+and private emitForSequence ctx builder level currentLine inheritedNextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId symbolId (items: HirForItem list) body =
     let (LoopId id) = loopId
     let counterName = storageName ctx symbolId
-    let loopIndexName = $"__loop{id}Index"
-    let endName = $"__loop{id}End"
-    let stepName = $"__loop{id}Step"
-    let prefixName = $"__loop{id}PrefixValues"
-    let suffixName = $"__loop{id}SuffixValues"
+    let itemsName = $"__loop{id}Items"
     let emitBody level =
         emitLoopBody ctx builder level currentLine inheritedNextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId body
-    let valueList exprs = exprs |> List.map (emitExpr ctx) |> String.concat ", "
+    // A value is an array of one; a range is its start, end and step.
+    let itemArrays =
+        items
+        |> List.map (fun item ->
+            let values = forItemExprs item |> List.map (emitExpr ctx) |> String.concat ", "
+            $"new object?[] {{ {values} }}")
+        |> String.concat ", "
     if Set.contains loopId ctx.FlatLoopIds then
         // Reaching the FOR statement always starts the loop afresh, even when a GOTO or an outer loop's
         // NEXT brings control back before the previous run finished. NEXT re-enters at the test instead.
         appendLines builder level [
-            $"{prefixName} = new object?[] {{ {valueList prefixExprs} }};"
-            $"{loopIndexName} = AsInt({emitExpr ctx startExpr});"
-            $"{endName} = AsInt({emitExpr ctx endExpr});"
-            $"{suffixName} = new object?[] {{ {valueList suffixExprs} }};"
-            $"{stepName} = AsInt({emitExpr ctx stepExpr});"
-            $"__loop{id}PrefixIndex = 0;"
-            $"__loop{id}SuffixIndex = 0;"
-            $"__loop{id}Phase = 0;" ]
-        // Each pass takes the next value: the prefix values (phase 0), then the range (phase 1), then
-        // the suffix values (phase 2), and leaves the loop when the suffix values run out.
+            $"{itemsName} = new object?[][] {{ {itemArrays} }};"
+            $"__loop{id}ItemIndex = 0;"
+            $"__loop{id}InRange = false;" ]
+        // Each pass takes the next value: the item's own, or the next of its range. The loop ends when
+        // the items run out.
         appendTemplate builder level $$"""
             __loop{{id}}Test: ;
             __loop{{id}}HasValue = false;
-            if (__loop{{id}}Phase == 0)
+            while (!__loop{{id}}HasValue && __loop{{id}}ItemIndex < {{itemsName}}.Length)
             {
-                if (__loop{{id}}PrefixIndex < {{prefixName}}.Length)
+                var __loop{{id}}Item = {{itemsName}}[__loop{{id}}ItemIndex];
+                if (__loop{{id}}Item.Length == 1)
                 {
-                    __loop{{id}}Value = {{prefixName}}[__loop{{id}}PrefixIndex++];
+                    __loop{{id}}Value = __loop{{id}}Item[0];
+                    __loop{{id}}ItemIndex++;
                     __loop{{id}}HasValue = true;
+                    continue;
                 }
-                else
+                if (!__loop{{id}}InRange)
                 {
-                    __loop{{id}}Phase = 1;
+                    __loop{{id}}Index = AsInt(__loop{{id}}Item[0]);
+                    __loop{{id}}End = AsInt(__loop{{id}}Item[1]);
+                    __loop{{id}}Step = AsInt(__loop{{id}}Item[2]);
+                    __loop{{id}}InRange = true;
                 }
-            }
-            if (!__loop{{id}}HasValue && __loop{{id}}Phase == 1)
-            {
                 if ({{forContinueTest id}})
                 {
-                    __loop{{id}}Value = {{loopIndexName}};
-                    {{loopIndexName}} += {{stepName}};
+                    __loop{{id}}Value = __loop{{id}}Index;
+                    __loop{{id}}Index += __loop{{id}}Step;
                     __loop{{id}}HasValue = true;
                 }
                 else
                 {
-                    __loop{{id}}Phase = 2;
+                    __loop{{id}}InRange = false;
+                    __loop{{id}}ItemIndex++;
                 }
             }
-            if (!__loop{{id}}HasValue && __loop{{id}}Phase == 2)
-            {
-                if (__loop{{id}}SuffixIndex < {{suffixName}}.Length)
-                {
-                    __loop{{id}}Value = {{suffixName}}[__loop{{id}}SuffixIndex++];
-                    __loop{{id}}HasValue = true;
-                }
-                else
-                {
-                    goto __loop{{id}}Exit;
-                }
-            }
+            if (!__loop{{id}}HasValue) goto __loop{{id}}Exit;
             {{counterName}}.Value = __loop{{id}}Value;
             __loop{{id}}Body: ;
             """
@@ -809,27 +813,18 @@ and private emitForSequence ctx builder level currentLine inheritedNextLine retu
         // The values come from a local iterator so that the body stays inline in the enclosing method:
         // GOTO, GOSUB and RETURN in the body must be able to leave the loop, and they cannot do that
         // from inside a local function. The iterator only reads values evaluated before it starts.
-        let startName = $"__loop{id}Start"
         let valuesName = $"__loop{id}Values"
-        let emitValueArray level name exprs =
-            if not (List.isEmpty exprs) then
-                appendLine builder level $"var {name} = new object?[] {{ {valueList exprs} }};"
-        let emitYieldEach level name exprs itemName =
-            if not (List.isEmpty exprs) then
-                appendBlock builder level $"foreach (var {itemName} in {name})" (fun level ->
-                    appendLine builder level $"yield return {itemName};")
         appendBraced builder level (fun level ->
-            emitValueArray level prefixName prefixExprs
-            appendLines builder level [
-                $"var {startName} = AsInt({emitExpr ctx startExpr});"
-                $"var {endName} = AsInt({emitExpr ctx endExpr});" ]
-            emitValueArray level suffixName suffixExprs
-            appendLine builder level $"var {stepName} = AsInt({emitExpr ctx stepExpr});"
+            appendLine builder level $"var {itemsName} = new object?[][] {{ {itemArrays} }};"
             appendBlock builder level $"IEnumerable<object?> {valuesName}()" (fun level ->
-                emitYieldEach level prefixName prefixExprs $"__loop{id}Prefix"
-                appendBlock builder level $"for (var {loopIndexName} = {startName}; {forContinueTest id}; {loopIndexName} += {stepName})" (fun level ->
-                    appendLine builder level $"yield return {loopIndexName};")
-                emitYieldEach level suffixName suffixExprs $"__loop{id}Suffix")
+                appendBlock builder level $"foreach (var __loop{id}Item in {itemsName})" (fun level ->
+                    appendBlock builder level $"if (__loop{id}Item.Length == 1)" (fun level ->
+                        appendLines builder level [ $"yield return __loop{id}Item[0];"; "continue;" ])
+                    appendLines builder level [
+                        $"var __loop{id}End = AsInt(__loop{id}Item[1]);"
+                        $"var __loop{id}Step = AsInt(__loop{id}Item[2]);" ]
+                    appendBlock builder level $"for (var __loop{id}Index = AsInt(__loop{id}Item[0]); {forContinueTest id}; __loop{id}Index += __loop{id}Step)" (fun level ->
+                        appendLine builder level $"yield return __loop{id}Index;")))
             appendBlock builder level $"foreach (var __loop{id}Value in {valuesName}())" (fun level ->
                 appendLine builder level $"{counterName}.Value = __loop{id}Value;"
                 appendBlock builder level "try" emitBody
@@ -850,7 +845,7 @@ and private emitRepeat ctx builder level currentLine inheritedNextLine returnTex
             appendBlock builder level "try" emitBody
             emitLoopControlCatch builder level id)
 
-and private emitWhenError ctx builder level currentLine nextLine returnText gosubReturnCount lineNumbers handlerBody =
+and private emitWhenError ctx builder level currentLine nextLine returnText gosubReturnCount lineNumbers trapLevel handlerBody =
     let handlerId = nextWhenErrorId ctx
     let handlerLineNumbers = collectLineNumbersInBlockIncludingHandlers handlerBody
     let handlerHasLineControlFlow = blockHasLineControlFlow handlerBody
@@ -861,6 +856,56 @@ and private emitWhenError ctx builder level currentLine nextLine returnText gosu
             DispatchLabelName = $"__whenError{handlerId}Dispatch"
             GosubReturnIds = ResizeArray()
             GosubReturnDispatchLabel = $"__whenError{handlerId}GosubReturnDispatch" }
+    let catches =
+        if trapLevel <> 0 then
+            // Turbo's WHEN_ERROR 1: unless it RETRYs or STOPs, the error passes to the WHEN ERROR
+            // handler, at END WHEN, at CONTINUE, or when the handler fails, with that error.
+            $$"""
+                catch (RetryControlException ex)
+                {
+                    return ErrorAction.Retry(ex.LineNumber);
+                }
+                catch (ContinueControlException)
+                {
+                }
+                catch (OperationCanceledException)
+                {
+                    return ErrorAction.Stop();
+                }
+                catch (Exception __handlerError) when (!IsControlFlowException(__handlerError))
+                {
+                    __sbError = __handlerError;
+                }
+                finally
+                {
+                    __inErrorHandler = false;
+                }
+                __whenError{{handlerId}}PassOn:
+                if (__activeErrorHandler is null)
+                {
+                    throw __sbError;
+                }
+                return __activeErrorHandler(__sbError);
+            """
+        else
+            """
+                catch (RetryControlException ex)
+                {
+                    return ErrorAction.Retry(ex.LineNumber);
+                }
+                catch (ContinueControlException ex)
+                {
+                    return ErrorAction.Continue(ex.LineNumber);
+                }
+                catch (OperationCanceledException)
+                {
+                    return ErrorAction.Stop();
+                }
+                finally
+                {
+                    __inErrorHandler = false;
+                }
+            """
     appendBlock builder level $"ErrorAction __whenError{handlerId}(Exception __sbError)" (fun level ->
         appendLines builder level [
             $"RecordLastError(__sbError, {emitLineLiteral currentLine}, {emitLineLiteral currentLine}, {emitLineLiteral nextLine});"
@@ -869,27 +914,14 @@ and private emitWhenError ctx builder level currentLine nextLine returnText gosu
             if handlerHasLineControlFlow then
                 emitDispatcher handlerCtx builder level handlerLineNumbers None
             emitBlock handlerCtx builder level currentLine nextLine None returnText gosubReturnCount handlerLineNumbers false handlerBody
-            appendLine builder level "throw new InvalidOperationException(\"WHEN ERROR handler must exit with RETRY, CONTINUE, or STOP.\");"
+            if trapLevel = 0 then
+                appendLine builder level "throw new InvalidOperationException(\"WHEN ERROR handler must exit with RETRY, CONTINUE, or STOP.\");"
+            else
+                appendLine builder level $"goto __whenError{handlerId}PassOn;"
             emitGosubReturnDispatch handlerCtx builder level gosubReturnCount)
-        appendTemplate builder level """
-            catch (RetryControlException ex)
-            {
-                return ErrorAction.Retry(ex.LineNumber);
-            }
-            catch (ContinueControlException ex)
-            {
-                return ErrorAction.Continue(ex.LineNumber);
-            }
-            catch (OperationCanceledException)
-            {
-                return ErrorAction.Stop();
-            }
-            finally
-            {
-                __inErrorHandler = false;
-            }
-            """)
-    appendLine builder level $"__activeErrorHandler = __whenError{handlerId};"
+        appendTemplate builder level catches)
+    let activeHandler = if trapLevel = 0 then "__activeErrorHandler" else "__activeLevelOneHandler"
+    appendLine builder level $"{activeHandler} = __whenError{handlerId};"
 
 and private emitStmtCore ctx builder level currentLine nextLine continueLabelOpt returnText gosubReturnCount lineNumbers enableErrorHandling stmt =
     match stmt with
@@ -937,14 +969,14 @@ and private emitStmtCore ctx builder level currentLine nextLine continueLabelOpt
             let reader =
                 $"ReadInputValue({index}, {hirTypeToken (match target with | WriteVar(_, t, _) | WriteArrayElem(_, _, t, _) | WriteStringChar(_, _, t, _) | DynamicWriteVar(_, t, _) | DynamicWriteArrayElem(_, _, t, _) | DynamicWriteStringChar(_, _, t, _) -> t)})"
             appendLine builder level (emitTargetWriteValue ctx target (targetType target) reader))
-    | WhenError(body, _) ->
-        emitWhenError ctx builder level currentLine nextLine returnText gosubReturnCount lineNumbers body
+    | WhenError(trapLevel, body, _) ->
+        emitWhenError ctx builder level currentLine nextLine returnText gosubReturnCount lineNumbers trapLevel body
     | If(condition, thenBlock, elseBlock, _) ->
         emitIf ctx builder level currentLine nextLine continueLabelOpt returnText gosubReturnCount lineNumbers enableErrorHandling condition thenBlock elseBlock
     | For(loopId, symbolId, startExpr, endExpr, stepExpr, body, _) ->
         emitFor ctx builder level currentLine nextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId symbolId startExpr endExpr stepExpr body
-    | ForSequence(loopId, symbolId, prefixExprs, startExpr, endExpr, suffixExprs, stepExpr, body, _) ->
-        emitForSequence ctx builder level currentLine nextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId symbolId prefixExprs startExpr endExpr suffixExprs stepExpr body
+    | ForSequence(loopId, symbolId, items, body, _) ->
+        emitForSequence ctx builder level currentLine nextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId symbolId items body
     | Repeat(loopId, _, body, _) ->
         emitRepeat ctx builder level currentLine nextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId body
     | Exit(loopId, _) ->
@@ -1050,11 +1082,9 @@ let private emitFlatLoopDeclarations builder level (block: HirBlock) =
         | ForSequence _, Some(LoopId id) ->
             appendLines builder level (
                 rangeState id
-                @ [ $"var __loop{id}Phase = 0;"
-                    $"var __loop{id}PrefixIndex = 0;"
-                    $"var __loop{id}SuffixIndex = 0;"
-                    $"object?[] __loop{id}PrefixValues = Array.Empty<object?>();"
-                    $"object?[] __loop{id}SuffixValues = Array.Empty<object?>();"
+                @ [ $"var __loop{id}ItemIndex = 0;"
+                    $"var __loop{id}InRange = false;"
+                    $"object?[][] __loop{id}Items = Array.Empty<object?[]>();"
                     $"object? __loop{id}Value = null;"
                     $"var __loop{id}HasValue = false;" ])
         | _ -> ()
@@ -1067,6 +1097,8 @@ let private emitScopePrologue ctx builder level gosubReturnCount hasWhenError ha
         appendLines builder level [
             "Func<Exception, ErrorAction>? __activeErrorHandler = null;"
             "var __inErrorHandler = false;" ]
+        if ctx.ScopeHasLevelOneWhenError then
+            appendLine builder level "Func<Exception, ErrorAction>? __activeLevelOneHandler = null;"
     if not ctx.FlatLoopIds.IsEmpty then
         emitFlatLoopDeclarations builder level block
     if hasLineControlFlow then
@@ -1086,7 +1118,8 @@ let private emitRoutine ctx builder level (routine: HirRoutine) =
         { ctx with
             FlatLoopIds = collectFlatLoopIds routine.Body
             FlatLoopLineOwners = collectFlatLoopLineOwners routine.Body
-            GosubReturnIds = ResizeArray() }
+            GosubReturnIds = ResizeArray()
+            ScopeHasLevelOneWhenError = blockHasLevelOneWhenError routine.Body }
     let parameterText =
         routine.Parameters
         |> List.map (fun parameter -> $"Cell {storageName ctx parameter.Storage.Symbol}")
@@ -1141,7 +1174,8 @@ let generateCSharpFromHir className (program: HirProgram) =
     let mainCtx =
         { ctx with
             FlatLoopIds = collectFlatLoopIds program.Main
-            FlatLoopLineOwners = collectFlatLoopLineOwners program.Main }
+            FlatLoopLineOwners = collectFlatLoopLineOwners program.Main
+            ScopeHasLevelOneWhenError = blockHasLevelOneWhenError program.Main }
     let builder = StringBuilder()
 
     appendLines builder 0 [

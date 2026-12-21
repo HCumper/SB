@@ -557,3 +557,96 @@ let ``interpreter goto to end define line exits the routine`` () =
     let output = runProgram ast
 
     Assert.That(String.concat "|" output, Is.EqualTo("42"))
+
+/// Runs source through the whole pipeline, as LOAD does, then the interpreter.
+let private runSourceWithInput (inputs: string list) (source: string) =
+    let path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"{System.Guid.NewGuid():N}.bas")
+    System.IO.File.WriteAllText(path, source)
+    try
+        match CompilerPipeline.loadRuntimeProgram CompilerPipeline.Relaxed false (Serilog.LoggerConfiguration().CreateLogger()) path with
+        | Result.Ok loaded -> runProgramWithInput inputs loaded.Ast
+        | Result.Error error -> Assert.Fail($"Loading failed: {error}"); []
+    finally
+        System.IO.File.Delete path
+
+let private runSource source = runSourceWithInput [] source
+
+[<Test>]
+let ``FuNction and LOCal may be shortened to FN and LOC`` () =
+    let output = runSource "10 PRINT sq(4)\n20 p\n30 DEF FN sq(x)\n40 RETurn x*x\n50 END DEFine\n60 DEFine PROCedure p\n70 LOC a$\n80 a$=\"p1\":PRINT a$\n90 END DEFine\n"
+    Assert.That(String.concat "|" output, Is.EqualTo("16|p1"))
+
+[<Test>]
+let ``a backslash after INPUT is a newline before its prompt, not a channel`` () =
+    let output = runSourceWithInput [ "Bob" ] "10 INPUT\\\"Name? \";a$\n20 PRINT a$\n"
+    Assert.That(List.last output, Is.EqualTo("Bob"))
+
+[<Test>]
+let ``a name with no suffix holds a floating point value`` () =
+    Assert.That(String.concat "|" (runSource "10 n=1:n=n/2:PRINT n\n"), Is.EqualTo("0.5"))
+
+[<Test>]
+let ``a string is converted where a number is expected`` () =
+    let output = runSource "10 PRINT ABS(\"-7\")\n20 s=0:FOR i=1 TO \"3\":s=s+i\n30 PRINT s\n"
+    Assert.That(String.concat "|" output, Is.EqualTo("7|6"))
+
+// SuperBASIC passes a variable by reference, so a call can create the variable it sets.
+[<Test>]
+let ``a variable first set through a procedure argument is created`` () =
+    let output = runSource "10 p e:PRINT e\n20 DEFine PROCedure p(x)\n30 x=3\n40 END DEFine\n"
+    Assert.That(String.concat "|" output, Is.EqualTo("3"))
+
+[<Test>]
+let ``LOCal of a parameter keeps the value passed`` () =
+    let output = runSource "10 correct 5\n20 DEFine PROCedure correct(x)\n30 LOCal x\n40 PRINT x\n50 END DEFine\n"
+    Assert.That(String.concat "|" output, Is.EqualTo("5"))
+
+[<Test>]
+let ``lines out of order run in number order, as LOAD puts them`` () =
+    Assert.That(String.concat "|" (runSource "20 PRINT 2\n10 PRINT 1\n30 PRINT 3\n"), Is.EqualTo("1|2|3"))
+
+// Turbo closes an unfinished block where its parser would, and ignores a spare END or ELSE.
+[<Test>]
+let ``END DEFine closes an IF left open`` () =
+    let output = runSource "10 PRINT f(3):PRINT f(1)\n20 DEFine FuNction f(j)\n30 IF j>2 THEN\n40 RETurn 1\n50 ELSE : RETurn 0\n60 END DEFine\n"
+    Assert.That(String.concat "|" output, Is.EqualTo("1|0"))
+
+[<Test>]
+let ``a spare END IF or ELSE is ignored`` () =
+    let output = runSource "10 PRINT \"a\"\n20 END IF\n30 IF 1 THEN PRINT \"b\"\n40 ELSE : PRINT \"c\"\n50 END IF\n60 PRINT \"d\"\n"
+    Assert.That(String.concat "|" output, Is.EqualTo("a|b|c|d"))
+
+[<Test>]
+let ``END FOR inside an unfinished IF ends that pass of the loop`` () =
+    let output = runSource "10 FOR i=1 TO 3\n20 IF i<3 THEN\n30 PRINT i\n40 END FOR i\n50 PRINT \"done\"\n"
+    Assert.That(String.concat "|" output, Is.EqualTo("1|2|done"))
+
+// Turbo's WHEN_ERROR 1 is tried first; unless it RETRYs, the error passes to WHEN ERROR.
+[<Test>]
+let ``a WHEN_ERROR 1 handler is tried before WHEN ERROR`` () =
+    let output =
+        runSource "10 n=0 : z=0\n20 WHEN ERRor\n30 PRINT \"level 0\"\n40 CONTINUE\n50 END WHEN\n60 WHEN_ERROR 1\n70 n=n+1 : PRINT \"level 1\"\n80 IF n=1 THEN z=1 : RETRY\n90 END_WHEN\n100 x=1 DIV z : PRINT \"retried\"\n110 z=0 : x=1 DIV z\n120 PRINT \"end\"\n"
+    Assert.That(String.concat "|" output, Is.EqualTo("level 1|retried|level 1|level 0|end"))
+
+[<Test>]
+let ``DIV by zero is an overflow error`` () =
+    let path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"{System.Guid.NewGuid():N}.bas")
+    System.IO.File.WriteAllText(path, "10 PRINT 7 DIV 0\n")
+    try
+        match CompilerPipeline.loadRuntimeProgram CompilerPipeline.Relaxed false (Serilog.LoggerConfiguration().CreateLogger()) path with
+        | Result.Ok loaded -> interpretProgram (lowerProgram loaded.Ast) |> assertRuntimeError Overflow |> ignore
+        | Result.Error error -> Assert.Fail($"Loading failed: {error}")
+    finally
+        System.IO.File.Delete path
+
+// SuperBASIC skips over a definition among a loop's lines; the routine is the program's.
+[<Test>]
+let ``a routine defined inside a loop can be called`` () =
+    let output = runSource "10 n=0\n20 REPeat loop\n30 n=n+1:show\n40 DEFine PROCedure show\n50 PRINT n\n60 END DEFine\n70 IF n=3:EXIT loop\n80 END REPeat loop\n90 PRINT \"done\"\n"
+    Assert.That(String.concat "|" output, Is.EqualTo("1|2|3|done"))
+
+// A slice has no storage of its own, so it goes to a procedure as a value.
+[<Test>]
+let ``a slice is passed to a procedure as a value`` () =
+    let output = runSource "10 d$=\"2026-12-21\" : DIM a$(2,10) : a$(1)=\"abcdef\"\n20 word d$(1 TO 4) : show a$(1,2 TO 4) : show d$(9 TO)\n30 DEFine PROCedure word(n)\n40 PRINT n+1\n50 END DEFine\n60 DEFine PROCedure show(s$)\n70 PRINT s$\n80 END DEFine\n"
+    Assert.That(String.concat "|" output, Is.EqualTo("2027|bcd|21"))

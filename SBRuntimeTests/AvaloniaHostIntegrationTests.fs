@@ -10,7 +10,7 @@ open SBRuntimeTests.TestSupport
 [<Test>]
 let ``avalonia controller submits text input to screen channel program`` () =
     let harness = createAvaloniaHarness ()
-    let ast = parseAstFromSource "10 INPUT#1,\"Enter\",n\n20 PRINT n\n"
+    let ast = parseAstFromSource "10 INPUT#1,\"Enter\";n\n20 PRINT n\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneText harness 1 "Enter" 3000, Is.True, "Timed out waiting for channel #1 prompt.")
@@ -23,7 +23,7 @@ let ``avalonia controller submits text input to screen channel program`` () =
 [<Test>]
 let ``avalonia controller supports left arrow and backspace editing`` () =
     let harness = createAvaloniaHarness ()
-    let ast = parseAstFromSource "10 INPUT#1,\"Edit\",a$\n20 PRINT a$\n"
+    let ast = parseAstFromSource "10 INPUT#1,\"Edit\";a$\n20 PRINT a$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneText harness 1 "Edit" 3000, Is.True, "Timed out waiting for channel #1 edit prompt.")
@@ -56,7 +56,7 @@ let ``avalonia controller gameplay pulse updates key row state`` () =
 [<Test>]
 let ``avalonia controller renders prompt pane text before enter`` () =
     let harness = createAvaloniaHarness ()
-    let ast = parseAstFromSource "10 INPUT#0,\"Prompt\",a$\n20 PRINT a$\n"
+    let ast = parseAstFromSource "10 INPUT#0,\"Prompt\";a$\n20 PRINT a$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneText harness 0 "Prompt" 3000, Is.True, "Timed out waiting for channel #0 prompt.")
@@ -83,7 +83,7 @@ let ``avalonia controller captures early prompt text across channels`` channelId
 [<Test>]
 let ``avalonia controller updates prompt pane after each editing key`` () =
     let harness = createAvaloniaHarness ()
-    let ast = parseAstFromSource "10 INPUT#0,\"Edit\",a$\n20 PRINT a$\n"
+    let ast = parseAstFromSource "10 INPUT#0,\"Edit\";a$\n20 PRINT a$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneText harness 0 "Edit" 3000, Is.True, "Timed out waiting for channel #0 edit prompt.")
@@ -119,7 +119,7 @@ let ``avalonia controller updates prompt pane after each editing key`` () =
 [<Test>]
 let ``avalonia controller renders prompt input at cursor origin after at`` () =
     let harness = createAvaloniaHarness ()
-    let ast = parseAstFromSource "10 AT#0,3,5:INPUT#0,\"Angle\",a$\n20 PRINT a$\n"
+    let ast = parseAstFromSource "10 AT#0,3,5:INPUT#0,\"Angle\";a$\n20 PRINT a$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneText harness 0 "Angle" 3000, Is.True, "Timed out waiting for positioned channel #0 prompt.")
@@ -139,7 +139,7 @@ let ``avalonia controller renders prompt input at cursor origin after at`` () =
 [<Test>]
 let ``avalonia controller wraps long prompt pane input across rows before enter`` () =
     let harness = createAvaloniaHarness ()
-    let ast = parseAstFromSource "10 INPUT#0,\"Prompt\",a$\n20 PRINT a$\n"
+    let ast = parseAstFromSource "10 INPUT#0,\"Prompt\";a$\n20 PRINT a$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneText harness 0 "Prompt" 3000, Is.True, "Timed out waiting for channel #0 prompt.")
@@ -162,7 +162,7 @@ let ``avalonia controller wraps long prompt pane input across rows before enter`
 [<Test>]
 let ``avalonia controller supports home and end during prompt pane editing`` () =
     let harness = createAvaloniaHarness ()
-    let ast = parseAstFromSource "10 INPUT#0,\"Edit\",a$\n20 PRINT a$\n"
+    let ast = parseAstFromSource "10 INPUT#0,\"Edit\";a$\n20 PRINT a$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneText harness 0 "Edit" 3000, Is.True, "Timed out waiting for channel #0 edit prompt.")
@@ -194,7 +194,7 @@ let ``avalonia controller supports home and end during prompt pane editing`` () 
 [<Test>]
 let ``avalonia controller clears active prompt pane text on escape`` () =
     let harness = createAvaloniaHarness ()
-    let ast = parseAstFromSource "10 INPUT#0,\"Edit\",a$\n20 PRINT a$\n"
+    let ast = parseAstFromSource "10 INPUT#0,\"Edit\";a$\n20 PRINT a$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneText harness 0 "Edit" 3000, Is.True, "Timed out waiting for channel #0 edit prompt.")
@@ -220,7 +220,7 @@ let ``avalonia controller clears active prompt pane text on escape`` () =
 [<Test>]
 let ``avalonia controller flush input clears active prompt pane session`` () =
     let harness = createAvaloniaHarness ()
-    let ast = parseAstFromSource "10 INPUT#0,\"Prompt\",a$\n20 PRINT a$\n"
+    let ast = parseAstFromSource "10 INPUT#0,\"Prompt\";a$\n20 PRINT a$\n"
     let worker, _ = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneText harness 0 "Prompt" 3000, Is.True, "Timed out waiting for channel #0 prompt.")
@@ -252,7 +252,7 @@ let ``avalonia controller handles sequential prompt sessions across channels`` c
 [<Test>]
 let ``avalonia controller preserves mixed editing sequence during prompt activation`` () =
     let harness = createAvaloniaHarness ()
-    let ast = parseAstFromSource "10 INPUT#0,\"Prompt\",a$\n20 PRINT a$\n"
+    let ast = parseAstFromSource "10 INPUT#0,\"Prompt\";a$\n20 PRINT a$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     sendText harness "A"
@@ -273,7 +273,7 @@ let ``avalonia controller preserves mixed editing sequence during prompt activat
 [<Test>]
 let ``avalonia controller edits wrapped prompt text across row boundaries`` () =
     let harness = createAvaloniaHarness ()
-    let ast = parseAstFromSource "10 INPUT#0,\"Prompt\",a$\n20 PRINT a$\n"
+    let ast = parseAstFromSource "10 INPUT#0,\"Prompt\";a$\n20 PRINT a$\n"
     let worker, getResult = runProgramAsync harness.Host ast
 
     Assert.That(waitForPaneText harness 0 "Prompt" 3000, Is.True, "Timed out waiting for wrapped channel #0 prompt.")

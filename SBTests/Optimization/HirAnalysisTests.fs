@@ -145,7 +145,7 @@ let ``native loop binding proof rejects a numbered entry that bypasses its initi
 let ``persistent and nonlocal hazards still block native certificates in other procedures`` (kind:int) =
     let work=localRoutine [localLoop [assign x (read localCounter)]]
     let other=match kind with
-              | 0 -> [WhenError([Return(None,pos)],pos)]
+              | 0 -> [WhenError(0, [Return(None,pos)],pos)]
               | 1 -> [BuiltInCall(NamedBuiltIn "POKE",None,[number 100;number 0],pos)]
               | 2 -> [Goto(read flag,pos)]
               | 3 -> [Goto(number 30,pos)]
@@ -233,7 +233,7 @@ let ``a loop calling a ROM maths resident keeps its binding certificate`` () =
 
 [<Test>]
 let ``independent loop certificates survive an unrelated enumerated FOR scope`` () =
-    let enumeration=ForSequence(LoopId 1,i,[],number 1,number 3,[number 5],number 1,[],pos)
+    let enumeration=ForSequence(LoopId 1,i,[ForRange(number 1,number 3,number 1);ForValue(number 5)],[],pos)
     let work=localRoutine [localLoop [assign x (read localCounter)]]
     let facts=analyze {program [enumeration] with Routines=[work]}
     Assert.That(facts.ProofEligibleScopes.Contains MainScope, Is.False)
@@ -726,7 +726,7 @@ let ``target suffix and IMPLICIT typing take precedence over advisory HIR Int`` 
 [<Test>]
 let ``exception handlers include havoc edges and retain checked arithmetic`` () =
     let expr=binary Add (read x) (number 1)
-    let a=program [WhenError([print(number 1)],pos);assign x (number 1);assign y expr] |> analyze
+    let a=program [WhenError(0, [print(number 1)],pos);assign x (number 1);assign y expr] |> analyze
     Assert.That((main a).Graph.Edges |> List.exists (fun e -> e.Kind=Exceptional && e.Havoc), Is.True)
     let resume=(main a).Graph.Nodes |> Map.toList |> List.find (fun (_,n) -> n.Kind=Join "implicit CONTINUE") |> fst
     Assert.That((main a).Graph.Edges |> List.exists (fun e -> e.Source=resume && e.Kind=UnknownTransfer && e.Havoc), Is.True)
@@ -1230,4 +1230,4 @@ let ``memory call certificates remain separate from register pinning and reject 
     Assert.That(analyze {p with Main=[loop [RefArg(target x)]]} |> _.CertifiedMemoryForLoops, Is.Empty)
     let replacement={callee with Body=[For(LoopId 921,i,number 1,number 2,number 1,[],pos)]}
     Assert.That(analyze {p with Routines=[replacement]} |> _.CertifiedMemoryForLoops, Is.Empty)
-    Assert.That(analyze {p with Main=WhenError([],pos)::p.Main} |> _.CertifiedMemoryForLoops, Is.Empty)
+    Assert.That(analyze {p with Main=WhenError(0, [],pos)::p.Main} |> _.CertifiedMemoryForLoops, Is.Empty)

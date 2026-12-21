@@ -118,7 +118,7 @@ Runtime hosts:
 - `AppSettings:Verbose`
 - `AppSettings:Backend`
 - `AppSettings:RuntimeHost`
-- `AppSettings:SyntaxChecking` with `relaxed` or `rigorous`
+- `AppSettings:SyntaxChecking` with `relaxed` or `rigorous` (a line SB cannot read stops a compile or run in either mode; `loadProgramFromInput` enforces this, while `loadAstFromInput` still returns the recovered tree for tools)
 - `AppSettings:ExecutionThrottle:Enabled`
 - `AppSettings:ExecutionThrottle:TargetStatementsPerSecond`
 - `AppSettings:ExecutionThrottle:MaxRunAheadMilliseconds`

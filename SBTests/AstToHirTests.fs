@@ -51,7 +51,7 @@ let ``lowerToHir lowers select when exit and next into dedicated hir nodes`` () 
                         num "1",
                         num "2",
                         Some(StatementBlock [ GotoStmt(pos, num "100") ])) ])
-                  WhenStmt(pos, Some(num "1"), [ Line(pos, Some 20, [ GosubStmt(pos, num "200") ]) ])
+                  WhenStmt(pos, Some(num "1"), [ Line(pos, Some 20, [ GosubStmt(pos, num "200") ]) ], 0)
                   RepeatStmt(pos, "outer", StatementBlock [ ExitStmt(pos, "outer") ], None)
                   RepeatStmt(pos, "inner", StatementBlock [ NextStmt(pos, "inner") ], None) ]) ])
 
@@ -77,13 +77,13 @@ let ``lowerToHir preserves empty when condition and empty select clause body`` (
                 pos,
                 None,
                 [ SelectStmt(pos, num "3", [ SelectClause(pos, num "4", num "5", None) ])
-                  WhenStmt(pos, None, []) ]) ])
+                  WhenStmt(pos, None, [], 0) ]) ])
 
     let hir = lowerProgram ast
 
     // An empty clause still matches its values, doing nothing (P 27406-27438).
     match hir.Main with
-    | [ If(_, [], None, _); WhenError([], _) ] -> ()
+    | [ If(_, [], None, _); WhenError(0, [], _) ] -> ()
     | other -> Assert.Fail($"Unexpected main HIR: %A{other}")
 
 [<Test>]
@@ -211,7 +211,7 @@ let ``parse and lower for sequence with discrete prefix range and suffix`` () =
 
         match hir.Main with
         | [ LineNumber(10, _)
-            ForSequence(_, _, [ Literal(ConstInt 1, Int, _); Literal(ConstInt 2, Int, _) ], Literal(ConstInt 5, Int, _), Literal(ConstInt 7, Int, _), [ Literal(ConstInt 9, Int, _) ], Literal(ConstInt 1, Int, _), [ LineNumber(20, _); BuiltInCall(Print, None, [ ReadVar(_, _, _) ], _) ], _) ] -> ()
+            ForSequence(_, _, [ ForValue(Literal(ConstInt 1, Int, _)); ForValue(Literal(ConstInt 2, Int, _)); ForRange(Literal(ConstInt 5, Int, _), Literal(ConstInt 7, Int, _), Literal(ConstInt 1, Int, _)); ForValue(Literal(ConstInt 9, Int, _)) ], [ LineNumber(20, _); BuiltInCall(Print, None, [ ReadVar(_, _, _) ], _) ], _) ] -> ()
         | other -> Assert.Fail($"Unexpected FOR sequence HIR: %A{other}")
     | other -> Assert.Fail($"Unexpected FOR sequence AST: %A{other}")
 
@@ -284,7 +284,7 @@ let ``lowerToHir splits input prompts from writable targets`` () =
     let ast =
         Program(
             pos,
-            [ Line(pos, Some 10, [ ProcedureCall(pos, "INPUT", [ mkStringLiteral pos "\"How many?\""; mkIdentifier pos "n" ]) ]) ])
+            [ Line(pos, Some 10, [ ProcedureCall(pos, "INPUT", [ UnaryExpr(freshNodeId(), pos, ";", mkStringLiteral pos "\"How many?\""); mkIdentifier pos "n" ]) ]) ])
 
     let hir = lowerProgram ast
 
@@ -301,7 +301,7 @@ let ``lowerToHir supports channel input prompts`` () =
             [ Line(
                 pos,
                 Some 10,
-                [ ChannelProcedureCall(pos, "INPUT", num "1", [ mkStringLiteral pos "\"Name\""; mkIdentifier pos "n$" ]) ]) ])
+                [ ChannelProcedureCall(pos, "INPUT", num "1", [ UnaryExpr(freshNodeId(), pos, ";", mkStringLiteral pos "\"Name\""); mkIdentifier pos "n$" ]) ]) ])
 
     let hir = lowerProgram ast
 
@@ -384,7 +384,7 @@ let ``lowerToHir uses dynamic scoped reads and writes for caller visible locals`
         | [ LineNumber(100, _)
             Assign(DynamicWriteVar("SCORE", _, _), Literal(ConstInt 9, HirType.Int, _), _)
             LineNumber(110, _)
-            BuiltInCall(Print, None, [ DynamicReadVar("SCORE", HirType.Int, _) ], _) ] -> ()
+            BuiltInCall(Print, None, [ DynamicReadVar("SCORE", HirType.Float, _) ], _) ] -> ()
         | other -> Assert.Fail($"Unexpected lowered show body: %A{other}")
     | None -> Assert.Fail("Expected lowered routine 'show'")
 
@@ -412,7 +412,7 @@ let ``lowerToHir distinguishes reference and value call arguments`` () =
         LineNumber(20, _)
         Assign(WriteVar(_, _, _), Literal(ConstInt 1, HirType.Int, _), _)
         LineNumber(30, _)
-        ProcCall(_, None, [ RefArg(WriteVar(_, HirType.Int, _)); ValueArg(Binary(Add, ReadVar(_, HirType.Int, _), Literal(ConstInt 0, HirType.Int, _), HirType.Int, _)) ], _) ] -> ()
+        ProcCall(_, None, [ RefArg(WriteVar(_, HirType.Float, _)); ValueArg(Binary(Add, ReadVar(_, HirType.Float, _), Literal(ConstInt 0, HirType.Int, _), HirType.Float, _)) ], _) ] -> ()
     | other -> Assert.Fail($"Unexpected lowered main for mixed call args: %A{other}")
 
 [<Test>]
@@ -468,9 +468,9 @@ let ``lowerToHir keeps top level globals static`` () =
     | [ LineNumber(10, _)
         Assign(WriteVar(_, _, _), Literal(ConstInt 1, HirType.Int, _), _)
         LineNumber(20, _)
-        Assign(WriteVar(_, HirType.Int, _), Binary(Add, ReadVar(_, HirType.Int, _), Literal(ConstInt 2, HirType.Int, _), HirType.Int, _), _)
+        Assign(WriteVar(_, HirType.Float, _), Binary(Add, ReadVar(_, HirType.Float, _), Literal(ConstInt 2, HirType.Int, _), HirType.Float, _), _)
         LineNumber(30, _)
-        BuiltInCall(Print, None, [ ReadVar(_, HirType.Int, _) ], _) ] -> ()
+        BuiltInCall(Print, None, [ ReadVar(_, HirType.Float, _) ], _) ] -> ()
     | other -> Assert.Fail($"Unexpected lowered main for static globals: %A{other}")
 
 [<Test>]
@@ -607,7 +607,7 @@ let ``lowerToHir preserves spaced rnd range call syntax`` () =
         LineNumber(20, _)
         Assign(
             WriteVar(_, _, _),
-            CallFunc(_, [ ValueArg(Binary(SliceRange, Literal(ConstInt 0, HirType.Int, _), ReadVar(_, HirType.Int, _), _, _)) ], _, _),
+            CallFunc(_, [ ValueArg(Binary(SliceRange, Literal(ConstInt 0, HirType.Int, _), ReadVar(_, HirType.Float, _), _, _)) ], _, _),
             _) ] -> ()
     | other -> Assert.Fail($"Unexpected lowered spaced RND HIR: %A{other}")
 

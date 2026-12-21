@@ -15,6 +15,8 @@ module BuiltInStatements =
     let private printCommaSentinel = "\uE000PRINT_COMMA\uE000"
     let private printPlingSentinel = "\uE000PRINT_PLING\uE000"
     let private printToSentinel = "\uE000PRINT_TO\uE000"
+    // '\\' among INPUT's prompts.
+    let private printNewlineSentinel = "\uE000PRINT_NEWLINE\uE000"
     let private printZoneWidth = 8
 
     let printColumnAfter column (text: string) =
@@ -50,6 +52,11 @@ module BuiltInStatements =
                 loop rest
             | Text sentinel :: rest when sentinel = printCommaSentinel ->
                 advanceToNextPrintZone ()
+                loop rest
+            | Text sentinel :: rest when sentinel = printNewlineSentinel ->
+                builder.Append('\n') |> ignore
+                column <- 0
+                suppressSeparator <- true
                 loop rest
             | Text sentinel :: rest when sentinel = printPlingSentinel ->
                 // '!': one space between items, none at the start of the line.

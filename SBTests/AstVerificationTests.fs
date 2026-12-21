@@ -136,7 +136,7 @@ let ``when_error alias parses as when error`` () =
         [ Line(
             _,
             Some 10,
-            [ WhenStmt(_, None, [ Line(_, Some 20, [ ProcedureCall(_, "PRINT", [ StringLiteral(_, _, "\"oops\"") ]) ]) ]) ]) ]) -> Assert.Pass()
+            [ WhenStmt(_, None, [ Line(_, Some 20, [ ProcedureCall(_, "PRINT", [ StringLiteral(_, _, "\"oops\"") ]) ]) ], 0) ]) ]) -> Assert.Pass()
     | other -> Assert.Fail($"Unexpected WHEN_ERROR AST: %A{other}")
 
 [<Test>]
@@ -310,7 +310,8 @@ let ``hex literals parse as number literals`` () =
 [<TestCase("ram1_example"); TestCase("win1_document")>]
 let ``grouped OPEN device literals retain literal normalization`` device =
     let tree = parseProgram ($"10 OPEN ({device})\n")
-    match convertTreeToAst tree with
+    // Device names become strings when the AST is normalised, which knows the program's names.
+    match convertTreeToAst tree |> List.map CompilerPipeline.normalizeAst with
     | [Program(_, [Line(_, Some 10, [ProcedureCall(_, "OPEN", [GroupedExpr(_, _, StringLiteral(_, _, value))])])])] ->
         Assert.That(value, Is.EqualTo("\"" + device + "\""))
     | other -> Assert.Fail($"Unexpected grouped OPEN AST: %A{other}")
