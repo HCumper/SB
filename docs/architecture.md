@@ -17,7 +17,7 @@ flowchart TD
     P --> O["Optimize and analyze HIR for the QL"]
     O --> R["Emit Turbo IR and select native regions"]
     R --> L["turboir: binary stream and readable listing"]
-    R --> G["turbo: generate 68000 code"]
+    R --> G["SB generates 68000 code (turbo backend)"]
     G --> Q["QDOS executable"]
 ```
 
