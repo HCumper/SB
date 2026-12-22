@@ -57,7 +57,7 @@ let ``generateCFromHir coerces numeric assignment into string target`` () =
 
     let generated = generateCFromHir "string_coercion_program" program
 
-    Assert.That(generated, Does.Contain("(&v0_VALUE_)->value = coerce_assignment_value(TYPE_STRING, make_int(3));"))
+    Assert.That(generated, Does.Contain("store_string(&v0_VALUE_, coerce_assignment_value(TYPE_STRING, make_int(3)));"))
 
 [<Test>]
 let ``generateCFromHir emits globals routines labels and loop jumps`` () =
@@ -148,8 +148,8 @@ let ``generateCFromHir emits arrays routine calls and builtin function calls`` (
     let generated = generateCFromHir "expr_program" program
 
     Assert.That(generated, Does.Contain("v1_A = make_cell(make_array());"))
-    Assert.That(generated, Does.Contain("set_array_value(&v1_A, r2_DOUBLEIT(), 1, make_int(1));"))
-    Assert.That(generated, Does.Contain("(&v0_TOTAL)->value = invoke_builtin_function(\"ABS\", 1, negate_value(make_int(4)));"))
+    Assert.That(generated, Does.Contain("set_array_value(&v1_A, coerce_assignment_value(TYPE_INT, r2_DOUBLEIT()), 1, make_int(1));"))
+    Assert.That(generated, Does.Contain("(&v0_TOTAL)->value = coerce_assignment_value(TYPE_INT, invoke_builtin_function(\"ABS\", 1, negate_value(make_int(4))));"))
     Assert.That(generated, Does.Contain("get_array_value(&v1_A, 1, make_int(1))"))
     Assert.That(generated, Does.Not.Contain("line_"))
     Assert.That(generated, Does.Not.Contain("goto line_"))
@@ -207,7 +207,7 @@ let ``generateCFromHir registers declared array dimensions for dimn support`` ()
 
     let generated = generateCFromHir "dimn_program" program
 
-    Assert.That(generated, Does.Contain("register_array_dimensions(&v0_A, 2, 10, 17);"))
+    Assert.That(generated, Does.Contain("register_array_dimensions(&v0_A, 0, 2, 10, 17);"))
     Assert.That(generated, Does.Contain("invoke_builtin_function(\"DIMN\", 2, (&v0_A)->value, make_int(2))"))
 
 [<Test>]
@@ -255,7 +255,7 @@ let ``generateCFromHir emits string character reads and writes`` () =
     let generated = generateCFromHir "string_char_program" program
 
     Assert.That(generated, Does.Contain("set_string_char_value(&v0_TEXT_, as_int(make_int(2)), make_string(\"Z\"));"))
-    Assert.That(generated, Does.Contain("(&v1_CH_)->value = get_string_char_value(&v0_TEXT_, as_int(make_int(2)));"))
+    Assert.That(generated, Does.Contain("store_string(&v1_CH_, get_string_char_value(&v0_TEXT_, as_int(make_int(2))));"))
     Assert.That(generated, Does.Contain("set_string_char_value(&v0_TEXT_, as_int(make_int(1)), read_input_value(0, TYPE_STRING));"))
     Assert.That(generated, Does.Contain("set_string_char_value(&v0_TEXT_, as_int(make_int(1)), read_data_value(TYPE_STRING));"))
 
@@ -292,7 +292,7 @@ let ``generateCFromHir emits dynamic scope lookups and by reference parameter bi
     Assert.That(generated, Does.Contain("register_global(\"TOTAL\", &v0_TOTAL);"))
     Assert.That(generated, Does.Contain("push_dynamic_frame(__frame_bindings, 1);"))
     Assert.That(generated, Does.Contain("__frame_bindings[0].cell = v2_P;"))
-    Assert.That(generated, Does.Contain("(lookup_dynamic_cell(\"TOTAL\"))->value = add_value((lookup_dynamic_cell(\"TOTAL\"))->value, make_int(1));"))
+    Assert.That(generated, Does.Contain("(lookup_dynamic_cell(\"TOTAL\"))->value = coerce_assignment_value(TYPE_INT, add_value((lookup_dynamic_cell(\"TOTAL\"))->value, make_int(1)));"))
     Assert.That(generated, Does.Contain("r1_BUMP(make_ref_arg(&v0_TOTAL));"))
     Assert.That(generated, Does.Contain("r1_BUMP(make_value_arg(make_int(5)))"))
 
@@ -313,10 +313,8 @@ let ``generateCFromHir emits sequence for dispatch`` () =
 
     Assert.That(generated, Does.Contain("Value loop_0_values[] = { make_int(1), make_int(2), make_int(5), make_int(6), make_int(1), make_int(9) };"))
     Assert.That(generated, Does.Contain("static const int loop_0_widths[] = { 1, 1, 3, 1 };"))
-    Assert.That(generated, Does.Contain("loop_0_dispatch: ;"))
-    Assert.That(generated, Does.Contain("(&v0_COUNTER)->value = loop_0_values[loop_0_offset++];"))
-    Assert.That(generated, Does.Contain("(&v0_COUNTER)->value = make_int(loop_0_range_index);"))
-    Assert.That(generated, Does.Contain("goto loop_0_body;"))
+    Assert.That(generated, Does.Contain("ForLoop loop_0 = make_for_loop(&v0_COUNTER, 0, loop_0_values, loop_0_widths, 4);"))
+    Assert.That(generated, Does.Contain("while (next_for_pass(&loop_0))"))
     Assert.That(generated, Does.Not.Contain("Sequence FOR loops are not supported by the generated C backend yet."))
 
 [<Test>]

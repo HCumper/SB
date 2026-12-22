@@ -88,14 +88,40 @@ let toolkitNames =
 let parse (value: string) =
     names (if File.Exists value then File.ReadAllText value else value)
 
+/// The word of --extensions that takes every procedure and function a program calls without
+/// defining it as a toolkit keyword.
+[<Literal>]
+let anyUndefined = "*"
+
+/// How an undefined name appears where it is used: called, as a procedure or with arguments; a
+/// string name with the one argument that could be a character or slice of a variable, a$(n) or
+/// a$(1 TO 4); read as a value; or passed whole as an argument to the named routine or array.
+type private NameUse =
+    | Called
+    | Sliced
+    | Read
+    | Passed of routine: string
+
 /// Every name a program uses, and those it gives a meaning of its own anywhere in it. A name
 /// declared in one routine can be seen from others, as LOCal variables are, so one declaration
-/// settles the name for the whole program.
+/// settles the name for the whole program. Also the arrays it dimensions, and each use of a
+/// name in order: whether it is called, sliced, read or passed whole to a routine that is not a
+/// built-in. Such a routine may set its parameter, so p e can be what gives e its value.
 let private usedAndDeclared (Program(_, lines)) =
     let used = Collections.Generic.HashSet<string>()
     let declared = Collections.Generic.HashSet<string>()
+    let arrays = Collections.Generic.HashSet<string>()
+    let nameUses = Collections.Generic.List<string * SourcePosition * NameUse>()
     let uses (name: string) = used.Add(normalizeIdentifier name) |> ignore
     let declares (name: string) = declared.Add(normalizeIdentifier name) |> ignore
+    let note (name: string) position nameUse =
+        if name <> "" then nameUses.Add((normalizeIdentifier name, position, nameUse))
+    let rec wholeName node =
+        match node with
+        | UnaryExpr(_, _, ("#" | "," | ";" | "\\" | "!"), inner) -> wholeName inner
+        | Identifier(_, position, name)
+        | PostfixName(_, position, name, None) -> Some(name, position)
+        | _ -> None
     let rec expr node =
         match node with
         | GroupedExpr(_, _, inner)
@@ -104,13 +130,38 @@ let private usedAndDeclared (Program(_, lines)) =
         | BinaryExpr(_, _, _, lhs, rhs) ->
             expr lhs
             expr rhs
-        | Identifier(_, _, name) -> uses name
-        | PostfixName(_, _, name, args) ->
+        | Identifier(_, position, name)
+        | PostfixName(_, position, name, None) ->
             uses name
-            args |> Option.iter exprs
+            note name position Read
+        | PostfixName(_, position, name, Some args) ->
+            uses name
+            let sliced =
+                match args with
+                | [ UnaryExpr(_, _, ("#" | "," | ";" | "\\" | "!"), _) ] -> false
+                | [ _ ] -> name.EndsWith '$'
+                | _ -> false
+            note name position (if sliced then Sliced else Called)
+            arguments name args
         | NumberLiteral _
         | StringLiteral _ -> ()
     and exprs nodes = nodes |> List.iter expr
+    // A built-in takes values. TURBO_V takes a name, whose vector address it gives.
+    and arguments routine args =
+        match normalizeIdentifier routine with
+        | "TURBO_V" -> args |> List.iter named
+        | _ when Option.isSome (BuiltIns.tryFind routine) -> exprs args
+        | _ ->
+            for arg in args do
+                match wholeName arg with
+                | Some(name, position) ->
+                    uses name
+                    note name position (Passed(normalizeIdentifier routine))
+                | None -> expr arg
+    and named node =
+        match wholeName node with
+        | Some(name, _) -> uses name
+        | None -> expr node
     let target node =
         match node with
         | Identifier(_, _, name)
@@ -122,9 +173,10 @@ let private usedAndDeclared (Program(_, lines)) =
         match body with
         | StatementBlock stmts -> stmts |> List.iter stmt
         | LineBlock lines -> lines |> List.iter line
-    and call name args =
+    and call position name args =
         uses name
-        if normalizeIdentifier name = "INPUT" then args |> List.map withoutArgumentSeparator |> List.iter target else exprs args
+        note name position Called
+        if normalizeIdentifier name = "INPUT" then args |> List.map withoutArgumentSeparator |> List.iter target else arguments name args
     and stmt node =
         match node with
         | ProcedureDef(_, name, parameters, body, _, _)
@@ -135,11 +187,14 @@ let private usedAndDeclared (Program(_, lines)) =
         | DimStmt(_, items) ->
             for name, bounds in items do
                 declares name
+                arrays.Add(normalizeIdentifier name) |> ignore
                 exprs bounds
         | LocalStmt(_, items) ->
             for name, bounds in items do
                 declares name
-                bounds |> Option.iter exprs
+                bounds |> Option.iter (fun bounds ->
+                    arrays.Add(normalizeIdentifier name) |> ignore
+                    exprs bounds)
         | ImplicitStmt(_, _, items) -> items |> List.iter declares
         | ManifestStmt(_, items) ->
             for name, value in items do
@@ -156,11 +211,11 @@ let private usedAndDeclared (Program(_, lines)) =
         | RepeatStmt(_, name, body, _) ->
             declares name
             block body
-        | ProcedureCall(_, name, args) -> call name args
-        | ChannelProcedureCall(_, name, channel, args)
-        | ImplicitChannelProcedureCall(_, name, channel, args) ->
+        | ProcedureCall(position, name, args) -> call position name args
+        | ChannelProcedureCall(position, name, channel, args)
+        | ImplicitChannelProcedureCall(position, name, channel, args) ->
             expr channel
-            call name args
+            call position name args
         | IfStmt(_, condition, thenBlock, elseBlock) ->
             expr condition
             block thenBlock
@@ -168,13 +223,15 @@ let private usedAndDeclared (Program(_, lines)) =
         | SelectStmt(_, selector, clauses) ->
             expr selector
             for SelectClause(_, _, range, body) in clauses do
-                expr range
+                match range with
+                | Identifier(_, _, name) when normalizeIdentifier name = "REMAINDER" -> ()
+                | _ -> expr range
                 body |> Option.iter block
         | WhenStmt(_, condition, body, _) ->
             condition |> Option.iter expr
             body |> List.iter line
         | ReferenceStmt(_, items)
-        | DataStmt(_, items) -> exprs items
+        | DataStmt(_, items) -> items |> List.iter named
         | GotoStmt(_, target)
         | GosubStmt(_, target) -> expr target
         | OnGotoStmt(_, selector, targets)
@@ -185,10 +242,70 @@ let private usedAndDeclared (Program(_, lines)) =
         | NextStmt _
         | Remark _ -> ()
     lines |> List.iter line
-    set used, set declared
+    set used, set declared, set arrays, List.ofSeq nameUses
+
+let private isPassed = function Passed _ -> true | _ -> false
+
+/// Each name the program uses that it does not define, with where it is first used and how it
+/// is used: no DEFine, assignment or declaration in the program gives it a meaning, and it is
+/// not a built-in. An index of a dimensioned array, or of a sliced variable, is read, not passed.
+let private undefinedUses ast =
+    let _, declared, arrays, nameUses = usedAndDeclared ast
+    let indexesRead indexed =
+        List.map (fun (name, position, nameUse) ->
+            match nameUse with
+            | Passed routine when Set.contains routine indexed -> name, position, Read
+            | _ -> name, position, nameUse)
+    let undefined =
+        nameUses
+        |> List.filter (fun (name, _, _) -> not (declared.Contains name) && Option.isNone (BuiltIns.tryFind name))
+        |> indexesRead arrays
+    let slicedVariables =
+        undefined
+        |> List.groupBy (fun (name, _, _) -> name)
+        |> List.filter (fun (_, uses) ->
+            let has test = uses |> List.exists (fun (_, _, nameUse) -> test nameUse)
+            has ((=) Sliced) && has isPassed && not (has ((=) Called)))
+        |> List.map fst
+        |> Set.ofList
+    undefined
+    |> indexesRead slicedVariables
+    |> List.groupBy (fun (name, _, _) -> name)
+    |> List.map (fun (name, nameUses) ->
+        let _, position, _ = List.head nameUses
+        name, position, nameUses |> List.map (fun (_, _, nameUse) -> nameUse))
+
+/// The names that --extensions=* takes as toolkit keywords, with where each is first used: those
+/// the program calls, and those it reads as a value, without defining them. A name it also
+/// passes whole to a routine is a variable instead, as GET #3,x : PRINT x reads what GET sets;
+/// so is a string name it slices, as GET #3,a$ : PRINT a$(1 TO 4) does.
+let undefinedIn (ast: Ast) =
+    undefinedUses ast
+    |> List.filter (fun (_, _, nameUses) ->
+        nameUses |> List.contains Called
+        || not (nameUses |> List.exists isPassed))
+    |> List.map (fun (name, position, _) -> name, position)
+
+/// The undefined names that a program only ever passes whole to routines, or also slices, with
+/// where each is first used. --extensions=* leaves them as variables, which the routines may set,
+/// though one could be a toolkit function: PRINT_USING #1,"##.#",RAMTOP. A device name such as
+/// ser1 is left out, as it is passed as the name itself.
+let possibleFunctionsIn (ast: Ast) =
+    undefinedUses ast
+    |> List.filter (fun (name, _, nameUses) ->
+        nameUses |> List.exists isPassed
+        && not (nameUses |> List.contains Called)
+        && (nameUses |> List.forall isPassed || nameUses |> List.contains Sliced)
+        && not (looksLikeDeviceName name))
+    |> List.map (fun (name, position, _) -> name, position)
 
 /// The extension keywords a program calls: the known names, and those the user gave, that the
-/// program uses without declaring them.
+/// program uses without declaring them. With --extensions=*, they include every name the program
+/// calls or reads without defining it.
 let usedBy (declaredByUser: Set<string>) (ast: Ast) =
-    let used, declared = usedAndDeclared ast
-    Set.difference (Set.intersect used (Set.union toolkitNames declaredByUser)) declared
+    let used, declared, _, _ = usedAndDeclared ast
+    let named = Set.difference (Set.intersect used (Set.union toolkitNames declaredByUser)) declared
+    if declaredByUser.Contains anyUndefined then
+        Set.union named (undefinedIn ast |> List.map fst |> Set.ofList)
+    else
+        named

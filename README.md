@@ -86,7 +86,20 @@ Backends:
 - `c` writes generated C and copies `sbruntime_c.h` and `sbruntime_c.c` beside it.
 - `dotnetexe`, `dotnet-exe`, or `exe` generates C# internally and publishes a single-file `.NET` executable.
 - `turboir`, `turbo-ir`, or `ir` writes a binary Turbo IR stream and a readable `<output>.lst` listing. Native regions can introduce records that require SB's code generator. Use `--no-native-regions` to export IR for the original Turbo code generator. Unsupported constructs produce errors, and reduced-fidelity constructs produce warnings. [Turbo native regions](SB/Optimization/TURBO-NATIVE-REGIONS.md)
-- `turbo`, `turboexe`, or `turbo-exe` runs SB's port of Turbo's code generator using the original `lib537` template library. It writes a QDOS executable with a 30-byte `]!QDOS File Header` that preserves the file type and dataspace. SB derives the task name from the printable ASCII characters in the output filename stem, up to 12 characters.
+- `turbo`, `turboexe`, or `turbo-exe` runs SB's port of Turbo's code generator using the original `lib537` template library, with [two faults corrected](docs/turbo-dialect.md#corrections-to-turbos-library). It writes a QDOS executable with a 30-byte `]!QDOS File Header` that preserves the file type and dataspace. SB derives the task name from the printable ASCII characters in the output filename stem, up to 12 characters.
+
+The interpreter and the `csharp`, `c` and `dotnetexe` backends work out arithmetic, comparisons, loops, arrays and strings as the QL ROM's SuperBASIC does. Compiled QDOS programs use Turbo's runtime, which differs in a few places: see [where compiled programs differ from SuperBASIC](docs/turbo-dialect.md#where-compiled-programs-differ-from-superbasic).
+
+Turbo options:
+
+These options change how the `turbo` and `turboir` backends compile, except `--extensions`, which every backend reads. They may appear anywhere among the arguments. Each overrides the `appsettings.json` setting named with it.
+
+- `--hir-opt` / `--no-hir-opt` turns the HIR optimizer on or off. It is on by default (`AppSettings:TurboHirOptimization`).
+- `--native-regions` / `--no-native-regions` chooses between native 68000 code, for the sequences SB has a native form of, and Turbo's threaded code throughout. Native regions are on by default (`AppSettings:TurboNativeRegions`). Use `--no-native-regions` for IR that the original Turbo code generator can read.
+- `--regalloc` / `--no-regalloc` turns register allocation in native regions on or off for `turbo` output. It is on by default (`AppSettings:TurboLocalRegisterAllocation`) and has no effect with `--no-native-regions`.
+- `--turbo-arguments` / `--no-turbo-arguments` selects Turbo's parameter rules or SB's. With Turbo's, ordinary scalar arguments are passed by value, and arrays and `REFERENCE` parameters by reference. SB's rules are the default (`AppSettings:TurboArguments`): assigning to a parameter can change the caller's variable, as in SuperBASIC. Use Turbo's for source written for the Turbo compiler. [Turbo's dialect](docs/turbo-dialect.md)
+- `--extensions=<names|file>` names the keywords of resident toolkits that the program calls and SB does not know. `--extensions=*` takes every procedure and function the program does not define as one. It adds to `AppSettings:Extensions`. See [Toolkit Extensions](#toolkit-extensions).
+- `--dump-hir=<prefix>` writes the program before and after HIR optimization to `<prefix>.before.hir` and `<prefix>.after.hir`, and SB's analysis of it to `<prefix>.analysis.txt`. With `turbo`, it also writes the native code choices to `<prefix>.native-ir.txt`. [Architecture guide](docs/architecture.md)
 
 Examples:
 
@@ -108,6 +121,9 @@ dotnet run --project .\SB\SB.fsproj -- .\sample.sb sample_exe false turbo
 
 # Export IR for the original Turbo code generator
 dotnet run --project .\SB\SB.fsproj -- .\sample.sb sample.ir false turboir --no-native-regions
+
+# Compile a program written for Turbo that calls toolkit keywords SB does not know
+dotnet run --project .\SB\SB.fsproj -- .\program.bas program_exe false turbo --turbo-arguments --extensions=MORE,UPPER$
 ```
 
 If you have a wrapper command named `sb`, the same argument rules apply:
@@ -117,6 +133,67 @@ sb sample
 sb sample sample.c
 sb sample sample.generated.cs
 ```
+
+## Toolkit Extensions
+
+QL programs often call procedures and functions that a toolkit adds to SuperBASIC when it is loaded, such as Toolkit II's `FLEN` or the Turbo Toolkit's `SET_PRIORITY`. These resident routines are not part of the program, so SB has to know which names are toolkit keywords.
+
+SB already knows the keywords of the QL ROM, the Turbo Toolkit, Toolkit II and SMSQ/E, including the Pointer Environment, Hotkey System, Window Manager and device drivers. A program can call them without any option. The Turbo Toolkit's are listed in [BuiltIns.fs](SB/BuiltIns.fs), and the others in [ExtensionNames.fs](SB/ExtensionNames.fs).
+
+For any other toolkit, name its keywords with `--extensions`, either in the option or in a file:
+
+```powershell
+SB program.bas program_exe false turbo --extensions=MORE,UPPER$,RAMTOP
+SB program.bas program_exe false turbo --extensions=toolkit-names.txt
+```
+
+- Separate the names with commas. In a file, spaces and new lines separate them too. Upper and lower case are the same.
+- Repeat the option to give more than one list.
+- `AppSettings:Extensions` in `appsettings.json` takes the same value, a list of names or a file name, for every compile. The option adds to it.
+
+To avoid listing the keywords, give `--extensions=*`. The `turbo` and `turboir` backends then take every procedure and function that the program uses without defining it as a toolkit keyword:
+
+```powershell
+SB program.bas program_exe false turbo --extensions=*
+```
+
+- A name the program calls, as a procedure or with arguments, is a keyword: `MYPROC 3`, `x=FREEMEM(2)`.
+- A name the program reads as a value without ever setting it is a keyword too: `PRINT RAMTOP`.
+- A name the program passes whole to a routine stays a variable, because the routine may set it: `GET #3,x : PRINT x` prints what `GET` stores in `x`. The same goes for a string name that is passed whole and also sliced, as in `FETCH a$ : PRINT a$(1 TO 4)`. SB warns about such a string, and about a name that is only ever passed to routines, as either could be a toolkit function instead, as in `PRINT_USING #1,"##.#",RAMTOP`. Name such a function as well: `--extensions=* --extensions=RAMTOP`.
+- Names the program defines, built-ins and the keywords SB knows are not affected.
+
+Each name taken as a keyword gets a warning where it is first used, unless you also name it with `--extensions`. Read these warnings: a misspelled keyword is no longer an error when you compile.
+
+```text
+Warning AssumedToolkitKeyword [PRNIT] line 20 (2:3): 'PRNIT' is not defined in the program, so it is taken as a toolkit keyword (--extensions=*)
+```
+
+On the QL, the compiled program then stops as it starts, with `PRNIT is not loaded.`, before it runs any line. To use `*` for every compile, set `"Extensions": "*"` in `appsettings.json`. The interpreter and the C and C# backends cannot call toolkit routines, so they ignore `*`, and an undefined name stays an error there.
+
+How SB treats a name:
+
+- A name that the program declares or assigns anywhere stays the program's own, even if a toolkit uses it. A program that sets `MORE=5` keeps its variable `MORE`.
+- Without `*`, an unknown procedure is an error, and so is an unknown function outside a routine. SB then suggests the option:
+
+  ```text
+  Error UnresolvedCall [MYPROC] line 20 (2:3): Unresolved call 'MYPROC'
+  If an unresolved name is a keyword of a resident toolkit, declare it with --extensions=<names|file>.
+  Or use --extensions=* to take every undefined procedure or function as one.
+  ```
+
+- Without `*`, an unknown function inside a routine could be an array that a caller declares, so SB compiles it as an unset variable and warns: `'MYFN$' is never given a value, so it is compiled as an unset variable. If it is a keyword of a resident toolkit, declare it with --extensions.`
+- The `turbo` and `turboir` backends warn about each toolkit keyword a program calls, as a reminder that the QL needs the toolkit: `'FLEN' is not a QL ROM keyword; the compiled program needs a resident extension that provides it.`
+
+Load the toolkit on the QL before running the compiled program. When the program starts, Turbo's runtime looks up each keyword in SuperBASIC's name list and stops with a message such as `MORE is not loaded.` for one it cannot find. The lookup matches upper and lower case exactly. SB writes the names in upper case, as nearly every toolkit defines them, except the Turbo Toolkit's `GetHEAD` and `SetHEAD`.
+
+SB passes arguments to a resident routine as Turbo does:
+
+- The separators `,` `;` `\` `!` and `TO` reach the routine, as in `FLEN(\f$)` or `COPY a$ TO b$`.
+- A numeric variable on its own, an element of a numeric array, or a whole array is passed by reference, so the routine can change it: `GET #3,n(1)`. An expression, `n%+0` included, is a value. Strings are values, elements of a string array included, so a routine that changes one changes a copy. So are the arguments of routines that Turbo's name table gives typed parameters, such as `OPEN` and `SIN`.
+- A name that looks like a device or file, such as `ser1` or `ram1_x`, is passed as the name itself when the program never assigns or declares it: `OPEN #3,ser1`.
+- A row of an array, or a range of its elements as in `SORT a$(1 TO 5)`, cannot be passed.
+
+Only the `turbo` and `turboir` backends can call toolkit routines. The other backends accept the names, and the interpreter stops with an error when it reaches a call to one. [Turbo's dialect](docs/turbo-dialect.md#toolkit-keywords) has more detail.
 
 ## Appsettings
 
@@ -153,8 +230,9 @@ Important settings:
 - `AppSettings:RuntimeHost` selects `console` or `avalonia` for interpreter runs. The console host prints the text of every window (`#0`, `#1`, `#2` and any opened `con_` or `scr_` window) to standard output as it is printed, with its line breaks, and reads `INPUT` from standard input. Graphics, colours and cursor positions are not shown.
 - `AppSettings:SyntaxChecking` accepts `relaxed` or `rigorous`; unknown or blank values fall back to `relaxed`. In either mode, a line SB cannot read stops a compile or run with the parser's messages. Semantic warnings, such as a call with too few arguments, are printed and do not stop it. Parser and semantic messages, and the interpreter's run-time errors, name the BASIC line and then the line and column in the file, as in `line 20 (2:11): no viable alternative at input 'PRINT(2'`, `Warning InvalidCallArity [p] line 40 (4:3): Call to 'p' gives 0 of its 1 argument(s): the rest are empty` or `Runtime error [ReadPastData] line 20 (2:3): READ moved past the end of DATA.` For an SSB source the BASIC line is the one SB generated.
 - `AppSettings:ExecutionThrottle` can slow interpreter execution for host/UI responsiveness.
+- `AppSettings:TurboHirOptimization`, `TurboNativeRegions`, `TurboLocalRegisterAllocation`, `TurboArguments` and `Extensions` give the defaults for the Turbo options. `"Extensions": "*"` takes every undefined procedure and function as a toolkit keyword in every `turbo` and `turboir` compile.
 
-Command-line values override `InputFile`, `OutputFile`, `Verbose`, `Backend`, and `RuntimeHost` when the matching arguments are supplied. `SyntaxChecking` and `ExecutionThrottle` are currently configured through appsettings.
+Command-line values override `InputFile`, `OutputFile`, `Verbose`, `Backend`, and `RuntimeHost` when the matching arguments are supplied. The Turbo options override their settings, and `--extensions` adds to `Extensions`. `SyntaxChecking` and `ExecutionThrottle` are currently configured through appsettings.
 
 ## Solution Layout
 
@@ -196,6 +274,12 @@ Run the active test projects:
 ```powershell
 dotnet test .\SBTests\SBTests.fsproj
 dotnet test .\SBRuntimeTests\SBRuntimeTests.fsproj
+```
+
+`SBTests/SuperBasicConformanceTests.fs` compares what the back ends print with the QL ROM's own answers, which are recorded in `SBTests/Fixtures/ql-rom-answers.txt`. To add a case, write the line of BASIC in that file with `=> ?` after it, then run the script below, which needs Q-emuLator. It asks the ROM and fills in every answer.
+
+```powershell
+python .\Benchmarks\QemuLator\Record-RomAnswers.py "$env:TEMP\rom-answers"
 ```
 
 You can also run all solution tests with:

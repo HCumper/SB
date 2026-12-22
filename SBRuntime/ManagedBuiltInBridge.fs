@@ -117,9 +117,12 @@ type ManagedBuiltInBridge =
                 runtimeArgs
 
         match result with
+        // SQRT(-1), LN(0) and the like.
+        | Result.Ok(Numeric(FloatNumber number)) when not (Double.IsFinite number) ->
+            raise (OverflowException $"Overflow: '{name}' has no value for this argument.")
         | Result.Ok value -> ManagedBuiltInBridge.FromRuntimeValue value
+        | Result.Error(UnsupportedArguments message) -> raise (ArgumentException message)
         | Result.Error(ArityMismatch message)
-        | Result.Error(UnsupportedArguments message)
         | Result.Error(NotImplemented message) ->
             raise (NotSupportedException message)
 

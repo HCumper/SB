@@ -1210,9 +1210,29 @@ let private semanticAnalysisState extensions : State<ProcessingState, Processing
         do! State.put stateWithExtensions
         do! addToTable Overwrite currentState.Ast currentState
         let! stateWithSymbols = State.get
+        // With --extensions=*, each name taken as a toolkit keyword that SB does not know and the
+        // user did not name gets a warning where it is first used, as it may be a misspelling. So
+        // does each name left as a variable, because it is passed to routines, that could be a function.
+        let unnamed (name, _) = not (ExtensionNames.toolkitNames.Contains name || extensions.Contains name)
+        let assumed, possibleFunctions =
+            if extensions |> Set.contains ExtensionNames.anyUndefined then
+                ExtensionNames.undefinedIn currentState.Ast |> List.filter unnamed,
+                ExtensionNames.possibleFunctionsIn currentState.Ast |> List.filter unnamed
+            else
+                [], []
+        let warnAssumed state =
+            let state =
+                (state, assumed)
+                ||> List.fold (fun state (name, position) ->
+                    appendWarning SemanticDiagnosticCode.AssumedToolkitKeyword (Some name) (Some position)
+                        $"'{name}' is not defined in the program, so it is taken as a toolkit keyword (--extensions=*)" state)
+            (state, possibleFunctions)
+            ||> List.fold (fun state (name, position) ->
+                appendWarning SemanticDiagnosticCode.AssumedVariable (Some name) (Some position)
+                    $"'{name}' is never set here but is passed to routines, so it is taken as a variable they may set. If it is a toolkit function, name it with --extensions" state)
         let finalState = fillImplicitTypesAndModifyNamesInState stateWithSymbols
         do! State.put finalState
-        return stateWithSymbols
+        return warnAssumed stateWithSymbols
     }
 
 /// Analyses a program; extensions are the keywords of resident toolkits it may call, besides
@@ -1351,7 +1371,8 @@ let generateTurboExecutableWithTarget configure optimization nativeRegions regis
                 TaskName = taskName
                 DataspaceKiB = intercom.DataspaceKiB |> Option.defaultValue TurboCodegen.defaultCodegenOptions.DataspaceKiB
                 StackSize = intercom.StackSize
-                LocalRegisterAllocation = nativeRegions && registerAllocation; NativeIntegerForLoops = nativeRegions && registerAllocation; NativeForLoopProofs=ir.NativeForLoopProofs }
+                LocalRegisterAllocation = nativeRegions && registerAllocation; NativeIntegerForLoops = nativeRegions && registerAllocation; NativeForLoopProofs=ir.NativeForLoopProofs
+                CorrectLibrary = true }
         match TurboCodegen.generateFromIr options ir.Bytes with
         | Result.Ok executable ->
             match optimization.DumpPrefix with

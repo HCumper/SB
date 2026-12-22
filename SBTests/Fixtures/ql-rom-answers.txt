@@ -1,0 +1,216 @@
+# What the QL ROM's own SuperBASIC prints. SuperBasicConformanceTests runs these snippets through every
+# back end. Benchmarks/QemuLator/Record-RomAnswers.py records the answers on the JS ROM in Q-emuLator.
+#
+# A snippet is one or more lines of BASIC separated by //, then => and what they print. "not turbo:"
+# leaves out compiled QDOS code, where Turbo's own runtime gives another answer: its FOR loops do not
+# move the last value to the end, its integer sums are 16 bits wide, and it does not check slices.
+
+# DIV rounds down; MOD has the sign of the divisor. Both round their operands to 16-bit integers.
+PRINT 7 DIV 2!-7 DIV 2!7 DIV -2!-7 DIV -2 => 3 -4 -4 3
+PRINT 7 MOD 2!-7 MOD 2!7 MOD -2!-7 MOD -2 => 1 1 -1 -1
+PRINT 7.5 DIV 2!-7.5 DIV 2!7.5 MOD 2!-6 DIV 3!-6 MOD 3 => 4 -4 0 -2 0
+r=7 DIV 0 => error-18
+r=7 MOD 0 => error-18
+
+# Rounding to an integer: to the nearest, halves upwards. A value that does not fit is an overflow, but only when it is stored.
+r%=2.5:PRINT r% => 3
+r%=3.5:PRINT r% => 4
+r%=.5:PRINT r% => 1
+r%=-.5:PRINT r% => 0
+r%=-1.5:PRINT r% => -1
+r%=-2.5:PRINT r% => -2
+r%=2.4999:PRINT r% => 2
+r%=-2.5001:PRINT r% => -3
+r%=32767.4:PRINT r% => 32767
+not turbo: r%=0:r%=32767.5 // PRINT r% => error-18 0
+not turbo: r%=0:r%=-32769 // PRINT r% => error-18 0
+not turbo: i%=32767:j%=1:PRINT i%+j%!-i%-j%-j%!i%*i% => 32768 -32769 1.073676E9
+i%=32767:j%=1:r%=5:r%=i%+j% // PRINT r% => error-18 5
+PRINT CHR$(65.6);CHR$(65.5);CHR$(65.4) => BBA
+
+# NOT, AND, OR and XOR are logical; ~~, &&, || and ^^ work on the bits of integers.
+PRINT 5 AND 3!5 AND 0!.4 AND 1!-1 AND 1 => 1 0 1 1
+PRINT 5 OR 0!0 OR 0!.4 OR 0 => 1 0 1
+PRINT 5 XOR 3!5 XOR 0!0 XOR 0 => 0 1 0
+PRINT NOT 5!NOT 0!NOT .4 => 0 1 0
+PRINT 5&&3!5||3!5^^3!~~5!5.5&&7!-1&&255 => 1 7 6 -6 6 255
+
+# Values out of range.
+PRINT 1:r=1/0 => 1 error-18
+r=0^-1 => error-18
+PRINT 0^0!(-2)^3!-2^2!2^10!2^-1!9^.5 => 1 -8 4 1024 .5 3
+r=(-8)^(1/3) => error-18
+not turbo: PRINT 2^.5!2^1.5 => 1.414214 2.828427
+
+# INSTR ignores case.
+PRINT "world" INSTR "Hello World"!"zz" INSTR "Hello"!"" INSTR "abc"!"a" INSTR ""!"" INSTR ""!"L" INSTR "hello"!"abcd" INSTR "abc" => 7 0 1 0 1 3 0
+
+# FILL$ repeats the first two characters up to the length.
+PRINT FILL$("ab",5)!FILL$("abc",5)!FILL$("ab",1)!FILL$("a",3.5)!FILL$("abc",6)!LEN(FILL$("x",0)) => ababa ababa a aaaa ababab 0
+PRINT FILL$("",3) => error-15
+PRINT FILL$("a",-1) => error-15
+
+# Strings compare in the ROM's order of characters, and numbers inside them by value.
+PRINT "a"<"B"!"B"<"a"!"a"<"A"!"A"<"a" => 1 0 0 1
+PRINT "a10"<"a9"!"a9"<"a10"!"10"<"9"!"a1.5"<"a1.25" => 0 1 0 0
+PRINT ""<"a"!"abc"<"abcd"!"a "<"a!"!"_"<"a"!"1"<"a"!"-1"<"1" => 1 1 1 0 1 0
+PRINT "abc"="ABC"!"1"="01"!"1.0"="1"!"a1"="a01"!"a"="a "!"abc"<>"ABC" => 0 1 1 1 0 1
+PRINT "abc"=="ABC"!"a1"=="A01"!1==1.0000001!1==1.00001!0==.0000001 => 1 1 1 0 0
+
+# The same for random strings: 1 for <, 2 for =, 4 for ==.
+PRINT ("--"<".--")+2*("--"=".--")+4*("--"==".--")!("_ 1.0.-"<"1.1.1")+2*("_ 1.0.-"="1.1.1")+4*("_ 1.0.-"=="1.1.1")!("AAaABA"<"bab1Ab")+2*("AAaABA"="bab1Ab")+4*("AAaABA"=="bab1Ab") => 0 0 1
+PRINT (".0310"<".00310")+2*(".0310"=".00310")+4*(".0310"==".00310")!("01-0"<"01_-0")+2*("01-0"="01_-0")+4*("01-0"=="01_-0")!("0- -"<"0 - -")+2*("0- -"="0 - -")+4*("0- -"=="0 - -") => 0 0 0
+PRINT ("."<"1..1-_0")+2*("."="1..1-_0")+4*("."=="1..1-_0")!("31"<".30")+2*("31"=".30")+4*("31"==".30")!("30060"<"6")+2*("30060"="6")+4*("30060"=="6") => 1 0 0
+PRINT ("3."<".2.12")+2*("3."=".2.12")+4*("3."==".2.12")!("-1... "<"1 ")+2*("-1... "="1 ")+4*("-1... "=="1 ")!("!.~~.aa"<"!~.~~.aa")+2*("!.~~.aa"="!~.~~.aa")+4*("!.~~.aa"=="!~.~~.aa") => 0 0 1
+PRINT (". 0 _"<" . 0 _")+2*(". 0 _"=" . 0 _")+4*(". 0 _"==" . 0 _")!(".x786"<"372")+2*(".x786"="372")+4*(".x786"=="372")!("BaA1"<"B1aA1")+2*("BaA1"="B1aA1")+4*("BaA1"=="B1aA1") => 1 1 0
+PRINT ("abB"<"B")+2*("abB"="B")+4*("abB"=="B")!(".3"<"013")+2*(".3"="013")+4*(".3"=="013")!("919a9A"<"0")+2*("919a9A"="0")+4*("919a9A"=="0") => 1 1 0
+PRINT (".A0"<".AA0")+2*(".A0"=".AA0")+4*(".A0"==".AA0")!(".a"<"1.1")+2*(".a"="1.1")+4*(".a"=="1.1")!("013122"<"01")+2*("013122"="01")+4*("013122"=="01") => 1 1 0
+PRINT ("082546x"<"0825463x")+2*("082546x"="0825463x")+4*("082546x"=="0825463x")!("_--0 _"<"01._ ")+2*("_--0 _"="01._ ")+4*("_--0 _"=="01._ ")!("0x"<"004")+2*("0x"="004")+4*("0x"=="004") => 1 0 1
+PRINT ("-1-- ._"<"1_0 -1")+2*("-1-- ._"="1_0 -1")+4*("-1-- ._"=="1_0 -1")!(".-"<"_")+2*(".-"="_")+4*(".-"=="_")!("15"<"066")+2*("15"="066")+4*("15"=="066") => 0 1 1
+PRINT ("8210x74"<"714")+2*("8210x74"="714")+4*("8210x74"=="714")!("19A91"<"119A91")+2*("19A91"="119A91")+4*("19A91"=="119A91")!("3.3"<".311")+2*("3.3"=".311")+4*("3.3"==".311") => 0 1 0
+PRINT ("1ab1"<"aa")+2*("1ab1"="aa")+4*("1ab1"=="aa")!("A~a__ a"<"~")+2*("A~a__ a"="~")+4*("A~a__ a"=="~")!("A09A"<"9A990")+2*("A09A"="9A990")+4*("A09A"=="9A990") => 1 1 0
+PRINT (". _0"<"-1_...")+2*(". _0"="-1_...")+4*(". _0"=="-1_...")!("3010"<"222")+2*("3010"="222")+4*("3010"=="222")!("0-0 -"<"01. 1")+2*("0-0 -"="01. 1")+4*("0-0 -"=="01. 1") => 1 0 1
+PRINT ("ab"<"11")+2*("ab"="11")+4*("ab"=="11")!("86x82"<"86x824")+2*("86x82"="86x824")+4*("86x82"=="86x824")!("x35616"<"0x")+2*("x35616"="0x")+4*("x35616"=="0x") => 0 1 0
+PRINT ("01.A"<"119AA")+2*("01.A"="119AA")+4*("01.A"=="119AA")!("9"<"x9")+2*("9"="x9")+4*("9"=="x9")!("19.0A"<"19.a0A")+2*("19.0A"="19.a0A")+4*("19.0A"=="19.a0A") => 1 1 1
+PRINT ("01"<"2.")+2*("01"="2.")+4*("01"=="2.")!("130.023"<"13.0.023")+2*("130.023"="13.0.023")+4*("130.023"=="13.0.023")!(".1_"<"..1_")+2*(".1_"="..1_")+4*(".1_"=="..1_") => 1 0 0
+PRINT ("02"<"12.2.3.")+2*("02"="12.2.3.")+4*("02"=="12.2.3.")!("0770"<"077x0")+2*("0770"="077x0")+4*("0770"=="077x0")!("..3"<"2111")+2*("..3"="2111")+4*("..3"=="2111") => 1 0 1
+PRINT ("38"<"377x")+2*("38"="377x")+4*("38"=="377x")!(" .~a_ a"<" .~a_ a!")+2*(" .~a_ a"=" .~a_ a!")+4*(" .~a_ a"==" .~a_ a!")!("10."<"120.")+2*("10."="120.")+4*("10."=="120.") => 1 1 1
+PRINT ("9a019"<"9a01.9")+2*("9a019"="9a01.9")+4*("9a019"=="9a01.9")!("! !!"<"a!")+2*("! !!"="a!")+4*("! !!"=="a!")!("03.1"<"2011")+2*("03.1"="2011")+4*("03.1"=="2011") => 0 0 1
+PRINT ("72x9x"<"9x")+2*("72x9x"="9x")+4*("72x9x"=="9x")!("61.652"<"61.6528")+2*("61.652"="61.6528")+4*("61.652"=="61.6528")!(" -1-1"<"-. 0_-")+2*(" -1-1"="-. 0_-")+4*(" -1-1"=="-. 0_-") => 0 1 1
+PRINT ("1"<"0..3")+2*("1"="0..3")+4*("1"=="0..3")!("Ab1B"<"a")+2*("Ab1B"="a")+4*("Ab1B"=="a")!("bB"<"baB")+2*("bB"="baB")+4*("bB"=="baB") => 0 1 0
+PRINT ("BB1"<"1")+2*("BB1"="1")+4*("BB1"=="1")!("a0A"<"a.101a1")+2*("a0A"="a.101a1")+4*("a0A"=="a.101a1")!("23"<"1331")+2*("23"="1331")+4*("23"=="1331") => 0 1 1
+PRINT ("1b"<"a1b")+2*("1b"="a1b")+4*("1b"=="a1b")!("3.1.."<"3.11..")+2*("3.1.."="3.11..")+4*("3.1.."=="3.11..")!("9a0AAA9"<"aA")+2*("9a0AAA9"="aA")+4*("9a0AAA9"=="aA") => 1 1 1
+PRINT (" -1-"<"-00.-")+2*(" -1-"="-00.-")+4*(" -1-"=="-00.-")!("01.A"<"119AA")+2*("01.A"="119AA")+4*("01.A"=="119AA")!(" -"<"  -")+2*(" -"="  -")+4*(" -"=="  -") => 1 1 0
+PRINT ("B1Bbb"<"bBbBb")+2*("B1Bbb"="bBbBb")+4*("B1Bbb"=="bBbBb")!(".aa.009"<"A")+2*(".aa.009"="A")+4*(".aa.009"=="A")!("1 0 __1"<"_0 ")+2*("1 0 __1"="_0 ")+4*("1 0 __1"=="_0 ") => 1 1 1
+PRINT ("665918"<"616370")+2*("665918"="616370")+4*("665918"=="616370")!("A1aabb"<"1aAaa")+2*("A1aabb"="1aAaa")+4*("A1aabb"=="1aAaa")!("1-._1.."<"-0")+2*("1-._1.."="-0")+4*("1-._1.."=="-0") => 0 0 1
+PRINT ("60"<"860")+2*("60"="860")+4*("60"=="860")!("0.1"<".00.3")+2*("0.1"=".00.3")+4*("0.1"==".00.3")!("00x7951"<"61927")+2*("00x7951"="61927")+4*("00x7951"=="61927") => 1 0 1
+PRINT ("Ba1aa"<"BBa1aa")+2*("Ba1aa"="BBa1aa")+4*("Ba1aa"=="BBa1aa")!("910Aa"<"1a1AaA")+2*("910Aa"="1a1AaA")+4*("910Aa"=="1a1AaA")!("1"<"91aA")+2*("1"="91aA")+4*("1"=="91aA") => 1 0 1
+PRINT ("3121"<"010020")+2*("3121"="010020")+4*("3121"=="010020")!("-1... "<"1 ")+2*("-1... "="1 ")+4*("-1... "=="1 ")!("20"<"23")+2*("20"="23")+4*("20"=="23") => 1 0 1
+PRINT ("b1Ab"<"BBab")+2*("b1Ab"="BBab")+4*("b1Ab"=="BBab")!("32"<"00201.")+2*("32"="00201.")+4*("32"=="00201.")!("1.0."<"1.0.0")+2*("1.0."="1.0.0")+4*("1.0."=="1.0.0") => 0 1 1
+PRINT (" _10"<"_. ")+2*(" _10"="_. ")+4*(" _10"=="_. ")!("1"<"bBAa")+2*("1"="bBAa")+4*("1"=="bBAa")!(" - -"<" -- -")+2*(" - -"=" -- -")+4*(" - -"==" -- -") => 0 1 1
+
+# A FOR variable keeps the value of the last pass, or the start when there was none. The end has a tolerance of about 1/4096 of the step.
+c=0:n=99 // FOR i=5 TO 1:n=i:c=c+1 // PRINT i!n!c => 5 99 0
+c=0:n=99 // FOR i=1 TO 3:n=i:c=c+1 // PRINT i!n!c => 3 3 3
+c=0:n=99 // FOR i=1 TO 10 STEP 4:n=i:c=c+1 // PRINT i!n!c => 9 9 3
+c=0:n=99 // FOR i=0 TO 1 STEP .1:n=i:c=c+1 // PRINT i!n!c => 1 1 11
+not turbo: c=0:n=99 // FOR i=0 TO .3 STEP .1:n=i:c=c+1 // PRINT i!n!c => .3 .3 4
+not turbo: c=0:n=99 // FOR i=1 TO 0 STEP -.1:n=i:c=c+1 // PRINT i!n!c => 0 0 11
+c=0:n=99 // FOR i=0 TO 3 STEP .7:n=i:c=c+1 // PRINT i!n!c => 2.8 2.8 5
+not turbo: c=0:n=99 // FOR i=0 TO 10 STEP .01:n=i:c=c+1 // PRINT i!n!c => 10 10 1001
+c=0:n=99 // FOR i=1,5,7 TO 9,3 TO 1:n=i:c=c+1 // PRINT i!n!c => 3 9 5
+c=0:n=99 // FOR i=3 TO 1,8:n=i:c=c+1 // PRINT i!n!c => 8 8 1
+c=0:n=99 // FOR i=1.5 TO 3:n=i:c=c+1 // PRINT i!n!c => 2.5 2.5 2
+c=0:n=99 // FOR i=1,2.5:n=i:c=c+1 // PRINT i!n!c => 2.5 2.5 2
+c=0:n=99 // FOR i=32766 TO 32770:n=i:c=c+1 // PRINT i!n!c => 32770 32770 5
+not turbo: c=0:n=99 // FOR i=1 TO 3 STEP 0:n=i:c=c+1 // PRINT i!n!c => 1 1 1
+not turbo: c=0:n=99 // FOR i=3 TO 3 STEP 0:n=i:c=c+1 // PRINT i!n!c => 3 99 0
+not turbo: c=0:n=99 // FOR i=0 TO 2.9998:n=i:c=c+1 // PRINT i!n!c => 2.9998 2.9998 4
+c=0:n=99 // FOR i=0 TO 2.9997:n=i:c=c+1 // PRINT i!n!c => 2 2 3
+not turbo: c=0:n=99 // FOR i=0 TO 3.0001:n=i:c=c+1 // PRINT i!n!c => 3.0001 3.0001 4
+c=0:n=99 // FOR i=0 TO 3.0003:n=i:c=c+1 // PRINT i!n!c => 3 3 4
+not turbo: c=0:n=99 // FOR i=3 TO -.0001 STEP -1:n=i:c=c+1 // PRINT i!n!c => -1E-4 -1E-4 4
+not turbo: c=0:n=99 // FOR i=3 TO .0001 STEP -1:n=i:c=c+1 // PRINT i!n!c => 1E-4 1E-4 4
+not turbo: c=0:n=99 // FOR i=3 TO 2.9999:n=i:c=c+1 // PRINT i!n!c => 3 3 1
+c=0:n=99 // FOR i=2.9999 TO 3:n=i:c=c+1 // PRINT i!n!c => 2.9999 2.9999 1
+not turbo: c=0:n=99 // FOR i=3.0001 TO 3:n=i:c=c+1 // PRINT i!n!c => 3.0001 3.0001 1
+c=0:n=99 // FOR i=3 TO 3:n=i:c=c+1 // PRINT i!n!c => 3 3 1
+not turbo: c=0:n=99 // FOR i=0 TO 2.9998,7:n=i:c=c+1 // PRINT i!n!c => 7 7 5
+not turbo: c=0:n=99 // FOR i=3 TO 2.9999 STEP 0:n=i:c=c+1 // PRINT i!n!c => 3 99 0
+not turbo: c=0:n=99 // FOR i=2.9999 TO 3 STEP 0:n=i:c=c+1 // PRINT i!n!c => 2.9999 2.9999 1
+c=0 // FOR i=0 TO 1 STEP .1:c=c+i*(i=1) // PRINT c => 1
+c=0 // FOR i=0 TO .7 STEP .1:c=c+(i=.3)+2*(i=.7) // PRINT c => 2
+c=0:n=99 // FOR i=1 TO 10:n=i:c=c+1:i=i+1 // PRINT i!n!c => 10 9 5
+c=0:n=99 // FOR i=1 TO 5:n=i:c=c+1:IF i=3:EXIT i // PRINT i!n!c => 3 3 3
+
+# The same for random loops of at most 200 passes.
+c=0:n=99 // FOR i=10 TO -1 STEP .3:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 10 99 0
+not turbo: c=0:n=99 // FOR i=.25 TO 2.75 STEP 1/3:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 2.583333 2.583333 8
+c=0:n=99 // FOR i=2.75 TO 1 STEP 5:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 2.75 99 0
+c=0:n=99 // FOR i=-1 TO .1 STEP -1:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => -1 99 0
+c=0:n=99 // FOR i=.25 TO 33 STEP 1.5:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 31.75 31.75 22
+not turbo: c=0:n=99 // FOR i=.5 TO 1.5 STEP 1/3:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 1.5 1.5 4
+c=0:n=99 // FOR i=-1 TO .1 STEP 7:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => -1 -1 1
+c=0:n=99 // FOR i=.25 TO 10 STEP 7:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 7.25 7.25 2
+c=0:n=99 // FOR i=33 TO 2 STEP .25:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 33 99 0
+c=0:n=99 // FOR i=.25 TO .01 STEP .5:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => .25 99 0
+c=0:n=99 // FOR i=2 TO 5 STEP .25:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 5 5 13
+not turbo: c=0:n=99 // FOR i=-1 TO 1/3 STEP 0:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => -1 -1 1
+not turbo: c=0:n=99 // FOR i=-.7 TO 100 STEP .01:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 1.3 1.3 201
+c=0:n=99 // FOR i=.1 TO 1 STEP 10:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => .1 .1 1
+not turbo: c=0:n=99 // FOR i=10 TO 2.75 STEP -.7:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 3 3 11
+c=0:n=99 // FOR i=-1 TO .1 STEP 100:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => -1 -1 1
+c=0:n=99 // FOR i=7 TO .1 STEP .1:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 7 99 0
+c=0:n=99 // FOR i=2 TO .1 STEP .01:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 2 99 0
+c=0:n=99 // FOR i=1.5 TO .25 STEP -.7:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => .8 .8 2
+c=0:n=99 // FOR i=-.7 TO .25 STEP .3:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => .2 .2 4
+c=0:n=99 // FOR i=.01 TO .3 STEP 10:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 1E-2 1E-2 1
+not turbo: c=0:n=99 // FOR i=5 TO -.7 STEP -.1:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => -.7 -.7 58
+c=0:n=99 // FOR i=.01 TO -2 STEP 33:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 1E-2 99 0
+not turbo: c=0:n=99 // FOR i=100 TO 1 STEP 0:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 100 99 0
+c=0:n=99 // FOR i=5 TO .1 STEP .3:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 5 99 0
+c=0:n=99 // FOR i=5 TO -.1 STEP -.7:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => .1 .1 8
+c=0:n=99 // FOR i=-.1 TO -.7 STEP .1:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => -.1 99 0
+c=0:n=99 // FOR i=2 TO 1.5 STEP -2:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 2 2 1
+c=0:n=99 // FOR i=-2 TO 100 STEP 5:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 98 98 21
+c=0:n=99 // FOR i=2 TO 1 STEP -.7:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 1.3 1.3 2
+c=0:n=99 // FOR i=.01 TO .3 STEP 1.5:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 1E-2 1E-2 1
+c=0:n=99 // FOR i=5 TO -1 STEP 100:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 5 99 0
+c=0:n=99 // FOR i=-2 TO 5 STEP 1.5:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 4 4 5
+c=0:n=99 // FOR i=2.75 TO 5 STEP .25:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 5 5 10
+c=0:n=99 // FOR i=.1 TO 1 STEP 5:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => .1 .1 1
+c=0:n=99 // FOR i=2.75 TO 33 STEP .25:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 33 33 122
+not turbo: c=0:n=99 // FOR i=-2 TO 1 STEP 0:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => -2 -2 1
+c=0:n=99 // FOR i=7 TO 3 STEP 100:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 7 99 0
+c=0:n=99 // FOR i=.01 TO .25 STEP 33:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => 1E-2 1E-2 1
+c=0:n=99 // FOR i=.5 TO 7 STEP -3.5:n=i:c=c+1:IF c>200:EXIT i // PRINT i!n!c => .5 99 0
+
+# DIM empties an array each time it runs, and makes room in a string for its size rounded up to an even number.
+DIM da$(3):da$="abcdef":PRINT da$!LEN(da$) => abcd 4
+DIM db$(4):db$="abcdef":PRINT db$!LEN(db$) => abcd 4
+DIM dc$(2,3) // dc$(1)="abcdef":PRINT dc$(1)!LEN(dc$(1))!LEN(dc$(2)) // PRINT dc$(1,2) => abcd 4 0 b
+not turbo: DIM dd$(5):dd$=1/3:PRINT dd$ => .33333
+not turbo: DIM de$(5):de$="abc" // PRINT de$(3);de$(4);"." // de$(2)="XY":de$(5)="Z":PRINT de$!LEN(de$) => c . aXc 3
+not turbo: DIM df$(5):df$="abc":PRINT df$(0) => 3
+FOR k=1 TO 2:DIM dg(3):dg(1)=dg(1)+1:PRINT dg(1); => 11
+
+# Assigning to part of a string changes only the characters that are there; its length stays the same.
+sa$="abcdef":sa$(1 TO 2)="ZZ":PRINT sa$ => ZZcdef
+sb$="abcdef":sb$(2 TO 3)="Y":PRINT sb$;"." => aY def.
+sc$="abcdef":sc$(2 TO 3)="WXYZ":PRINT sc$ => aWXdef
+sd$="abcdef":sd$(3 TO)="QR":PRINT sd$;"." => abQR .
+sf$="abcdef":sf$(4 TO 6)="":PRINT sf$;"." => abc .
+sg$="abcdef":sg$(2)="":PRINT sg$;"." => a cdef.
+sh$="abcdef":sh$(2)="XY":PRINT sh$ => aXcdef
+not turbo: si$="abcdef":si$(3 TO 2)="X":PRINT si$ => abcdef
+sj$="abcdef" // sj$(5 TO 8)="WXYZ" // PRINT sj$ => abcdWX
+not turbo: sk$="abcdef" // sk$(0 TO 2)="XY" // PRINT sk$ => error-4 abcdef
+sl$="abcdef" // sl$(4 TO 2)="XY" // PRINT sl$ => error-4 abcdef
+sm$="abcdef":sm$(2 TO 4)=12:PRINT sm$ => a12 ef
+DIM ta$(6):ta$="abcdef":ta$(2 TO 3)="Y":PRINT ta$;"." => aY def.
+DIM tb$(8):tb$="abc":tb$(2 TO 5)="WXYZ":PRINT tb$!LEN(tb$) => aWX 3
+DIM tc$(8) // tc$="abc" // tc$(2 TO 12)="WXYZ" // PRINT tc$!LEN(tc$) => error-4 abc 3
+DIM td$(2,6):td$(1)="abcdef":td$(1,2 TO 3)="YZ":PRINT td$(1) => aYZdef
+DIM te$(2,6):te$(1)="abcdef":PRINT te$(1,2 TO 4) => bcd
+DIM tf$(2,6):tf$(1)="abcdef":tf$(1,2)="Z":PRINT tf$(1) => aZcdef
+DIM tg$(2,6):tg$(1)="abcdef":tg$(1,3 TO)="QR":PRINT tg$(1);"." => abQR .
+not turbo: ua$="abcdef" // ua$(7 TO 8)="X" // PRINT ua$ => error-4 abcdef
+not turbo: ub$="abcdef" // ub$(8 TO 9)="X" // PRINT ub$ => error-4 abcdef
+not turbo: uc$="abcdef" // uc$(7)="X" // PRINT uc$ => error-4 abcdef
+ud$="abcdef" // ud$(5 TO 9)="WXYZ" // PRINT ud$ => abcdWX
+ue$="abcdef" // ue$(5 TO 30)="WXYZ" // PRINT ue$ => abcdWX
+DIM uf$(8):uf$="abc" // uf$(8 TO 8)="X" // PRINT uf$ => abc
+DIM ug$(8):ug$="abc" // ug$(9 TO 9)="X" // PRINT ug$ => error-4 abc
+DIM uh$(8):uh$="abc" // uh$(9 TO 8)="X" // PRINT uh$ => error-4 abc
+DIM ui$(8):ui$="abc" // ui$(4 TO)="XY" // PRINT ui$ => abc
+DIM uj$(8):uj$="abc" // uj$(5 TO)="XY" // PRINT uj$ => abc
+DIM uk$(8):uk$="abc" // uk$(2 TO 1)="XY" // PRINT uk$ => error-4 abc
+DIM ul$(5):ul$="abc" // ul$(2 TO 6)="XYZ" // PRINT ul$ => aXY
+
+# Array indexes are rounded, and checked against the DIM.
+DIM dh(5):dh(3)=7:PRINT dh(2.5)!dh(3.4) => 7 7
+DIM di(5) // r=1:r=di(6) // PRINT r => error-4 1
+DIM dj(5) // r=1:r=dj(-1) // PRINT r => error-4 1
+DIM dk(5) // dk(6)=1 => error-4
+DIM dl(2,2) // r=dl(2,3) => error-4
+DIM dm$(2,3) // r$=dm$(3) => error-4

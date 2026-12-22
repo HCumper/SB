@@ -2352,7 +2352,7 @@ let private residentCalls output =
     |> List.map (fun line -> line.Substring(line.IndexOf '[').Replace(" ; ", " "))
 
 let private residentCallsOf statement =
-    compile (source $"10 n%%=1:m=2:f$=\"a\":DIM a$(3,4)\n20 {statement}") |> residentCalls
+    compile (source $"10 n%%=1:m=2:f$=\"a\":DIM a$(3,4),c%%(3),c(2,3)\n20 {statement}") |> residentCalls
 
 [<TestCase("SET_FUPDT \\f$,m", "[30 11 0A] SET_FUPDT")>]
 [<TestCase("SET_FUPDT \\\"ram1_x\",5", "[30 11 03] SET_FUPDT")>]
@@ -2384,6 +2384,10 @@ let ``a resident routine is told the separators of its arguments`` (statement: s
 [<TestCase("PRINT SIN(m)", "[02] SIN")>]
 [<TestCase("PRINT ATAN(m)", "[02] ATAN")>]
 [<TestCase("PRINT BIN$(n%,m)", "[1B 0A] BIN$")>]
+[<TestCase("WSTAT c%(1),c(2,n%)", "[1F 0E] WSTAT")>]
+[<TestCase("WSTAT #c%(1);+c%(1),c(1,1)*1", "[AF 13 02] WSTAT")>]
+[<TestCase("PRINT BIN$(c%(1),8)", "[1F 03] BIN$")>]
+[<TestCase("LBYTES f$,c(1,1)", "[11 02] LBYTES")>]
 let ``only a routine without typed parameters gets numeric variables by reference`` (statement: string) (expected: string) =
     // Set_ref1, P 27478; the typed lists are in the parser's name table, P 11610-12448.
     Assert.That(residentCallsOf statement, Is.EqualTo<string list>([ expected ]))
@@ -2405,6 +2409,19 @@ let ``Toolkit II and SMSQ/E keywords need no declaration`` (statement: string) (
 let ``OPEN_OVER takes an unquoted device name as OPEN does`` () =
     let opened name = body (compile (source $"10 OPEN_OVER #3,{name}"))
     Assert.That(opened "ram1_x", Is.EqualTo<string list>(opened "\"ram1_x\""))
+
+[<Test>]
+let ``an array element goes to a toolkit routine as its vector offset and subscripts`` () =
+    // Parsed_Subscr_Type, P 17894-17902: minus the number of subscripts marks one element.
+    let output = compile (source "10 DIM c(2,3)\n20 n%=1\n30 WSTAT c(2,n%)")
+    assertLines """
+        250
+        108 1 ; C
+        106 2
+        109 2 ; N%
+        106 -2
+        227 3 [0E] ; WSTAT
+    """ (body output |> List.skipWhile (fun line -> line <> "250") |> List.takeWhile (fun line -> not (line.StartsWith "220")) |> List.truncate 6)
 
 [<Test>]
 let ``a variable goes to a toolkit routine as its vector offset`` () =
@@ -2478,6 +2495,88 @@ let ``only Turbo's own directives are left out of the program`` () =
     match runHirLowering state with
     | Result.Ok hir -> Assert.That(generateTurboIrFromHir (turboIrOptionsFromState state) hir |> expectOk |> residentCalls, Is.EqualTo<string list>([ "[13 03] TURBO_DUMMYP" ]))
     | Result.Error errors -> failwith $"HIR lowering failed: %A{errors}"
+
+/// Semantic analysis of a program with the names given with --extensions.
+let private analyseWithExtensions extensions text =
+    let path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.bas")
+    File.WriteAllText(path, source text)
+    try
+        match loadAstFromInput (testSettings path) with
+        | Result.Ok(_, _, ast) -> runSemanticAnalysisWithExtensions (Set.ofList extensions) ast
+        | Result.Error error -> failwith $"Parsing failed: %A{error}"
+    finally
+        File.Delete path
+
+/// The names of the warnings with this code, in order.
+let private warnedNames code (state: ProcessingTypes.ProcessingState) =
+    state.Diagnostics |> List.filter (fun diagnostic -> diagnostic.Code = code) |> List.choose (fun diagnostic -> diagnostic.SymbolName)
+
+let private extensionTestProgram = """
+    10 DIM a(5)
+    20 MYPROC 3,x
+    30 PRINT x; RAMTOP; FREEMEM(2); a(1)
+    40 GET #3,y : PRINT y
+    50 PRINT_USING #1,"##.#",TOPMEM
+    60 MORE=5 : PRINT MORE
+    70 sh
+    80 DEFine PROCedure sh
+    90 PRINT MYFN$(1)
+    100 END DEFine
+"""
+
+[<Test>]
+let ``--extensions=* takes every undefined procedure and function as a toolkit keyword`` () =
+    let state = analyseWithExtensions [ "*" ] extensionTestProgram
+    Assert.That(state.Errors, Is.Empty)
+    // A name the program assigns stays its own; x and y, passed whole to routines that may set
+    // them, stay variables. GET and PRINT_USING are Toolkit II's, so they need no warning.
+    Assert.That(warnedNames SemanticDiagnosticCode.AssumedToolkitKeyword state, Is.EqualTo<string list>([ "MYPROC"; "RAMTOP"; "FREEMEM"; "MYFN$" ]))
+    Assert.That(warnedNames SemanticDiagnosticCode.AssumedVariable state, Is.EqualTo<string list>([ "TOPMEM" ]))
+    match runHirLowering state with
+    | Result.Ok hir ->
+        let calls = generateTurboIrFromHir (turboIrOptionsFromState state) hir |> expectOk |> residentCalls |> List.map (fun call -> call.Substring(call.IndexOf ']' + 2))
+        Assert.That(calls, Is.EqualTo<string list>([ "MYPROC"; "RAMTOP"; "FREEMEM"; "GET"; "PRINT_USING"; "MYFN$" ]))
+    | Result.Error errors -> failwith $"HIR lowering failed: %A{errors}"
+
+[<Test>]
+let ``a name given with --extensions=* is not warned about, and without the star SB stays strict`` () =
+    let named = analyseWithExtensions [ "*"; "MYPROC"; "TOPMEM" ] extensionTestProgram
+    Assert.That(named.Errors, Is.Empty)
+    Assert.That(warnedNames SemanticDiagnosticCode.AssumedToolkitKeyword named, Is.EqualTo<string list>([ "RAMTOP"; "FREEMEM"; "MYFN$" ]))
+    Assert.That(warnedNames SemanticDiagnosticCode.AssumedVariable named, Is.Empty)
+    let strict = analyseWithExtensions [] extensionTestProgram
+    Assert.That(warnedNames SemanticDiagnosticCode.UnresolvedCall strict, Is.EqualTo<string list>([ "MYPROC" ]))
+    Assert.That(warnedNames SemanticDiagnosticCode.UnresolvedReference strict, Does.Contain "RAMTOP")
+
+[<Test>]
+let ``--extensions=* takes a string that a routine sets and the program slices as a variable`` () =
+    let state =
+        analyseWithExtensions [ "*" ] """
+            10 GET #3,a$,b$ : PRINT a$(2); a$(1 TO k); b$
+            20 PRINT f$(3) : MYPROC g$ : PRINT g$(1,2) : MYPROC h(2),h
+        """
+    Assert.That(state.Errors, Is.Empty)
+    // a$ could still be a function, so it is reported; f$ is never passed, and g$ and h take
+    // arguments that no simple string has. k is an index of a$, which cannot set it.
+    Assert.That(warnedNames SemanticDiagnosticCode.AssumedVariable state, Is.EqualTo<string list>([ "A$" ]))
+    Assert.That(warnedNames SemanticDiagnosticCode.AssumedToolkitKeyword state, Is.EqualTo<string list>([ "K"; "F$"; "MYPROC"; "G$"; "H" ]))
+    match runHirLowering state with
+    | Result.Ok hir -> generateTurboIrFromHir (turboIrOptionsFromState state) hir |> expectOk |> ignore
+    | Result.Error errors -> failwith $"HIR lowering failed: %A{errors}"
+
+[<Test>]
+let ``--extensions=* does not take REMAINDER as a toolkit keyword`` () =
+    let state =
+        analyseWithExtensions [ "*" ] """
+            10 n=2
+            20 SELect ON n
+            30 =1 : PRINT "one"
+            40 =REMAINDER : PRINT "other"
+            50 END SELect
+            60 SELect ON n=1 : PRINT 1 : =REMAINDER : PRINT 2
+        """
+    Assert.That(state.Errors, Is.Empty)
+    Assert.That(warnedNames SemanticDiagnosticCode.AssumedToolkitKeyword state, Is.Empty)
 
 [<Test>]
 let ``a name that nothing sets is reported once`` () =

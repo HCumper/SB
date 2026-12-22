@@ -4,7 +4,7 @@ SB is a compiler and interpreter for SuperBASIC and Structured SuperBASIC. You c
 
 ## Compile and run your first QL program
 
-1. Download `SB-win-x64.zip` from the [SB 1.0.0 release](https://github.com/HCumper/SB/releases/tag/v1.0.0). Extract it to a writable folder and open PowerShell there. The ZIP includes the Windows runtime, compiler, and examples.
+1. Download `SB-win-x64.zip` from the [SB 1.1.0 release](https://github.com/HCumper/SB/releases/tag/v1.1.0). Extract it to a writable folder and open PowerShell there. The ZIP includes the Windows runtime, compiler, and examples.
 2. Run these commands in PowerShell.
 
    ```powershell
@@ -33,4 +33,4 @@ The supplied concordance counts and sorts words. In PowerShell, compile the same
 
 At the QL prompt, run `EXEC_W mdv1_con_native` and `EXEC_W mdv1_con_thread`. Each prints `concordance:7936`.
 
-Use `.\SB.exe --help` to see the other outputs and options. For source written for the original Turbo compiler, `--turbo-arguments` passes ordinary scalar parameters by value, and `--extensions=<names|file>` names the [toolkit keywords](turbo-dialect.md#toolkit-keywords) it calls that SB does not know. Under SB's default rules, assigning to a formal parameter can change the caller's matching variable.
+Use `.\SB.exe --help` to see the other outputs and options. For source written for the original Turbo compiler, `--turbo-arguments` passes ordinary scalar parameters by value, and `--extensions=<names|file>` names the [toolkit keywords](turbo-dialect.md#toolkit-keywords) it calls that SB does not know. `--extensions=*` takes every procedure and function the program does not define as one. Under SB's default rules, assigning to a formal parameter can change the caller's matching variable.

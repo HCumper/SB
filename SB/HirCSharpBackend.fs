@@ -321,7 +321,7 @@ let private emitFloatLiteral (value: float) =
 let private emitNumericResult hirType expr =
     match hirType with
     | HirType.Float -> expr
-    | _ -> $"AsInt({expr})"
+    | _ -> $"IntegerResult({expr})"
 
 let private escapeStringLiteral (value: string) =
     value.Replace("\\", "\\\\").Replace("\"", "\\\"")
@@ -332,6 +332,12 @@ let private emitInvocation targetName args =
     | _ ->
         let argsText = String.concat ", " args
         $"{targetName}({argsText})"
+
+/// A target a$(2 TO 4), or b$(1, 2 TO 4): the element's subscripts, and the slice's start and finish.
+let private (|SliceSubscripts|_|) indexes =
+    match List.tryLast indexes with
+    | Some(Binary(SliceRange, start, finish, _, _)) -> Some(List.take (List.length indexes - 1) indexes, start, finish)
+    | _ -> None
 
 let rec private emitTargetRead ctx = function
     | WriteVar(symbolId, _, _) -> storageName ctx symbolId
@@ -376,7 +382,7 @@ and private emitExpr ctx = function
     | ReadArrayElem(symbolId, indexes, _, _) ->
         emitInvocation "GetArrayValue" (storageName ctx symbolId :: (indexes |> List.map (emitExpr ctx)))
     | ReadStringChar(symbolId, index, _, _) ->
-        emitInvocation "GetStringCharValue" [ $"{storageName ctx symbolId}.Value"; emitExpr ctx index ]
+        emitInvocation "GetStringCharValue" [ storageName ctx symbolId; emitExpr ctx index ]
     | DynamicReadVar(name, _, _) ->
         let cellExpr = emitInvocation "LookupDynamicCell" [ $"\"{name}\"" ]
         $"{cellExpr}.Value"
@@ -385,14 +391,16 @@ and private emitExpr ctx = function
         emitInvocation "GetArrayValue" (cellExpr :: (indexes |> List.map (emitExpr ctx)))
     | DynamicReadStringChar(name, index, _, _) ->
         let cellExpr = emitInvocation "LookupDynamicCell" [ $"\"{name}\"" ]
-        emitInvocation "GetStringCharValue" [ $"{cellExpr}.Value"; emitExpr ctx index ]
+        emitInvocation "GetStringCharValue" [ cellExpr; emitExpr ctx index ]
     | Unary(op, inner, hirType, _) ->
         match op with
         | Identity
         | Hash -> $"Identity({emitExpr ctx inner})"
         | FollowedBy _ -> emitExpr ctx inner
         | Negate -> emitNumericResult hirType $"Negate({emitExpr ctx inner})"
-        | BitwiseNot | IntegerNot -> $"BitwiseNot({emitExpr ctx inner})"
+        // HIR's Bitwise operators are SuperBASIC's NOT, AND, OR and XOR, which are logical.
+        | BitwiseNot -> $"LogicalNot({emitExpr ctx inner})"
+        | IntegerNot -> $"BitwiseNot({emitExpr ctx inner})"
         | UnaryUnknown name -> $"ApplyUnary(\"{name}\", {emitExpr ctx inner})"
     | Binary(op, lhs, rhs, hirType, _) ->
         let left = emitExpr ctx lhs
@@ -406,9 +414,12 @@ and private emitExpr ctx = function
         | Concat -> $"Concat({left}, {right})"
         | IntegerDivide -> $"IntegerDivide({left}, {right})"
         | Modulo -> $"Modulo({left}, {right})"
-        | BitwiseAnd | IntegerAnd -> $"BitwiseAnd({left}, {right})"
-        | BitwiseOr | IntegerOr -> $"BitwiseOr({left}, {right})"
-        | BitwiseXor | IntegerXor -> $"BitwiseXor({left}, {right})"
+        | BitwiseAnd -> $"LogicalAnd({left}, {right})"
+        | IntegerAnd -> $"BitwiseAnd({left}, {right})"
+        | BitwiseOr -> $"LogicalOr({left}, {right})"
+        | IntegerOr -> $"BitwiseOr({left}, {right})"
+        | BitwiseXor -> $"LogicalXor({left}, {right})"
+        | IntegerXor -> $"BitwiseXor({left}, {right})"
         | Equal -> $"CompareEqual({left}, {right})"
         | AlmostEqual -> $"CompareAlmostEqual({left}, {right})"
         | NotEqual -> $"CompareNotEqual({left}, {right})"
@@ -436,7 +447,20 @@ let private emitTargetWriteValue ctx target sourceType valueExpr =
             valueExpr
         else
             emitInvocation "CoerceAssignmentValue" [ hirTypeToken (targetType target); valueExpr ]
+    let sliceWrite cell elementIndexes start finish =
+        let element =
+            if List.isEmpty elementIndexes then cell
+            else emitInvocation "GetArrayCell" (cell :: (elementIndexes |> List.map (emitExpr ctx)))
+        emitInvocation "SetStringSlice" [ element; emitExpr ctx start; emitExpr ctx finish; coercedValueExpr ] + ";"
     match target with
+    | WriteArrayElem(symbolId, SliceSubscripts(elementIndexes, start, finish), _, _) ->
+        sliceWrite (storageName ctx symbolId) elementIndexes start finish
+    | WriteStringChar(symbolId, Binary(SliceRange, start, finish, _, _), _, _) ->
+        sliceWrite (storageName ctx symbolId) [] start finish
+    | DynamicWriteArrayElem(name, SliceSubscripts(elementIndexes, start, finish), _, _) ->
+        sliceWrite (emitInvocation "LookupDynamicCell" [ $"\"{name}\"" ]) elementIndexes start finish
+    | DynamicWriteStringChar(name, Binary(SliceRange, start, finish, _, _), _, _) ->
+        sliceWrite (emitInvocation "LookupDynamicCell" [ $"\"{name}\"" ]) [] start finish
     | WriteVar(symbolId, _, _) -> $"{storageName ctx symbolId}.Value = {coercedValueExpr};"
     | WriteArrayElem(symbolId, indexes, _, _) ->
         let invocation = emitInvocation "SetArrayValue" ([ storageName ctx symbolId; coercedValueExpr ] @ (indexes |> List.map (emitExpr ctx)))
@@ -454,7 +478,14 @@ let private emitTargetWriteValue ctx target sourceType valueExpr =
         emitInvocation "SetStringCharValue" [ cellExpr; emitExpr ctx index; coercedValueExpr ] + ";"
 
 let private emitTargetWrite ctx target value =
-    emitTargetWriteValue ctx target (exprType value) (emitExpr ctx value)
+    // An integer expression such as a% + b% can be too large for an integer variable, so it is
+    // converted like a float, which checks its range.
+    let sourceType =
+        match targetType target, value with
+        | HirType.Int, Literal(ConstInt value, _, _) when value >= -32768 && value <= 32767 -> HirType.Int
+        | HirType.Int, _ -> HirType.Float
+        | _ -> exprType value
+    emitTargetWriteValue ctx target sourceType (emitExpr ctx value)
 
 let private emitLoopTransfer loopId isNext =
     let (LoopId id) = loopId
@@ -618,10 +649,6 @@ let private emitWithErrorHandler ctx builder level continueLabelOpt returnText s
         }
         """
 
-// The test that keeps a FOR range going, shared by every form of FOR loop.
-let private forContinueTest id =
-    $"__loop{id}Step >= 0 ? __loop{id}Index <= __loop{id}End : __loop{id}Index >= __loop{id}End"
-
 // EXIT and NEXT in a structured loop throw LoopControlException. The loop whose id it carries stops,
 // or goes on to its next iteration; any other loop passes it on.
 let private emitLoopControlCatch builder level id =
@@ -705,128 +732,36 @@ and private emitIf ctx builder level currentLine inheritedNextLine continueLabel
             appendBlock builder level "else" (fun level ->
                 emitBlock ctx builder level currentLine inheritedNextLine continueLabelOpt returnText gosubReturnCount lineNumbers enableErrorHandling branch))
 
-// The bounds are evaluated once, before the first iteration, in the interpreter's order: start, end, step.
-// As in the interpreter, the counter is assigned before each test, so it holds end + step after the loop.
-and private emitFor ctx builder level currentLine inheritedNextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId symbolId startExpr endExpr stepExpr body =
+// The values are evaluated once, before the first pass, in the loop's order. The runtime's ForLoop
+// takes the loop variable through them.
+and private emitFor ctx builder level currentLine inheritedNextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId symbolId (items: HirForItem list) body =
     let (LoopId id) = loopId
-    let counterName = storageName ctx symbolId
-    let loopIndexName = $"__loop{id}Index"
-    let endName = $"__loop{id}End"
-    let stepName = $"__loop{id}Step"
     let emitBody level =
         emitLoopBody ctx builder level currentLine inheritedNextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId body
-    if Set.contains loopId ctx.FlatLoopIds then
-        // Reaching the FOR statement always starts the loop afresh, even when a GOTO or an outer loop's
-        // NEXT brings control back before the previous run finished. NEXT re-enters at the test instead.
-        appendLines builder level [
-            $"{loopIndexName} = AsInt({emitExpr ctx startExpr});"
-            $"{endName} = AsInt({emitExpr ctx endExpr});"
-            $"{stepName} = AsInt({emitExpr ctx stepExpr});"
-            $"__loop{id}Test: ;"
-            $"{counterName}.Value = {loopIndexName};"
-            $"if (!({forContinueTest id})) goto __loop{id}Exit;"
-            $"__loop{id}Body: ;" ]
-        emitBody level
-        emitFlatLoopBodyEnd builder level id returnText
-        appendLines builder level [
-            $"{loopIndexName} += {stepName};"
-            $"goto __loop{id}Test;" ]
-        emitFlatLoopExit builder level id
-    else
-        appendBraced builder level (fun level ->
-            appendLines builder level [
-                $"var {loopIndexName} = AsInt({emitExpr ctx startExpr});"
-                $"var {endName} = AsInt({emitExpr ctx endExpr});"
-                $"var {stepName} = AsInt({emitExpr ctx stepExpr});" ]
-            appendBlock builder level "while (true)" (fun level ->
-                appendLines builder level [
-                    $"{counterName}.Value = {loopIndexName};"
-                    $"if (!({forContinueTest id})) break;" ]
-                appendBlock builder level "try" emitBody
-                emitLoopControlCatch builder level id
-                appendLine builder level $"{loopIndexName} += {stepName};"))
-
-// Every value of the list is evaluated once, before the first iteration, in the list's order.
-and private emitForSequence ctx builder level currentLine inheritedNextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId symbolId (items: HirForItem list) body =
-    let (LoopId id) = loopId
-    let counterName = storageName ctx symbolId
-    let itemsName = $"__loop{id}Items"
-    let emitBody level =
-        emitLoopBody ctx builder level currentLine inheritedNextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId body
-    // A value is an array of one; a range is its start, end and step.
+    let isInteger = if (storageSourceName ctx symbolId).EndsWith '%' then "true" else "false"
     let itemArrays =
         items
         |> List.map (fun item ->
             let values = forItemExprs item |> List.map (emitExpr ctx) |> String.concat ", "
             $"new object?[] {{ {values} }}")
         |> String.concat ", "
+    let newLoop = $"new ForLoop({storageName ctx symbolId}, {isInteger}, {itemArrays});"
     if Set.contains loopId ctx.FlatLoopIds then
         // Reaching the FOR statement always starts the loop afresh, even when a GOTO or an outer loop's
         // NEXT brings control back before the previous run finished. NEXT re-enters at the test instead.
         appendLines builder level [
-            $"{itemsName} = new object?[][] {{ {itemArrays} }};"
-            $"__loop{id}ItemIndex = 0;"
-            $"__loop{id}InRange = false;" ]
-        // Each pass takes the next value: the item's own, or the next of its range. The loop ends when
-        // the items run out.
-        appendTemplate builder level $$"""
-            __loop{{id}}Test: ;
-            __loop{{id}}HasValue = false;
-            while (!__loop{{id}}HasValue && __loop{{id}}ItemIndex < {{itemsName}}.Length)
-            {
-                var __loop{{id}}Item = {{itemsName}}[__loop{{id}}ItemIndex];
-                if (__loop{{id}}Item.Length == 1)
-                {
-                    __loop{{id}}Value = __loop{{id}}Item[0];
-                    __loop{{id}}ItemIndex++;
-                    __loop{{id}}HasValue = true;
-                    continue;
-                }
-                if (!__loop{{id}}InRange)
-                {
-                    __loop{{id}}Index = AsInt(__loop{{id}}Item[0]);
-                    __loop{{id}}End = AsInt(__loop{{id}}Item[1]);
-                    __loop{{id}}Step = AsInt(__loop{{id}}Item[2]);
-                    __loop{{id}}InRange = true;
-                }
-                if ({{forContinueTest id}})
-                {
-                    __loop{{id}}Value = __loop{{id}}Index;
-                    __loop{{id}}Index += __loop{{id}}Step;
-                    __loop{{id}}HasValue = true;
-                }
-                else
-                {
-                    __loop{{id}}InRange = false;
-                    __loop{{id}}ItemIndex++;
-                }
-            }
-            if (!__loop{{id}}HasValue) goto __loop{{id}}Exit;
-            {{counterName}}.Value = __loop{{id}}Value;
-            __loop{{id}}Body: ;
-            """
+            $"__loop{id} = {newLoop}"
+            $"__loop{id}Test: ;"
+            $"if (__loop{id}?.Next() != true) goto __loop{id}Exit;"
+            $"__loop{id}Body: ;" ]
         emitBody level
         emitFlatLoopBodyEnd builder level id returnText
         appendLine builder level $"goto __loop{id}Test;"
         emitFlatLoopExit builder level id
     else
-        // The values come from a local iterator so that the body stays inline in the enclosing method:
-        // GOTO, GOSUB and RETURN in the body must be able to leave the loop, and they cannot do that
-        // from inside a local function. The iterator only reads values evaluated before it starts.
-        let valuesName = $"__loop{id}Values"
         appendBraced builder level (fun level ->
-            appendLine builder level $"var {itemsName} = new object?[][] {{ {itemArrays} }};"
-            appendBlock builder level $"IEnumerable<object?> {valuesName}()" (fun level ->
-                appendBlock builder level $"foreach (var __loop{id}Item in {itemsName})" (fun level ->
-                    appendBlock builder level $"if (__loop{id}Item.Length == 1)" (fun level ->
-                        appendLines builder level [ $"yield return __loop{id}Item[0];"; "continue;" ])
-                    appendLines builder level [
-                        $"var __loop{id}End = AsInt(__loop{id}Item[1]);"
-                        $"var __loop{id}Step = AsInt(__loop{id}Item[2]);" ]
-                    appendBlock builder level $"for (var __loop{id}Index = AsInt(__loop{id}Item[0]); {forContinueTest id}; __loop{id}Index += __loop{id}Step)" (fun level ->
-                        appendLine builder level $"yield return __loop{id}Index;")))
-            appendBlock builder level $"foreach (var __loop{id}Value in {valuesName}())" (fun level ->
-                appendLine builder level $"{counterName}.Value = __loop{id}Value;"
+            appendLine builder level $"var __loop{id} = {newLoop}"
+            appendBlock builder level $"while (__loop{id}.Next())" (fun level ->
                 appendBlock builder level "try" emitBody
                 emitLoopControlCatch builder level id))
 
@@ -974,9 +909,9 @@ and private emitStmtCore ctx builder level currentLine nextLine continueLabelOpt
     | If(condition, thenBlock, elseBlock, _) ->
         emitIf ctx builder level currentLine nextLine continueLabelOpt returnText gosubReturnCount lineNumbers enableErrorHandling condition thenBlock elseBlock
     | For(loopId, symbolId, startExpr, endExpr, stepExpr, body, _) ->
-        emitFor ctx builder level currentLine nextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId symbolId startExpr endExpr stepExpr body
+        emitFor ctx builder level currentLine nextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId symbolId [ ForRange(startExpr, endExpr, stepExpr) ] body
     | ForSequence(loopId, symbolId, items, body, _) ->
-        emitForSequence ctx builder level currentLine nextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId symbolId items body
+        emitFor ctx builder level currentLine nextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId symbolId items body
     | Repeat(loopId, _, body, _) ->
         emitRepeat ctx builder level currentLine nextLine returnText gosubReturnCount lineNumbers enableErrorHandling loopId body
     | Exit(loopId, _) ->
@@ -1023,8 +958,15 @@ and private emitStmtCore ctx builder level currentLine nextLine continueLabelOpt
             appendLine builder level (emitTargetWriteValue ctx target (targetType target) valueExpr))
     | Remark(text, _) ->
         appendLine builder level $"// {text}"
-    // Storage is sized from the constant bounds at startup; DIM itself does nothing here.
-    | Dim _ -> ()
+    | Dim(symbolId, bounds, _) ->
+        let bounds = bounds |> List.map (emitExpr ctx)
+        match Map.tryFind symbolId ctx.Storages |> Option.map _.Type with
+        | Some(Array elementType) ->
+            let isStringArray = if elementType = HirType.String then "true" else "false"
+            appendLine builder level (emitInvocation "DimensionArray" (storageName ctx symbolId :: isStringArray :: bounds) + ";")
+        | Some HirType.String ->
+            appendLine builder level (emitInvocation "DimensionString" [ storageName ctx symbolId; List.last bounds ] + ";")
+        | _ -> ()
 
 and private emitStmt ctx builder level currentLine nextLine continueLabelOpt returnText gosubReturnCount lineNumbers enableErrorHandling stmtLabel stmt =
     // A structured statement whose body holds jump targets is emitted flat, and C# cannot jump into a
@@ -1063,30 +1005,18 @@ let private emitGlobalRegistration (ctx: EmitterContext) (builder: StringBuilder
 
 let private emitArrayDimensionRegistration (ctx: EmitterContext) (builder: StringBuilder) level (storage: HirStorage) =
     match storage.Type, storage.Dimensions with
-    | Array _, Some dimensions when not dimensions.IsEmpty ->
+    | Array elementType, Some dimensions when not dimensions.IsEmpty ->
         let args = dimensions |> List.map string |> String.concat ", "
-        appendLine builder level $"RegisterArrayDimensions({storageName ctx storage.Symbol}, {args});"
+        let isStringArray = if elementType = HirType.String then "true" else "false"
+        appendLine builder level $"RegisterArrayDimensions({storageName ctx storage.Symbol}, {isStringArray}, {args});"
     | _ -> ()
 
-// A flat loop keeps its state in locals of the enclosing method. A FOR loop needs its range; a FOR
-// sequence also tracks where it is in its list of values; a REPeat loop needs no state.
+// A flat FOR loop keeps its state in a local of the enclosing method; a REPeat loop needs none.
 let private emitFlatLoopDeclarations builder level (block: HirBlock) =
     appendLine builder level "int? __jumpedLoopId = null;"
     for stmt in statementsIn true block do
-        let rangeState id =
-            [ $"var __loop{id}Index = 0;"
-              $"var __loop{id}End = 0;"
-              $"var __loop{id}Step = 0;" ]
         match stmt, flatLoopId stmt with
-        | For _, Some(LoopId id) -> appendLines builder level (rangeState id)
-        | ForSequence _, Some(LoopId id) ->
-            appendLines builder level (
-                rangeState id
-                @ [ $"var __loop{id}ItemIndex = 0;"
-                    $"var __loop{id}InRange = false;"
-                    $"object?[][] __loop{id}Items = Array.Empty<object?[]>();"
-                    $"object? __loop{id}Value = null;"
-                    $"var __loop{id}HasValue = false;" ])
+        | (For _ | ForSequence _), Some(LoopId id) -> appendLine builder level $"ForLoop? __loop{id} = null;"
         | _ -> ()
 
 // The locals a routine's body, or the main program's __run, declares before its first statement.

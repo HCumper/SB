@@ -79,8 +79,14 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
 - `WHEN_ERROR 1` ... `END_WHEN` is Turbo's second error trap (IR 328, P 23282). An error goes to
   it first. Unless it RETRYs or STOPs, the error then passes to the `WHEN ERROR` (level 0)
   handler: at `END_WHEN`, at `CONTINUE`, or when the handler fails, when that error passes
-  instead. Every back end follows this. In compiled code `RETRY` resumes after the last
-  `RETRY_HERE` for its level, as in Turbo; SB's other back ends retry the statement.
+  instead. Every back end follows this. In compiled code and in the interpreter, `RETRY`
+  resumes after the last `RETRY_HERE` for its level, as in Turbo, even when the error
+  happened inside a procedure or function. Before the first `RETRY_HERE`, compiled code
+  resumes at the start of the program, and the interpreter retries the statement that
+  failed, as SuperBASIC does. The interpreter stops with "not found" when the block
+  that ran `RETRY_HERE` has finished, where Turbo would resume there. The C and C# back ends
+  always retry the statement, and their programs stop at `RETRY_HERE` with a "not
+  supported" error.
 - Lines out of number order are put in order, as LOAD puts them, with a warning; a later line
   with the same number replaces an earlier one. This applies when every line is numbered.
 - A block left unfinished is closed where Turbo's parser closes it, with a warning
@@ -126,10 +132,13 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
 - A numeric variable that stands alone as an argument goes to a resident routine by reference
   (IR 108), so a toolkit procedure can change it. So does a whole array: its vector (IR 108) and
   the array marker 0 (IR 263) give the routine the array itself (P 18754-18766), which it reads
-  through the BASIC array descriptor the runtime builds. An expression is a value, `+n%` and `n%+0`
-  included; parentheses alone do not make one. Routines with typed parameters in Turbo's name
-  table, such as `OPEN`, `LBYTES` and `SIN`, take values (Set_ref1, P 27478). Strings are values
-  too, as Turbo passes a DIMensioned one.
+  through the BASIC array descriptor the runtime builds. An element of a numeric array goes by
+  reference as well, as in `GET #3,n(1)`: the vector, the subscripts, and minus their number
+  (P 17894-17902). An expression is a value, `+n%` and `n%+0` included; parentheses alone do not
+  make one. Routines with typed parameters in Turbo's name table, such as `OPEN`, `LBYTES` and
+  `SIN`, take values (Set_ref1, P 27478). Strings are values too, as Turbo passes a DIMensioned
+  one, and so are the elements of a string array, of which Turbo's runtime gives the routine a
+  copy. So `GET #3,a$` leaves `a$` as it was, in a program compiled by Turbo too.
 - `TURBO_V(name)` is the address of a name's vector (IR 125, P 19578). Its argument is the name
   itself or a string holding it.
 - A slice can be assigned: `a$(2 TO 3)="XY"`, `b$(i,4 TO)=c$` (IR 176).
@@ -155,6 +164,49 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
   for that marker of in-built extensions at startup (lib537 L952-L961), which is why the parser
   writes it as `"((T"&"Z>>"` (P 27234).
 
+## Corrections to Turbo's library
+
+SB corrects two faults in Turbo's own runtime library, `lib537`, in the programs it compiles. The
+`turboir` output holds no library code, so Turbo's code generator still builds them in.
+
+- A FOR loop with a floating point variable could run past its end, never end, or make no pass. It
+  could happen in a loop that follows another or is inside one, and in the second range of a loop,
+  when `STEP` is not 1 and the loop ends at 0 or counts down to a power of 2 such as 16, 1 or .5.
+  After `FOR i=20 TO 60 STEP 8`, a loop `20 TO 0 STEP -8` never ended, `20 TO 16 STEP -1` went on
+  down to 8, and `-20 TO 0 STEP 4` made no pass. The library rounds the end by whatever an earlier
+  calculation left in a register (templates 58 and 1058). Programs compiled by Turbo 5.09 go wrong
+  when the end is a variable, as in `a TO e STEP d`, but not when it is a whole-number constant, as
+  Turbo pushes one in a way that clears the register.
+- A negative subscript in an array element passed to a resident routine by reference reached memory
+  outside the array. It now stops the program with "out of range".
+
+## Where compiled programs differ from SuperBASIC
+
+QDOS programs compiled by SB run on Turbo's own runtime, so they do what a program compiled by
+Turbo does. In most cases that is what SuperBASIC does too. These are the known differences from
+the JS ROM; the interpreter and the C and C# back ends follow the ROM in all of them.
+
+- The sum, difference or product of two integers is an integer, so `i%+1` stops with an overflow
+  when `i%` is 32767. SuperBASIC gives 32768, and stops only if that is stored in an integer.
+- A value from 32767.5 up to 32768 stored in an integer becomes -32768, without an error.
+- A FOR loop with a fractional step does not end exactly at its last value, and can make one pass
+  fewer: `FOR i=1 TO 0 STEP -.1` makes 10 passes, not 11.
+- `STEP 0` repeats until something leaves the loop. SuperBASIC makes one pass, or none when the
+  start is not below the end.
+- A power of 2 usually loses a fraction of .25, .5 or .75: `2^.5` gives 1, `2^1.5` gives 2 and
+  `2^2.75` gives 4. This is a fault in Turbo's short cut for base 2. Fractions such as .3, other
+  bases and `SQRT(2)` are right.
+- Assigning outside a string's text, as in `a$(9)="x"` when `a$` has 6 characters, is ignored.
+  SuperBASIC stops with "out of range".
+- A character between the end of a string's text and the size DIM gave it is whatever was in
+  memory. In SuperBASIC it is a space.
+- After `CONTINUE` in a level 0 handler, the program stops with the error. SuperBASIC goes on with
+  the next statement. Use `RETRY_HERE` and `RETRY`.
+
+One difference is SB's own, in every back end. When a line has one FOR inside another, as in
+`FOR i=1 TO 2:FOR j=1 TO 2:PRINT i;j;`, SB runs both loops in full. The JS ROM finishes the inner
+loop once and goes on to the next line.
+
 ## Toolkit keywords
 
 Turbo takes the keywords of every toolkit loaded in the machine it runs on. SB knows those of the
@@ -173,6 +225,20 @@ procedure, and an unknown function outside a routine. Inside a routine the funct
 a variable that a caller declares, so SB compiles one that nothing in the program sets as an unset
 variable, with a warning: `PRINT UPPER$(a$)`. The compiled program needs the toolkit when it runs,
 and a keyword known to SB is no sign that the QL has it. SB's other back ends cannot call one.
+
+`--extensions=*`, or `*` in `AppSettings:Extensions`, takes every procedure and function that the
+program uses without defining it as a keyword, so no list is needed. A name the program calls, as
+a procedure or with arguments, is a keyword, and so is a name it reads as a value and never sets:
+`PRINT RAMTOP`. A name passed whole to a routine stays a variable, which the routine may set, as in
+`GET #3,x : PRINT x`. So does a string name that is passed whole and also sliced, as in
+`FETCH a$ : PRINT a$(1 TO 4)`. That name gets a warning, as does one that is only ever passed, as
+it may be a function: `PRINT_USING #1,"##.#",RAMTOP`. Name such a function too:
+`--extensions=* --extensions=RAMTOP`.
+Each name taken as a keyword gets a warning where it is first used, unless it is named as well,
+since a misspelling is no longer an error when compiling. On the QL the program then stops as it
+starts, with `PRNIT is not loaded.` Only the `turbo` and `turboir` back ends take `*`: for the
+others an undefined name stays an error. QL Commander compiles to the same executable with
+`--extensions=* --extensions=RAMTOP` as with its list of 17 names.
 
 When the program starts, Turbo's runtime looks each keyword up in SuperBASIC's name list, matching
 upper and lower case exactly, and reports `GETHEAD is not loaded.` for one it cannot find. SB writes
@@ -196,8 +262,8 @@ was built with them, and they decide its speed: see the
 
 ## Limits
 
-- An element or slice of a string array cannot be passed to a resident routine by reference as
-  Turbo does. SB passes it as a value, so a routine that changes one changes a copy.
+- A row of an array, or a range of its elements as in `SORT a$(1 TO 5)`, cannot be passed to a
+  resident routine, as Turbo passes it. SB reports an error.
 - Only the `turbo` and `turboir` back ends can assign a slice.
 - `$hex` literals are accepted, but the JS ROM's SuperBASIC does not load them; Minerva and
   SMSQ/E do.

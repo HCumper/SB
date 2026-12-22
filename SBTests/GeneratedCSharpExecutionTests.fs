@@ -111,7 +111,7 @@ let private compileAndRunGeneratedCSharp (directory: string) (stdinText: string 
 
     runExitCode, stdout.Replace("\r\n", "\n"), stderr.Replace("\r\n", "\n")
 
-let private generateCompileAndRun (source: string) (stdinText: string option) =
+let generateCompileAndRun (source: string) (stdinText: string option) =
     withTempDirectory (fun dir ->
         let sourcePath = Path.Combine(dir, "program.sb")
         let generatedSourcePath = Path.Combine(dir, "program.cs")
@@ -184,6 +184,15 @@ let ``generated csharp executable prints the comma, pling and TO separators`` ()
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
     Assert.That(stdout.Replace("\r\n", "\n"), Is.EqualTo("a b\nab    x\n1       2\npq\n"))
+
+// Numbers come out as the QL ROM writes them, and items after ';' meet (RuntimeValues.formatNumber).
+[<Test>]
+let ``generated csharp executable prints numbers as the QL does`` () =
+    let exitCode, stdout, stderr =
+        generateCompileAndRun "10 a=1 : k=1\n20 PRINT a/2;\" \";a/3;\" \";-a/4;\" \";1E6*a;\" \";1234567*a;\" \";a/100\n30 PRINT \"k\";k;\"/\";k+.25\n40 b$=a/4 : PRINT b$;LEN(b$)\n50 STOP\n" None
+
+    Assert.That(exitCode, Is.EqualTo(0), stderr)
+    Assert.That(stdout.Replace("\r\n", "\n"), Is.EqualTo(".5 .3333333 -.25 1E6 1.234567E6 1E-2\nk1/1.25\n.253\n"))
 
 [<Test>]
 let ``generated csharp executable keeps an omitted argument's place`` () =
@@ -454,7 +463,7 @@ let ``generated csharp executable preserves dimn semantics`` () =
         generateHirCompileAndRun "DimnProgram" program None
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
-    Assert.That(stdout.Trim(), Is.EqualTo("10 17"))
+    Assert.That(stdout.Trim(), Is.EqualTo("1017"))
 
 [<Test>]
 let ``generated csharp executable supports instr`` () =
@@ -555,7 +564,7 @@ let ``generated csharp executable supports inkey helpers with redirected input``
         generateHirCompileAndRun "InkeyProgram" program (Some "AZ")
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
-    Assert.That(stdout.Trim(), Is.EqualTo("65 Z"))
+    Assert.That(stdout.Trim(), Is.EqualTo("65Z"))
 
 [<Test>]
 let ``generated csharp executable supports graphics helper functions`` () =
@@ -664,7 +673,7 @@ let ``generated csharp executable accepts remaining graphics statements`` () =
         generateHirCompileAndRun "RemainingGraphicsProgram" program None
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
-    Assert.That(stdout.Trim(), Is.EqualTo("1 1 1"))
+    Assert.That(stdout.Trim(), Is.EqualTo("111"))
 
 [<Test>]
 let ``generated csharp executable keeps default graphics state when clearing another channel`` () =
@@ -719,7 +728,7 @@ let ``generated csharp executable supports data read and restore`` () =
         generateHirCompileAndRun "DataRestoreProgram" program None
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
-    Assert.That(stdout.Trim(), Is.EqualTo("4 HELLO 9 4"))
+    Assert.That(stdout.Trim(), Is.EqualTo("4HELLO94"))
 
 [<Test>]
 let ``generated csharp executable supports when error continue`` () =
@@ -792,22 +801,22 @@ let ``generated csharp executable evaluates for bounds in the same order as the 
             "1\n1\n2\n3")>]
 [<TestCase("counter_after",
             "10 FOR i = 1 TO 3\n20 END FOR i\n30 PRINT i\n40 FOR j = 5 TO 1\n50 END FOR j\n60 PRINT j\n70 FOR k = 1 TO 3 : PRINT \"k\" & k\n80 PRINT k\n90 FOR m = 1 TO 5 : IF m = 2 THEN EXIT m\n100 PRINT m\n110 FOR q = 1 TO 2 : NEXT q\n120 PRINT q\n",
-            "4\n5\nk1\nk2\nk3\n4\n2\n3")>]
+            "3\n5\nk1\nk2\nk3\n3\n2\n2")>]
 [<TestCase("float_literals",
             "10 a = 1\n20 PRINT 1E10 * a\n30 b = 3E9 : PRINT b + a\n40 PRINT 2.0 * a, 1E15 * a\n50 DATA 1E10, 2.5\n60 READ c, d : PRINT c, d\n",
-            "10000000000\n3000000001\n2       1000000000000000\n10000000000     2.5")>]
+            "1E10\n3E9\n2       1E15\n1E10    2.5")>]
 [<TestCase("string_plus",
             "10 a$ = \"6\"\n20 PRINT a$ + 1, 1 + a$\n30 PRINT \"2\" + \"3\"\n",
             "7       7\n5")>]
 [<TestCase("instr",
             "10 a$ = \"HELLO\"\n20 PRINT \"LL\" INSTR a$, \"Z\" INSTR a$, \"ll\" INSTR a$\n",
-            "3       0       0")>]
+            "3       0       3")>]
 [<TestCase("restore",
             "10 DATA 1, 2\n20 DATA 3\n30 READ a, b\n40 RESTORE\n50 READ c\n60 RESTORE 20\n70 READ d\n80 PRINT a & \" \" & b & \" \" & c & \" \" & d\n",
             "1 2 1 3")>]
 [<TestCase("int_results",
             "10 a = 1\n20 PRINT 2147483647 + a\n30 b% = 7 : c% = 2\n40 PRINT b% * c%, b% - c%, -b%\n50 x = 2.5 : PRINT x * 2, -x\n",
-            "2147483648\n14      5       -7\n5       -2.5")>]
+            "2.147484E9\n14      5       -7\n5       -2.5")>]
 let ``generated csharp executable matches the interpreter`` (name: string) (source: string) (expected: string) =
     let exitCode, stdout, stderr = generateCompileAndRun source None
     let actual =
@@ -1006,7 +1015,7 @@ let ``generated csharp executable supports eof on channels`` () =
         generateHirCompileAndRun "EofProgram" program None
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
-    Assert.That(stdout.Trim(), Is.EqualTo("0 1"))
+    Assert.That(stdout.Trim(), Is.EqualTo("01"))
 
 [<Test>]
 let ``generated csharp executable supports append mode files`` () =
@@ -1040,7 +1049,7 @@ let ``generated csharp executable supports append mode files`` () =
         generateHirCompileAndRun "AppendProgram" program None
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
-    Assert.That(stdout.Trim(), Is.EqualTo("FIRST SECOND"))
+    Assert.That(stdout.Trim(), Is.EqualTo("FIRSTSECOND"))
 
 [<Test>]
 let ``generated csharp executable reports run as unsupported`` () =
@@ -1182,7 +1191,7 @@ let ``generated csharp executable supports wait slug and sdate`` () =
 
     let program =
         { SymbolNames = [ dateSymbol, "DATE"; resultSymbol, "RESULT" ] |> Map.ofList
-          Globals = [ storage resultSymbol "RESULT" HirType.Int GlobalStorage ]
+          Globals = [ storage resultSymbol "RESULT" HirType.Float GlobalStorage ]
           Routines = []
           DataEntries = []
           RestorePoints = []
@@ -1190,15 +1199,15 @@ let ``generated csharp executable supports wait slug and sdate`` () =
             [ BuiltInCall(NamedBuiltIn "WAIT", None, [ literalInt 1 ], pos)
               BuiltInCall(NamedBuiltIn "SLUG", None, [ literalInt 1 ], pos)
               BuiltInCall(NamedBuiltIn "SDATE", None, [ literalInt 123456789 ], pos)
-              Assign(WriteVar(resultSymbol, HirType.Int, pos), CallFunc(dateSymbol, [], HirType.Int, pos), pos)
-              BuiltInCall(Print, None, [ ReadVar(resultSymbol, HirType.Int, pos) ], pos)
+              Assign(WriteVar(resultSymbol, HirType.Float, pos), CallFunc(dateSymbol, [], HirType.Float, pos), pos)
+              BuiltInCall(Print, None, [ ReadVar(resultSymbol, HirType.Float, pos) ], pos)
               BuiltInCall(NamedBuiltIn "STOP", None, [], pos) ] }
 
     let exitCode, stdout, stderr =
         generateHirCompileAndRun "WaitSlugSdateProgram" program None
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
-    Assert.That(stdout.Trim(), Is.EqualTo("123456789"))
+    Assert.That(stdout.Trim(), Is.EqualTo("1.234568E8"))
 
 [<Test>]
 let ``generated csharp executable supports set position and truncate`` () =
@@ -1261,7 +1270,7 @@ let ``generated csharp executable supports set channel aliases`` () =
         generateHirCompileAndRun "SetChannelProgram" program None
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
-    Assert.That(stdout.Trim(), Is.EqualTo("FIRST SECOND"))
+    Assert.That(stdout.Trim(), Is.EqualTo("FIRSTSECOND"))
 
 
 [<Test>]

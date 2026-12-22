@@ -30,6 +30,26 @@ let ``extension keywords come from the command line or a file`` () =
         File.Delete file
 
 [<Test>]
+let ``--extensions=* is kept among the extension names`` () =
+    Assert.That((getSettings [| "input.bas"; "out_exe"; "--extensions=*"; "--extensions=ramtop" |]).Extensions, Is.EquivalentTo [ "*"; "RAMTOP" ])
+
+[<Test>]
+[<NonParallelizable>]
+let ``the interpreter keeps undefined names as errors with --extensions=*`` () =
+    let path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.bas")
+    File.WriteAllText(path, "10 MYPROC 3\n")
+    use errors = new StringWriter()
+    let previous = Console.Error
+    try
+        Console.SetError(errors)
+        Assert.That(Program.main [| path; "unused"; "false"; "interpret"; "console"; "--extensions=*" |], Is.EqualTo 1)
+        Assert.That(errors.ToString(), Does.Contain "Unresolved call 'MYPROC'")
+        Assert.That(errors.ToString(), Does.Not.Contain "--extensions=* to take")
+    finally
+        Console.SetError(previous)
+        File.Delete path
+
+[<Test>]
 let ``audited native regions default on and have independent CLI switches`` () =
     Assert.That((getSettings [| "input.sb"; "output.ir" |]).TurboNativeRegions, Is.True)
     let off = getSettings [| "input.sb"; "output.ir"; "--no-native-regions"; "--hir-opt" |]

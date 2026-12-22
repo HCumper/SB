@@ -1,6 +1,6 @@
 # How SB turns SuperBASIC into a QL executable
 
-SB runs on the development machine. When you choose the `turbo` backend, SB reads your SuperBASIC program, generates Motorola 68000 code, and writes an executable that QDOS can load. The Windows package includes the code generator and its Turbo runtime templates. Q-emuLator enters the picture when you want to **run** the resulting QL program. This guide follows SB 1.0.0. For installation and the first example, see the [Windows quick start](quickstart.md).
+SB runs on the development machine. When you choose the `turbo` backend, SB reads your SuperBASIC program, generates Motorola 68000 code, and writes an executable that QDOS can load. The Windows package includes the code generator and its Turbo runtime templates. Q-emuLator enters the picture when you want to **run** the resulting QL program. This guide follows SB 1.1.0. For installation and the first example, see the [Windows quick start](quickstart.md).
 
 ## One front end, several outputs
 
@@ -71,7 +71,7 @@ The separate `--turbo-arguments` switch changes program semantics. In Turbo mode
 
 ## From Turbo IR to a QDOS job
 
-SB's Windows-side machine-code generator is an F# port of Turbo's code generator. It uses the original version 5.37 template library, `lib537`, embedded in the compiler. Building a QDOS executable with SB therefore runs both compiler stages on the development machine. [Machine-code generator](../SB/TurboCodegen.fs) · [Embedded library](../SB/SB.fsproj)
+SB's Windows-side machine-code generator is an F# port of Turbo's code generator. It uses the original version 5.37 template library, `lib537`, embedded in the compiler, and corrects two faults in it. Building a QDOS executable with SB therefore runs both compiler stages on the development machine. [Machine-code generator](../SB/TurboCodegen.fs) · [Embedded library](../SB/SB.fsproj)
 
 1. A peephole pass recognizes short instruction patterns, such as fetching an integer variable, adding a small constant, and storing it back. Where eligible, the generator also builds a register-aware description of the calculation, reuses values, and chooses registers before it lays out the code.
 2. The generator sizes the records, determines label addresses, and lays out the threaded routines the program uses. Its emission pass writes the native instructions, shared routine references, and operands at their final locations.

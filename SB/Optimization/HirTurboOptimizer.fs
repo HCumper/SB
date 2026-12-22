@@ -209,15 +209,15 @@ let private rewrite (target: TurboIrOptions) (program: HirProgram) =
         // A literal can expose the emitter's unary constant path. In particular, folding
         // -(-32767-1)'s child must not turn checked NEG.W overflow into float +32768.
         if expressionType original <> expressionType rewritten || hirType original <> hirType rewritten then original else rewritten
-    // A resident routine may change a variable it is given, but not an expression: PROC n%+0
-    // must not become PROC n%. A unary plus keeps the argument an expression.
+    // A resident routine may change a variable or array element it is given, but not an
+    // expression: PROC n%+0 must not become PROC n%. A unary plus keeps the argument an expression.
     and residentArgument = function
         | Unary((Hash | FollowedBy _) as mark, value, t, p) -> Unary(mark, residentArgument value, t, p)
         | Binary(SliceRange, first, last, t, p) -> Binary(SliceRange, residentArgument first, residentArgument last, t, p)
-        | (ReadVar _ | DynamicReadVar _) as variable -> expression variable
+        | (ReadVar _ | DynamicReadVar _ | ReadArrayElem _ | DynamicReadArrayElem _) as variable -> expression variable
         | original ->
             match expression original with
-            | (ReadVar _ | DynamicReadVar _) as variable -> Unary(Identity, variable, hirType original, position original)
+            | (ReadVar _ | DynamicReadVar _ | ReadArrayElem _ | DynamicReadArrayElem _) as variable -> Unary(Identity, variable, hirType original, position original)
             | simplified -> simplified
     and argument = function
         | ValueArg value -> ValueArg(expression value)

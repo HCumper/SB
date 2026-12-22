@@ -16,7 +16,8 @@ type RuntimeValue =
     | StringValue of string
     | ArrayValue of HirType * int list * Dictionary<string, Cell>
 
-and Cell = { mutable Value: RuntimeValue }
+/// A variable or array element. DIM gives a string the most characters it can hold.
+and Cell = { mutable Value: RuntimeValue; mutable MaxLength: int option }
 
 type RuntimeErrorCode =
     | MissingStorageCell
@@ -38,6 +39,8 @@ type RuntimeErrorCode =
     | ReadPastData
     | EscapedReturn
     | Overflow
+    | OutOfRange
+    | RetryPointNotFound
 
 type RuntimeError = {
     Code: RuntimeErrorCode
@@ -143,19 +146,34 @@ type private RuntimeState = {
     ActiveLevelOneHandler: HirBlock option
     LastError: ErrorInfo option
     InErrorHandler: bool
+    // Where RETRY resumes, Turbo's retry_point and retry1_point: RETRY_HERE sets both, RETRY_HERE 0
+    // or 1 one of them. RETRY in WHEN ERROR uses the first, in WHEN_ERROR 1 the second.
+    RetryPoint: ResumePoint option
+    LevelOneRetryPoint: ResumePoint option
     ClockOffsetSeconds: int64
     RandomSource: Random
     ExecutionGovernor: (unit -> unit) option
     Options: RuntimeOptions
 }
 
-type private ControlFlow =
+/// A place in a block that runs: the statement to run next, the GOSUB stack, and the frames of the
+/// routine invocation the block runs in.
+and private ResumePoint =
+    { ResumeBlock: HirBlock
+      ResumePc: int
+      ResumeGosubStack: GosubReturn list
+      ResumeFrames: Frame list }
+
+and private ControlFlow =
     | Continue
     | TransferredContinue
     | ReturnFromRoutine of RuntimeValue option
     | BareReturn
     | RetryError of int option
     | ContinueError of int option
+    // RETRY or CONTINUE resuming at a place in a block, which that block's run takes up (see
+    // executeInlineBlock). A run that has finished passes it on; a routine passes it to its caller.
+    | ResumeAt of ResumePoint
     | ExitLoop of LoopId
     | NextLoop of LoopId
     | JumpToLine of int
@@ -164,7 +182,7 @@ type private ControlFlow =
     | RestartProgram of HirProgram * SyntaxAst.Ast option * int option
     | StopExecution of string option
 
-type private BlockContinuation = RuntimeState -> GosubReturn list -> Result<ControlFlow * RuntimeState, RuntimeError>
+and private BlockContinuation = RuntimeState -> GosubReturn list -> Result<ControlFlow * RuntimeState, RuntimeError>
 
 and private PendingBlock =
     { State: RuntimeState
@@ -179,6 +197,13 @@ and private ExecutionOutcome =
 
 and private GosubReturn = RuntimeState -> PendingBlock
 and private LineTarget = RuntimeState -> GosubReturn list -> PendingBlock
+
+/// RETRY's resumption on its way out of a routine to the block that ran RETRY_HERE, with the state
+/// after the routine (see callRoutine). Statements turn it back into ResumeAt (executeBlockCore).
+type private RetryUnwind(point: ResumePoint, stateAfterRoutine: RuntimeState) =
+    inherit Exception("RETRY resumes after a RETRY_HERE in a caller.")
+    member _.Point = point
+    member _.StateAfterRoutine = stateAfterRoutine
 
 let private formatRuntimeErrorCode = function
     | MissingStorageCell -> "MissingStorageCell"
@@ -200,6 +225,8 @@ let private formatRuntimeErrorCode = function
     | ReadPastData -> "ReadPastData"
     | EscapedReturn -> "EscapedReturn"
     | Overflow -> "Overflow"
+    | OutOfRange -> "OutOfRange"
+    | RetryPointNotFound -> "RetryPointNotFound"
 
 /// The BASIC line, then the line and column in the file, as compile-time messages give them:
 /// "Runtime error [code] line 120 (5:3): ...".
@@ -234,6 +261,8 @@ let private qlErrorTable =
         ReadPastData, (-21, "ERR_BL", "Bad line of Basic")
         EscapedReturn, (-21, "ERR_BL", "Bad line of Basic")
         Overflow, (-18, "ERR_OV", "Overflow")
+        OutOfRange, (-4, "ERR_OR", "Out of range")
+        RetryPointNotFound, (-7, "ERR_NF", "Not found")
     ]
 
 let private errorInfoFromRuntimeError state (error: RuntimeError) =
@@ -260,7 +289,9 @@ let private resetErrorProcessing state =
         ActiveErrorHandler = None
         ActiveLevelOneHandler = None
         LastError = None
-        InErrorHandler = false }
+        InErrorHandler = false
+        RetryPoint = None
+        LevelOneRetryPoint = None }
 
 let private mergeProgramAst currentAst incomingAst =
     let mergeLines currentLines incomingLines =
@@ -330,7 +361,7 @@ let private normalizeNumber value =
 let private asInt value =
     match value with
     | IntValue n -> n
-    | FloatValue f -> int (Math.Round(f))
+    | FloatValue f -> int (RuntimeValues.roundToInteger f)
     | StringValue s ->
         match tryParseHexInt s with
         | Some n -> n
@@ -340,10 +371,11 @@ let private asInt value =
             | _ -> 0
     | ArrayValue _ -> 0
 
+// Numbers become text as on the QL (RuntimeValues.formatNumber).
 let private asString value =
     match value with
-    | IntValue n -> string n
-    | FloatValue f -> f.ToString("G17", CultureInfo.InvariantCulture)
+    | IntValue n -> RuntimeValues.formatNumber (float n)
+    | FloatValue f -> RuntimeValues.formatNumber f
     | StringValue s -> s
     | ArrayValue _ -> "<array>"
 
@@ -353,10 +385,24 @@ let private truthy value =
     | ArrayValue _ -> true
     | _ -> normalizeNumber value <> 0.0
 
+/// The result of integer arithmetic is an integer while it fits one: a%+1 is 32768, a float, when
+/// a% is 32767. Only storing it in an integer overflows.
 let private makeNumericValue hirType number =
     match hirType with
     | HIR.HirType.Float -> FloatValue number
-    | _ -> IntValue (int (Math.Round(number)))
+    | _ ->
+        let rounded = RuntimeValues.roundToInteger number
+        if RuntimeValues.fitsInteger rounded then IntValue(int rounded) else FloatValue rounded
+
+/// A value as a 16-bit integer, or None when it does not fit, which is an overflow.
+let private tryInteger value =
+    match value with
+    | FloatValue f ->
+        let rounded = RuntimeValues.roundToInteger f
+        if RuntimeValues.fitsInteger rounded then Some(int rounded) else None
+    | _ ->
+        let number = asInt value
+        if RuntimeValues.fitsInteger (float number) then Some number else None
 
 let private targetType target =
     match target with
@@ -367,12 +413,31 @@ let private targetType target =
     | DynamicWriteArrayElem(_, _, hirType, _)
     | DynamicWriteStringChar(_, _, hirType, _) -> hirType
 
-let private coerceAssignmentValue hirType value =
+let private coerceAssignmentValue hirType pos value =
     match hirType with
-    | HIR.HirType.Int -> IntValue(asInt value)
-    | HIR.HirType.Float -> FloatValue(normalizeNumber value)
-    | HIR.HirType.String -> StringValue(asString value)
-    | _ -> value
+    | HIR.HirType.Int ->
+        match tryInteger value with
+        | Some number -> Result.Ok(IntValue number)
+        | None -> runtimeError Overflow (Some pos) $"Overflow: {asString value} does not fit an integer."
+    | HIR.HirType.Float -> Result.Ok(FloatValue(normalizeNumber value))
+    | HIR.HirType.String -> Result.Ok(StringValue(asString value))
+    | _ -> Result.Ok value
+
+let private targetPosition target =
+    match target with
+    | WriteVar(_, _, pos)
+    | WriteArrayElem(_, _, _, pos)
+    | WriteStringChar(_, _, _, pos)
+    | DynamicWriteVar(_, _, pos)
+    | DynamicWriteArrayElem(_, _, _, pos)
+    | DynamicWriteStringChar(_, _, _, pos) -> pos
+
+/// Stores a value, cut to the length DIM gave a string.
+let private storeValue (cell: Cell) value =
+    cell.Value <-
+        match value, cell.MaxLength with
+        | StringValue text, Some length when text.Length > length -> StringValue(text.Substring(0, length))
+        | _ -> value
 
 let private encodeCompositeColorSpec values =
     match values with
@@ -408,27 +473,6 @@ let private printPlingSentinel = "\uE000PRINT_PLING\uE000"
 let private printToSentinel = "\uE000PRINT_TO\uE000"
 let private printNewlineSentinel = "\uE000PRINT_NEWLINE\uE000"
 
-let private formatOutputValue value = asString value
-
-let private formatScreenOutputValue value =
-    match value with
-    | FloatValue f when not (Double.IsNaN f || Double.IsInfinity f) ->
-        let tryFixed decimals =
-            let rounded = Math.Round(f, decimals, MidpointRounding.AwayFromZero)
-            if abs (rounded - f) < 1e-9 then
-                rounded
-                    .ToString($"F{decimals}", CultureInfo.InvariantCulture)
-                    .TrimEnd('0')
-                    .TrimEnd('.')
-                |> Some
-            else
-                None
-
-        [ 0 .. 6 ]
-        |> List.tryPick tryFixed
-        |> Option.defaultValue (f.ToString("G15", CultureInfo.InvariantCulture))
-    | _ -> asString value
-
 let private formatScreenPrintValues values =
     let buffer = Text.StringBuilder()
     let mutable column = 0
@@ -455,7 +499,7 @@ let private formatScreenPrintValues values =
             if targetColumn > column then appendText (System.String(' ', targetColumn - column))
             loop rest
         | value :: rest ->
-            appendText (formatScreenOutputValue value)
+            appendText (asString value)
             loop rest
 
     loop values
@@ -506,57 +550,94 @@ let private requireDynamicCell state name pos =
 let private arrayKey indexes =
     indexes |> List.map string |> String.concat ","
 
-let private tryGetArrayEntries (value: RuntimeValue) =
-    match value with
-    | ArrayValue(_, _, cells) -> Result.Ok cells
-    | _ -> runtimeError InvalidArrayTarget None "Target is not an array."
-
-let private getArrayElementType (value: RuntimeValue) =
-    match value with
-    | ArrayValue(innerType, _, _) -> innerType
-    | _ -> HIR.HirType.Int
-
 let private getArrayDimensions (value: RuntimeValue) =
     match value with
     | ArrayValue(_, dimensions, _) -> dimensions
     | _ -> []
 
-let private getOrCreateArrayEntry (entries: Dictionary<string, Cell>) innerType key =
-    match entries.TryGetValue key with
-    | true, existing -> existing
-    | _ ->
-        let created = { Value = defaultValue innerType None }
-        entries[key] <- created
-        created
+/// What a subscripted name refers to: an array element, or one character or a range of a string's.
+/// A range without a finish goes to the end.
+type private Subscripted =
+    | Element of Cell
+    | Character of Cell * int
+    | Slice of Cell * start: int * finish: int option
 
-let private readStringCharValue sourceValue indexValue =
-    let oneBasedIndex = asInt indexValue
-    let text = asString sourceValue
+/// Finds what name(indexes) refers to. The last bound of a string array is the length of its
+/// elements, so with DIM a$(2,3), a$(1) is a string and a$(1,2) its second character.
+let private subscript (cell: Cell) indexValues pos =
+    let indexes = indexValues |> List.map asInt
+    match cell.Value, indexes with
+    | ArrayValue(innerType, dimensions, entries), _ ->
+        let bounds, textLength =
+            match innerType, List.rev dimensions with
+            | HIR.HirType.String, length :: (_ :: _ as others) -> List.rev others, Some length
+            | _ -> dimensions, None
+        let elementIndexes, character =
+            if textLength.IsSome && indexes.Length = dimensions.Length then
+                List.take bounds.Length indexes, Some(List.last indexes)
+            else
+                indexes, None
+        // An array that has not met its DIM yet has no bounds.
+        if elementIndexes.Length = bounds.Length
+           && List.exists2 (fun index bound -> index < 0 || index > bound) elementIndexes bounds then
+            let indexText = elementIndexes |> List.map string |> String.concat ","
+            runtimeError OutOfRange (Some pos) $"Array index {indexText} is out of range."
+        else
+            let key = arrayKey elementIndexes
+            let entry =
+                match entries.TryGetValue key with
+                | true, existing -> existing
+                | _ ->
+                    let created =
+                        { Value = defaultValue innerType None
+                          MaxLength = textLength |> Option.map RuntimeValues.dimensionedStringLength }
+                    entries[key] <- created
+                    created
+            match character with
+            | Some index -> Result.Ok(Character(entry, index))
+            | None -> Result.Ok(Element entry)
+    | StringValue _, [ index ] -> Result.Ok(Character(cell, index))
+    | _ -> runtimeError InvalidArrayTarget (Some pos) "Target is not an array."
 
-    if oneBasedIndex < 1 || oneBasedIndex > text.Length then
-        StringValue ""
+/// Character 0 of a DIMmed string is its length, and those past its text read as spaces.
+let private readCharacter (cell: Cell) index pos =
+    let text = asString cell.Value
+    if index >= 1 && index <= text.Length then
+        Result.Ok(StringValue(string text[index - 1]))
     else
-        StringValue(string text[oneBasedIndex - 1])
+        match cell.MaxLength with
+        | Some _ when index = 0 -> Result.Ok(IntValue text.Length)
+        | Some length when index < 0 || index > length ->
+            runtimeError OutOfRange (Some pos) $"String index {index} is out of range."
+        | Some _ -> Result.Ok(StringValue " ")
+        | None -> Result.Ok(StringValue "")
 
-let private writeStringCharValue sourceValue indexValue replacementValue =
-    let oneBasedIndex = asInt indexValue
-
-    if oneBasedIndex < 1 then
-        sourceValue
+/// Changes a character of the text. Room that DIM made past the text can be written to, but the
+/// string's length stays as it is.
+let private writeCharacter (cell: Cell) index replacement pos =
+    let text = asString cell.Value
+    if index >= 1 && index <= text.Length then
+        let replacementText = asString replacement
+        let character = if replacementText = "" then ' ' else replacementText[0]
+        cell.Value <- StringValue(text.Substring(0, index - 1) + string character + text.Substring index)
+        Result.Ok()
     else
-        let text = asString sourceValue
-        let replacementText = asString replacementValue
-        let replacementChar = if String.IsNullOrEmpty replacementText then ' ' else replacementText[0]
-        let zeroBasedIndex = oneBasedIndex - 1
-        let bufferLength = max text.Length (zeroBasedIndex + 1)
-        let buffer = Array.create bufferLength ' '
-        text.ToCharArray() |> Array.iteri (fun index ch -> buffer[index] <- ch)
-        buffer[zeroBasedIndex] <- replacementChar
-        StringValue(System.String(buffer))
+        match cell.MaxLength with
+        | Some length when index >= 1 && index <= length -> Result.Ok()
+        | _ -> runtimeError OutOfRange (Some pos) $"String index {index} is out of range."
+
+let private writeSlice (cell: Cell) start finish replacement pos =
+    match RuntimeValues.replaceSlice (asString cell.Value) (Option.toNullable cell.MaxLength) start (Option.toNullable finish) (asString replacement) with
+    | Some text ->
+        cell.Value <- StringValue text
+        Result.Ok()
+    | None ->
+        let range = $"""{start} TO {finish |> Option.map string |> Option.defaultValue ""}"""
+        runtimeError OutOfRange (Some pos) $"String range {range} is out of range."
 
 let private allocateCells (storages: HirStorage list) =
     storages
-    |> List.map (fun storage -> storage.Symbol, { Value = defaultValue storage.Type storage.Dimensions })
+    |> List.map (fun storage -> storage.Symbol, { Value = defaultValue storage.Type storage.Dimensions; MaxLength = None })
     |> Map.ofList
 
 let private updateOutput line state =
@@ -838,61 +919,49 @@ let rec private evalExpr state expr =
         requireCell state symbolId pos
         |> Result.map (fun cell -> cell.Value, state)
     | ReadArrayElem(symbolId, indexes, _, pos) ->
-        requireCell state symbolId pos
-        |> Result.bind (fun cell ->
-            tryGetArrayEntries cell.Value
-            |> Result.bind (fun entries ->
-                evalExprList state indexes
-                |> Result.map (fun (indexValues, nextState) ->
-                    let key = indexValues |> List.map asInt |> arrayKey
-                    let entry = getOrCreateArrayEntry entries (getArrayElementType cell.Value) key
-                    entry.Value, nextState)))
+        requireCell state symbolId pos |> Result.bind (readSubscripted state indexes pos)
     | ReadStringChar(symbolId, index, _, pos) ->
-        requireCell state symbolId pos
-        |> Result.bind (fun cell ->
-            evalExpr state index
-            |> Result.map (fun (indexValue, nextState) ->
-                readStringCharValue cell.Value indexValue, nextState))
+        requireCell state symbolId pos |> Result.bind (readSubscripted state [ index ] pos)
     | DynamicReadVar(name, _, pos) ->
         requireDynamicCell state name pos
         |> Result.map (fun cell -> cell.Value, state)
     | DynamicReadArrayElem(name, indexes, _, pos) ->
-        requireDynamicCell state name pos
-        |> Result.bind (fun cell ->
-            tryGetArrayEntries cell.Value
-            |> Result.bind (fun entries ->
-                evalExprList state indexes
-                |> Result.map (fun (indexValues, nextState) ->
-                    let key = indexValues |> List.map asInt |> arrayKey
-                    let entry = getOrCreateArrayEntry entries (getArrayElementType cell.Value) key
-                    entry.Value, nextState)))
+        requireDynamicCell state name pos |> Result.bind (readSubscripted state indexes pos)
     | DynamicReadStringChar(name, index, _, pos) ->
-        requireDynamicCell state name pos
-        |> Result.bind (fun cell ->
-            evalExpr state index
-            |> Result.map (fun (indexValue, nextState) ->
-                readStringCharValue cell.Value indexValue, nextState))
-    | Unary(op, inner, hirType, _) ->
+        requireDynamicCell state name pos |> Result.bind (readSubscripted state [ index ] pos)
+    | Unary(op, inner, hirType, unaryPos) ->
         evalExpr state inner
-        |> Result.map (fun (value, nextState) ->
-            let result =
-                match op with
-                | Identity
-                | Hash
-                | FollowedBy _ -> value
-                | Negate -> makeNumericValue hirType (-normalizeNumber value)
-                | BitwiseNot | IntegerNot -> IntValue(~~~(asInt value))
-                | UnaryUnknown _ -> value
-            result, nextState)
+        |> Result.bind (fun (value, nextState) ->
+            match op with
+            | Identity
+            | Hash
+            | FollowedBy _
+            | UnaryUnknown _ -> Result.Ok(value, nextState)
+            | Negate -> Result.Ok(makeNumericValue hirType (-normalizeNumber value), nextState)
+            // NOT is 1 for zero and 0 for anything else; ~~ inverts the bits of an integer.
+            | BitwiseNot -> Result.Ok(IntValue(if normalizeNumber value = 0.0 then 1 else 0), nextState)
+            | IntegerNot ->
+                match tryInteger value with
+                | Some number -> Result.Ok(IntValue(~~~number), nextState)
+                | None -> runtimeError Overflow (Some unaryPos) "Overflow: the operand does not fit an integer.")
     | Binary(op, lhs, rhs, hirType, binaryPos) ->
         evalExpr state lhs
         |> Result.bind (fun (leftValue, leftState) ->
             evalExpr leftState rhs
             |> Result.bind (fun (rightValue, rightState) ->
-                // DIV or MOD by zero is SuperBASIC's overflow error, which WHEN ERROR can trap.
-                let byZero = (op = IntegerDivide || op = Modulo) && asInt rightValue = 0
                 let compareNumbers cmp = if cmp (normalizeNumber leftValue) (normalizeNumber rightValue) then IntValue 1 else IntValue 0
-                let compareStrings cmp = if cmp (asString leftValue) (asString rightValue) then IntValue 1 else IntValue 0
+                let compareStrings (cmp: int -> int -> bool) =
+                    IntValue(if cmp (RuntimeValues.compareStrings false (asString leftValue) (asString rightValue)) 0 then 1 else 0)
+                // AND, OR and XOR are logical: any number but 0 is true, and the result is 1 or 0.
+                let logical combine =
+                    IntValue(if combine (normalizeNumber leftValue <> 0.0) (normalizeNumber rightValue <> 0.0) then 1 else 0)
+                // DIV, MOD, && and the like round their operands to integers. Dividing by zero, or an
+                // operand that does not fit, is SuperBASIC's overflow error, which WHEN ERROR can trap.
+                let integers operation =
+                    match tryInteger leftValue, tryInteger rightValue with
+                    | Some left, Some right when right <> 0 || (op <> IntegerDivide && op <> Modulo) ->
+                        makeNumericValue HIR.HirType.Int (float (operation left right: int))
+                    | _ -> FloatValue Double.NaN
                 let result =
                     match op with
                     | Add -> makeNumericValue hirType (normalizeNumber leftValue + normalizeNumber rightValue)
@@ -901,13 +970,14 @@ let rec private evalExpr state expr =
                     | Divide -> FloatValue (normalizeNumber leftValue / normalizeNumber rightValue)
                     | Power -> FloatValue (Math.Pow(normalizeNumber leftValue, normalizeNumber rightValue))
                     | Concat -> StringValue (asString leftValue + asString rightValue)
-                    | IntegerDivide when byZero -> IntValue 0
-                    | Modulo when byZero -> IntValue 0
-                    | IntegerDivide -> IntValue (asInt leftValue / asInt rightValue)
-                    | Modulo -> IntValue (asInt leftValue % asInt rightValue)
-                    | BitwiseAnd | IntegerAnd -> IntValue (asInt leftValue &&& asInt rightValue)
-                    | BitwiseOr | IntegerOr -> IntValue (asInt leftValue ||| asInt rightValue)
-                    | BitwiseXor | IntegerXor -> IntValue (asInt leftValue ^^^ asInt rightValue)
+                    | IntegerDivide -> integers RuntimeValues.floorDivide
+                    | Modulo -> integers RuntimeValues.floorModulo
+                    | BitwiseAnd -> logical (&&)
+                    | BitwiseOr -> logical (||)
+                    | BitwiseXor -> logical (<>)
+                    | IntegerAnd -> integers (&&&)
+                    | IntegerOr -> integers (|||)
+                    | IntegerXor -> integers (^^^)
                     | Equal ->
                         match leftValue, rightValue with
                         | StringValue _, _
@@ -916,7 +986,8 @@ let rec private evalExpr state expr =
                     | AlmostEqual ->
                         match leftValue, rightValue with
                         | StringValue _, _
-                        | _, StringValue _ -> compareStrings RuntimeValues.almostEqualStrings
+                        | _, StringValue _ ->
+                            IntValue(if RuntimeValues.almostEqualStrings (asString leftValue) (asString rightValue) then 1 else 0)
                         | IntValue _, IntValue _ -> compareNumbers (=)
                         | _ -> compareNumbers RuntimeValues.almostEqualFloats
                     | NotEqual ->
@@ -946,10 +1017,12 @@ let rec private evalExpr state expr =
                         | _ -> compareNumbers (>=)
                     | SliceRange -> rightValue
                     | Instr ->
-                        IntValue((asString rightValue).IndexOf(asString leftValue, StringComparison.Ordinal) + 1)
+                        IntValue(RuntimeValues.findString (asString leftValue) (asString rightValue))
                     | BinaryUnknown _ -> IntValue 0
-                if byZero then runtimeError Overflow (Some binaryPos) "Overflow: DIV or MOD by zero."
-                else Result.Ok(result, rightState)))
+                match result with
+                | FloatValue number when not (Double.IsFinite number) ->
+                    runtimeError Overflow (Some binaryPos) "Overflow: a division by zero, or a value out of range."
+                | _ -> Result.Ok(result, rightState)))
     | CallFunc(symbolId, args, hirType, pos) ->
         match state.Program.Routines |> List.tryFind (fun (routine: HirRoutine) -> routine.Symbol = symbolId) with
         | Some routine ->
@@ -957,6 +1030,16 @@ let rec private evalExpr state expr =
         | None ->
             let valueArgs = args |> List.choose (function | ValueArg expr -> Some expr | RefArg _ -> None)
             evalBuiltInFunction state symbolId valueArgs hirType pos
+
+and private readSubscripted state indexes pos cell =
+    evalExprList state indexes
+    |> Result.bind (fun (indexValues, nextState) ->
+        subscript cell indexValues pos
+        |> Result.bind (function
+            | Element entry -> Result.Ok(entry.Value, nextState)
+            | Character(text, index) -> readCharacter text index pos |> Result.map (fun value -> value, nextState)
+            // Lowering turns a slice that is read into calls of LEFT$, RIGHT$ and MID$.
+            | Slice _ -> runtimeError InvalidArrayTarget (Some pos) "A string slice cannot be read here."))
 
 and private evalExprList state exprs =
     let folder acc expr =
@@ -1049,6 +1132,9 @@ and private evalBuiltInFunction state symbolId argExprs hirType pos =
                 allowRangePair
                 (values |> List.map toRuntimeBuiltInValue)
             |> function
+                // SQRT(-1), LN(0) and the like.
+                | Result.Ok(Numeric(FloatNumber number)) when not (Double.IsFinite number) ->
+                    runtimeError Overflow (Some pos) $"Overflow: '{name}' has no value for this argument."
                 | Result.Ok value -> Result.Ok(fromRuntimeBuiltInValue value, nextState)
                 | Result.Error(ArityMismatch message) -> runtimeError BuiltInArityMismatch (Some pos) message
                 | Result.Error(UnsupportedArguments message) -> runtimeError BuiltInUnsupportedArguments (Some pos) message
@@ -1102,60 +1188,119 @@ and private reportErrorToChannel resolvedChannel errorInfo state pos =
     writeOutputToChannel resolvedChannel (formatReportedError errorInfo) state pos
     |> Result.bind (fun finalState -> advanceScreenLine resolvedChannel finalState pos)
 
-and private resolveTargetCell state target =
+and private resolveTarget state target =
+    let subscripted indexes pos cell =
+        match List.tryLast indexes with
+        | Some(Binary(SliceRange, start, finish, _, _)) ->
+            let elementIndexes = List.take (indexes.Length - 1) indexes
+            evalExprList state (elementIndexes @ [ start; finish ])
+            |> Result.bind (fun (values, nextState) ->
+                let bound expr value = match expr with Missing _ -> None | _ -> Some(asInt value)
+                let start = bound start values[elementIndexes.Length] |> Option.defaultValue 1
+                let finish = bound finish (List.last values)
+                if elementIndexes.IsEmpty then
+                    Result.Ok(Slice(cell, start, finish), nextState)
+                else
+                    subscript cell (List.take elementIndexes.Length values) pos
+                    |> Result.bind (function
+                        | Element text -> Result.Ok(Slice(text, start, finish), nextState)
+                        | _ -> runtimeError InvalidArrayTarget (Some pos) "Only a string can be sliced."))
+        | _ ->
+            evalExprList state indexes
+            |> Result.bind (fun (indexValues, nextState) ->
+                subscript cell indexValues pos |> Result.map (fun found -> found, nextState))
     match target with
-    | WriteVar(symbolId, _, pos) ->
-        requireCell state symbolId pos
-        |> Result.map (fun cell -> cell, state)
-    | WriteArrayElem(symbolId, indexes, _, pos) ->
-        requireCell state symbolId pos
-        |> Result.bind (fun cell ->
-            tryGetArrayEntries cell.Value
-            |> Result.bind (fun entries ->
-                evalExprList state indexes
-                |> Result.map (fun (indexValues, nextState) ->
-                    let key = indexValues |> List.map asInt |> arrayKey
-                    let entry = getOrCreateArrayEntry entries (getArrayElementType cell.Value) key
-                    entry, nextState)))
-    | DynamicWriteVar(name, _, pos) ->
-        requireDynamicCell state name pos
-        |> Result.map (fun cell -> cell, state)
-    | DynamicWriteArrayElem(name, indexes, _, pos) ->
-        requireDynamicCell state name pos
-        |> Result.bind (fun cell ->
-            tryGetArrayEntries cell.Value
-            |> Result.bind (fun entries ->
-                evalExprList state indexes
-                |> Result.map (fun (indexValues, nextState) ->
-                    let key = indexValues |> List.map asInt |> arrayKey
-                    let entry = getOrCreateArrayEntry entries (getArrayElementType cell.Value) key
-                    entry, nextState)))
-    | WriteStringChar(_, _, _, pos)
-    | DynamicWriteStringChar(_, _, _, pos) ->
-        runtimeError InvalidReferenceActual (Some pos) "String character targets cannot be used as by-reference storage locations."
+    | WriteVar(symbolId, _, pos) -> requireCell state symbolId pos |> Result.map (fun cell -> Element cell, state)
+    | DynamicWriteVar(name, _, pos) -> requireDynamicCell state name pos |> Result.map (fun cell -> Element cell, state)
+    | WriteArrayElem(symbolId, indexes, _, pos) -> requireCell state symbolId pos |> Result.bind (subscripted indexes pos)
+    | WriteStringChar(symbolId, index, _, pos) -> requireCell state symbolId pos |> Result.bind (subscripted [ index ] pos)
+    | DynamicWriteArrayElem(name, indexes, _, pos) -> requireDynamicCell state name pos |> Result.bind (subscripted indexes pos)
+    | DynamicWriteStringChar(name, index, _, pos) -> requireDynamicCell state name pos |> Result.bind (subscripted [ index ] pos)
+
+and private resolveTargetCell state target =
+    resolveTarget state target
+    |> Result.bind (function
+        | Element cell, nextState -> Result.Ok(cell, nextState)
+        | (Character _ | Slice _), _ ->
+            runtimeError
+                InvalidReferenceActual
+                (Some(targetPosition target))
+                "String character targets cannot be used as by-reference storage locations.")
 
 and private writeTarget state target value =
-    let coercedValue = coerceAssignmentValue (targetType target) value
-    match target with
-    | WriteStringChar(symbolId, index, _, pos) ->
-        requireCell state symbolId pos
-        |> Result.bind (fun cell ->
-            evalExpr state index
-            |> Result.map (fun (indexValue, nextState) ->
-                cell.Value <- writeStringCharValue cell.Value indexValue coercedValue
-                nextState))
-    | DynamicWriteStringChar(name, index, _, pos) ->
-        requireDynamicCell state name pos
-        |> Result.bind (fun cell ->
-            evalExpr state index
-            |> Result.map (fun (indexValue, nextState) ->
-                cell.Value <- writeStringCharValue cell.Value indexValue coercedValue
-                nextState))
-    | _ ->
-        resolveTargetCell state target
-        |> Result.map (fun (cell, nextState) ->
-            cell.Value <- coercedValue
-            nextState)
+    let pos = targetPosition target
+    coerceAssignmentValue (targetType target) pos value
+    |> Result.bind (fun coercedValue ->
+        resolveTarget state target
+        |> Result.bind (function
+            | Element cell, nextState ->
+                storeValue cell coercedValue
+                Result.Ok nextState
+            | Character(cell, index), nextState ->
+                writeCharacter cell index coercedValue pos |> Result.map (fun () -> nextState)
+            | Slice(cell, start, finish), nextState ->
+                writeSlice cell start finish coercedValue pos |> Result.map (fun () -> nextState)))
+
+/// Runs a loop's body until advance, called after each pass, says there is no other, or the body
+/// leaves the loop.
+and private runLoop resolveLine gosubStack state loopId body (advance: unit -> bool) =
+    let mutable current = state
+    let mutable result = None
+    while result.IsNone do
+        match executeBlock resolveLine current body 0 gosubStack (fun state _ -> Result.Ok(Continue, state)) with
+        | Result.Ok(ExitLoop exited, bodyState) when exited = loopId -> result <- Some(Result.Ok(Continue, bodyState))
+        | Result.Ok(NextLoop other, _) as outcome when other <> loopId -> result <- Some outcome
+        | Result.Ok((Continue | NextLoop _), bodyState) ->
+            current <- bodyState
+            if not (advance ()) then result <- Some(Result.Ok(Continue, bodyState))
+        | outcome -> result <- Some outcome
+    result.Value
+
+/// Runs FOR over its values and ranges, all of which are evaluated before the first pass.
+and private executeFor resolveLine gosubStack state loopId symbolId items body pos =
+    evalExprList state (items |> List.collect forItemExprs)
+    |> Result.bind (fun (values, nextState) ->
+        requireCell nextState symbolId pos
+        |> Result.map (fun cell -> cell, List.map normalizeNumber values, nextState))
+    |> Result.bind (fun (cell, values, nextState) ->
+        // The loop variable is a float, unless its name ends in %.
+        let isInteger = (symbolName nextState symbolId).EndsWith '%'
+        let setVariable value =
+            cell.Value <- if isInteger then IntValue(int (RuntimeValues.roundToInteger value)) else FloatValue value
+        let remaining = ref (items, values)
+        // The end and step of the range that the current pass is in, if it is in one.
+        let range = ref None
+
+        // A range with no pass still sets the variable to its start.
+        let rec startNextItem () =
+            match remaining.Value with
+            | ForValue _ :: otherItems, value :: otherValues ->
+                remaining.Value <- otherItems, otherValues
+                range.Value <- None
+                setVariable value
+                true
+            | ForRange _ :: otherItems, start :: finish :: step :: otherValues ->
+                remaining.Value <- otherItems, otherValues
+                range.Value <- Some(finish, step)
+                setVariable start
+                RuntimeValues.forLoopCovers start finish step || startNextItem ()
+            | _ -> false
+
+        // The next pass of a range steps on from the variable, which the body may have changed.
+        // After the last pass the variable keeps the value it had there.
+        let advance () =
+            let next =
+                match range.Value with
+                | Some(finish, step) -> RuntimeValues.nextForValue (normalizeNumber cell.Value) finish step
+                | None -> nan
+            if Double.IsNaN next then
+                startNextItem ()
+            else
+                setVariable next
+                true
+
+        if startNextItem () then runLoop resolveLine gosubStack nextState loopId body advance
+        else Result.Ok(Continue, nextState))
 
 and private callRoutine state (routine: HirRoutine) args pos =
     let bindCallArg currentState parameter arg =
@@ -1166,12 +1311,13 @@ and private callRoutine state (routine: HirRoutine) args pos =
             |> Result.map (fun (cell, nextState) -> (parameter.Storage.Symbol, cell), nextState)
         // An omitted argument (PROC a,,b) leaves the formal at its type's empty value.
         | _, ValueArg(Missing _) ->
-            Result.Ok((parameter.Storage.Symbol, { Value = defaultValue parameter.Storage.Type parameter.Storage.Dimensions }), currentState)
+            let empty = { Value = defaultValue parameter.Storage.Type parameter.Storage.Dimensions; MaxLength = None }
+            Result.Ok((parameter.Storage.Symbol, empty), currentState)
         | ReferenceBinding, ValueArg _ ->
             runtimeError InvalidReferenceActual (Some parameter.Storage.Position) $"Parameter '{parameter.Storage.Name}' requires a writable argument."
         | FlexibleBinding, ValueArg expr ->
             evalExpr currentState expr
-            |> Result.map (fun (value, nextState) -> (parameter.Storage.Symbol, { Value = value }), nextState)
+            |> Result.map (fun (value, nextState) -> (parameter.Storage.Symbol, { Value = value; MaxLength = None }), nextState)
 
     let parameterCellsResult =
         ((Result.Ok([], state), List.zip routine.Parameters args)
@@ -1208,6 +1354,9 @@ and private callRoutine state (routine: HirRoutine) args pos =
             | TransferredContinue, Some _ -> Result.Ok(IntValue 0, finalState)
             | TransferredContinue, None -> Result.Ok(IntValue 0, finalState)
             | JumpToLine lineNumber, _ when routine.EndLineNumber = Some lineNumber -> Result.Ok(IntValue 0, finalState)
+            // RETRY resumes after a RETRY_HERE that ran in a caller. An exception carries it out
+            // of the expression or statement that called this routine.
+            | ResumeAt point, _ -> raise (RetryUnwind(point, finalState))
             | StopExecution diagnostic, _ ->
                 let detail = diagnostic |> Option.map (fun message -> " " + message) |> Option.defaultValue ""
                 runtimeError EscapedStop (Some pos) ($"STOP escaped from routine '{routine.Name}'." + detail)
@@ -1251,17 +1400,10 @@ and private executeBuiltInCall state kind channel args targets pos =
                     Result.Ok stateAfterChannel
                 else
                     let promptText =
-                        let promptFormatter =
-                            if isScreenLikeOutputChannel resolvedChannel stateAfterChannel then
-                                formatScreenOutputValue
-                            else
-                                formatOutputValue
-
                         // Prompts are laid out by the PRINT markers among them (AstToHir.lowerInputArgs);
-                        // other prompts that meet are separated by a space, as before.
+                        // prompts that meet, after ';', are written one after the other.
                         let text = Text.StringBuilder()
                         let mutable column = 0
-                        let mutable separate = false
                         let append (piece: string) =
                             text.Append(piece) |> ignore
                             column <- column + piece.Length
@@ -1271,29 +1413,23 @@ and private executeBuiltInCall state kind channel args targets pos =
                             | Literal(ConstString marker, _, _) :: rest when marker = printContinueSentinel -> layOut rest
                             | Literal(ConstString marker, _, _) :: rest when marker = printCommaSentinel ->
                                 append (System.String(' ', max 1 (((column / 8) + 1) * 8 - column)))
-                                separate <- false
                                 layOut rest
                             | Literal(ConstString marker, _, _) :: rest when marker = printPlingSentinel ->
                                 if column > 0 then append " "
-                                separate <- false
                                 layOut rest
                             | Literal(ConstString marker, _, _) :: rest when marker = printNewlineSentinel ->
                                 text.Append('\n') |> ignore
                                 column <- 0
-                                separate <- false
                                 layOut rest
                             | Literal(ConstString marker, _, _) :: target :: rest when marker = printToSentinel ->
                                 match evalExpr stateAfterChannel target with
                                 | Result.Ok(value, _) when asInt value > column -> append (System.String(' ', asInt value - column))
                                 | _ -> ()
-                                separate <- false
                                 layOut rest
                             | expr :: rest ->
-                                if separate then append " "
                                 match evalExpr stateAfterChannel expr with
-                                | Result.Ok(value, _) -> append (promptFormatter value)
+                                | Result.Ok(value, _) -> append (asString value)
                                 | Result.Error _ -> ()
-                                separate <- true
                                 layOut rest
                         layOut args
                         text.ToString()
@@ -2316,80 +2452,10 @@ and private executeStmt resolveLine gosubStack state stmt =
                 | Some block -> runBranch block
                 | None -> Result.Ok(Continue, nextState))
     | For(loopId, symbolId, startExpr, endExpr, stepExpr, body, pos) ->
-        evalExprList state [ startExpr; endExpr; stepExpr ]
-        |> Result.bind (fun (values, nextState) ->
-            match values with
-            | [ startValue; endValue; stepValue ] ->
-                requireCell nextState symbolId pos
-                |> Result.bind (fun cell ->
-                    let rec iterate currentState currentValue =
-                        cell.Value <- IntValue currentValue
-                        let step = asInt stepValue
-                        let shouldContinue =
-                            if step >= 0 then currentValue <= asInt endValue
-                            else currentValue >= asInt endValue
-                        if not shouldContinue then
-                            Result.Ok(Continue, currentState)
-                        else
-                            executeBlock resolveLine currentState body 0 gosubStack (fun state _ -> Result.Ok(Continue, state))
-                            |> Result.bind (fun (flow, bodyState) ->
-                                match flow with
-                                | Continue -> iterate bodyState (currentValue + step)
-                                | NextLoop flowId when flowId = loopId -> iterate bodyState (currentValue + step)
-                                | ExitLoop flowId when flowId = loopId -> Result.Ok(Continue, bodyState)
-                                | _ -> Result.Ok(flow, bodyState))
-                    iterate nextState (asInt startValue))
-            | _ -> runtimeError InvalidForBounds (Some pos) "FOR requires start, end, and step values.")
+        executeFor resolveLine gosubStack state loopId symbolId [ ForRange(startExpr, endExpr, stepExpr) ] body pos
     | ForSequence(loopId, symbolId, items, body, pos) ->
-        // Every value of the list is evaluated before the first iteration.
-        evalExprList state (items |> List.collect forItemExprs)
-        |> Result.bind (fun (values, nextState) ->
-            let rec regroup (items: HirForItem list) values =
-                match items, values with
-                | [], _ -> []
-                | ForValue _ :: rest, value :: tail -> Choice1Of2 value :: regroup rest tail
-                | ForRange _ :: rest, start :: finish :: step :: tail -> Choice2Of2(asInt start, asInt finish, asInt step) :: regroup rest tail
-                | _ -> []
-            let grouped = regroup items values
-
-            if grouped.Length <> items.Length then
-                runtimeError InvalidForBounds (Some pos) "FOR sequence requires discrete values, range bounds, and step values."
-            else
-                requireCell nextState symbolId pos
-                |> Result.bind (fun cell ->
-                    let executeCurrent currentState currentValue =
-                        cell.Value <- currentValue
-                        executeBlock resolveLine currentState body 0 gosubStack (fun state _ -> Result.Ok(Continue, state))
-
-                    // The values still to come: those of the remaining items, from the current one's next.
-                    let rec iterate remaining currentState =
-                        let following value rest =
-                            executeCurrent currentState value
-                            |> Result.bind (fun (flow, bodyState) ->
-                                match flow with
-                                | Continue -> iterate rest bodyState
-                                | NextLoop flowId when flowId = loopId -> iterate rest bodyState
-                                | ExitLoop flowId when flowId = loopId -> Result.Ok(Continue, bodyState)
-                                | _ -> Result.Ok(flow, bodyState))
-                        match remaining with
-                        | [] -> Result.Ok(Continue, currentState)
-                        | Choice1Of2 value :: rest -> following (IntValue(asInt value)) rest
-                        | Choice2Of2(current, finish, step) :: rest ->
-                            let inRange = if step >= 0 then current <= finish else current >= finish
-                            if inRange then following (IntValue current) (Choice2Of2(current + step, finish, step) :: rest)
-                            else iterate rest currentState
-
-                    iterate grouped nextState))
-    | Repeat(loopId, _, body, _) ->
-        let rec iterate currentState =
-            executeBlock resolveLine currentState body 0 gosubStack (fun state _ -> Result.Ok(Continue, state))
-            |> Result.bind (fun (flow, nextState) ->
-                match flow with
-                | Continue -> iterate nextState
-                | NextLoop flowId when flowId = loopId -> iterate nextState
-                | ExitLoop flowId when flowId = loopId -> Result.Ok(Continue, nextState)
-                | _ -> Result.Ok(flow, nextState))
-        iterate state
+        executeFor resolveLine gosubStack state loopId symbolId items body pos
+    | Repeat(loopId, _, body, _) -> runLoop resolveLine gosubStack state loopId body (fun () -> true)
     | Exit(loopId, _) -> Result.Ok(ExitLoop loopId, state)
     | Next(loopId, _) -> Result.Ok(NextLoop loopId, state)
     | Goto(target, pos) ->
@@ -2448,8 +2514,22 @@ and private executeStmt resolveLine gosubStack state stmt =
                 | None -> runtimeError ReadPastData (Some pos) "READ moved past the end of DATA."
         assign state targets
     | Remark _ -> Result.Ok(Continue, state)
-    // Storage is sized from the constant bounds at startup; DIM itself does nothing here.
-    | Dim _ -> Result.Ok(Continue, state)
+    // DIM empties the array or string and gives it its size, every time it runs.
+    | Dim(symbolId, bounds, pos) ->
+        evalExprList state bounds
+        |> Result.bind (fun (values, nextState) ->
+            let sizes = values |> List.map asInt
+            if sizes |> List.exists (fun size -> size < 0) then
+                runtimeError OutOfRange (Some pos) "A DIM size cannot be negative."
+            else
+                match lookupCell nextState symbolId with
+                | Some({ Value = ArrayValue(innerType, _, _) } as cell) ->
+                    cell.Value <- ArrayValue(innerType, sizes, Dictionary<string, Cell>())
+                | Some({ Value = StringValue _ } as cell) ->
+                    cell.Value <- StringValue ""
+                    cell.MaxLength <- Some(RuntimeValues.dimensionedStringLength (List.last sizes))
+                | _ -> ()
+                Result.Ok(Continue, nextState))
 
 and private findNextLineNumber block pc inheritedNextLine =
     block
@@ -2469,27 +2549,31 @@ and private handleRuntimeError resolveLine block pc gosubStack state (error: Run
         executeBlock resolveLine handlerState handler 0 gosubStack (fun currentState _ -> Result.Ok(Continue, currentState))
         |> Result.map (fun (flow, finalState) -> flow, { finalState with InErrorHandler = false })
 
-    let resume flow resumedState =
+    // RETRY and CONTINUE resume in this block's run, which then carries on as before: a loop
+    // whose body failed goes on to its next pass.
+    let inThisBlock resumedState statement =
+        { ResumeBlock = block
+          ResumePc = statement
+          ResumeGosubStack = gosubStack
+          ResumeFrames = resumedState.Frames }
+
+    // retryPoint is the handler's retry point (the state's RetryPoint or LevelOneRetryPoint).
+    let resume retryPoint flow resumedState =
         match flow with
         | RetryError lineOpt ->
             match lineOpt with
             | Some lineNumber -> Result.Ok(JumpToLine lineNumber, resumedState)
             | None ->
-                executeBlock resolveLine resumedState block pc gosubStack (fun currentState _ -> Result.Ok(Continue, currentState))
-                |> Result.map (fun (nestedFlow, nestedState) ->
-                    match nestedFlow with
-                    | Continue -> TransferredContinue, nestedState
-                    | _ -> nestedFlow, nestedState)
+                // After RETRY_HERE, as in Turbo (lib537 retry); without one, the statement that
+                // failed runs again, as in SuperBASIC.
+                let point = retryPoint resumedState |> Option.defaultValue (inThisBlock resumedState pc)
+                Result.Ok(ResumeAt point, resumedState)
         | ContinueError lineOpt ->
             match lineOpt with
             | Some lineNumber -> Result.Ok(JumpToLine lineNumber, resumedState)
-            | None ->
-                executeBlock resolveLine resumedState block (pc + 1) gosubStack (fun currentState _ -> Result.Ok(Continue, currentState))
-                |> Result.map (fun (nestedFlow, nestedState) ->
-                    match nestedFlow with
-                    | Continue -> TransferredContinue, nestedState
-                    | _ -> nestedFlow, nestedState)
+            | None -> Result.Ok(ResumeAt(inThisBlock resumedState (pc + 1)), resumedState)
         | StopExecution diagnostic -> Result.Ok(StopExecution diagnostic, resumedState)
+        | ResumeAt _
         | JumpToLine _
         | GosubToLine _
         | ReturnFromRoutine _
@@ -2504,8 +2588,11 @@ and private handleRuntimeError resolveLine block pc gosubStack state (error: Run
 
     let levelZero (error: RuntimeError) state =
         match state.ActiveErrorHandler with
-        | Some handler -> runHandler handler error state |> Result.bind (fun (flow, resumedState) -> resume flow resumedState)
+        | Some handler ->
+            runHandler handler error state
+            |> Result.bind (fun (flow, resumedState) -> resume (fun state -> state.RetryPoint) flow resumedState)
         | None -> Result.Error error
+    let resumeLevelOne = resume (fun state -> state.LevelOneRetryPoint)
 
     if state.InErrorHandler then
         Result.Error error
@@ -2516,9 +2603,9 @@ and private handleRuntimeError resolveLine block pc gosubStack state (error: Run
             // to the WHEN ERROR (level 0) handler: at END WHEN, at CONTINUE, or when the
             // handler itself fails, when that error passes instead.
             match runHandler handler error state with
-            | Result.Ok((RetryError _ | StopExecution _) as flow, resumedState) -> resume flow resumedState
+            | Result.Ok((RetryError _ | StopExecution _) as flow, resumedState) -> resumeLevelOne flow resumedState
             | Result.Ok((Continue | TransferredContinue | ContinueError _), resumedState) -> levelZero error resumedState
-            | Result.Ok(flow, resumedState) -> resume flow resumedState
+            | Result.Ok(flow, resumedState) -> resumeLevelOne flow resumedState
             | Result.Error handlerError -> levelZero handlerError state
         | None -> levelZero error state
 
@@ -2596,6 +2683,14 @@ and private executeInlineBlock resolveLine state block pc gosubStack kContinue =
 
     while not finished do
         match executeBlockCore resolveLine pending.State pending.Block pending.Pc pending.GosubStack pending.KContinue with
+        | Completed(Result.Ok(ResumeAt point, resumedState))
+            when LanguagePrimitives.PhysicalEquality point.ResumeBlock pending.Block
+                 && LanguagePrimitives.PhysicalEquality point.ResumeFrames resumedState.Frames ->
+            pending <-
+                { pending with
+                    State = resumedState
+                    Pc = point.ResumePc
+                    GosubStack = point.ResumeGosubStack }
         | Completed completedResult ->
             result <- completedResult
             finished <- true
@@ -2634,8 +2729,33 @@ and private executeBlockCore resolveLine state block pc gosubStack kContinue =
                       KContinue = kContinue }
             | _ -> Completed(Result.Ok(flow, nextState))
 
+        let stepOutcome =
+            match currentStmt with
+            // Turbo's RETRY_HERE directive (P 17042, 23370) sets where RETRY resumes: here, after it.
+            | BuiltInCall(NamedBuiltIn name, _, args, pos) when String.Equals(name, "RETRY_HERE", StringComparison.OrdinalIgnoreCase) ->
+                let here =
+                    { ResumeBlock = block
+                      ResumePc = pc + 1
+                      ResumeGosubStack = gosubStack
+                      ResumeFrames = stateAtStmt.Frames }
+                match args with
+                | [] -> Result.Ok(Continue, { stateAtStmt with RetryPoint = Some here; LevelOneRetryPoint = Some here })
+                | [ levelExpr ] ->
+                    evalExpr stateAtStmt levelExpr
+                    |> Result.bind (fun (level, nextState) ->
+                        match asInt level with
+                        | 0 -> Result.Ok(Continue, { nextState with RetryPoint = Some here })
+                        | 1 -> Result.Ok(Continue, { nextState with LevelOneRetryPoint = Some here })
+                        | _ -> runtimeError BuiltInUnsupportedArguments (Some pos) "RETRY_HERE takes no argument, or 0 or 1.")
+                | _ -> runtimeError BuiltInArityMismatch (Some pos) "RETRY_HERE takes no argument, or 0 or 1."
+            | _ ->
+                try
+                    executeStmt resolveLine gosubStack stateAtStmt currentStmt
+                with :? RetryUnwind as unwind ->
+                    Result.Ok(ResumeAt unwind.Point, unwind.StateAfterRoutine)
+
         let stepResult =
-            match executeStmt resolveLine gosubStack stateAtStmt currentStmt with
+            match stepOutcome with
             | Result.Ok result -> Result.Ok result
             | Result.Error error -> handleRuntimeError resolveLine block pc gosubStack stateAtStmt error
 
@@ -2721,6 +2841,11 @@ let rec private executeTopLevelProgram state startLine =
         | BareReturn -> runtimeError EscapedReturn None "Return escaped the top-level program."
         | RetryError _
         | ContinueError _ -> runtimeError EscapedLoopControl None "Error control escaped the top-level program."
+        | ResumeAt _ ->
+            runtimeError
+                RetryPointNotFound
+                None
+                "RETRY_HERE point not found: RETRY resumes in a block or routine that has finished."
         | JumpToLine lineNumber -> runtimeError MissingGotoTarget None $"GOTO target line {lineNumber} does not exist."
         | GosubToLine lineNumber -> runtimeError MissingGosubTarget None $"GOSUB target line {lineNumber} does not exist."
         | ExitLoop _
@@ -2747,6 +2872,8 @@ let interpretProgramWithOptions options (program: HirProgram) =
           ActiveLevelOneHandler = None
           LastError = None
           InErrorHandler = false
+          RetryPoint = None
+          LevelOneRetryPoint = None
           ClockOffsetSeconds = 0L
           RandomSource = options.Random
           ExecutionGovernor = executionGovernor

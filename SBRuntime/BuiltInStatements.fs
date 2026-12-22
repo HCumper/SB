@@ -23,9 +23,10 @@ module BuiltInStatements =
         let lastBreak = max (text.LastIndexOf '\n') (text.LastIndexOf '\r')
         if lastBreak < 0 then column + text.Length else text.Length - lastBreak - 1
 
+    /// PRINT's items laid out by the separator markers among them. Items that meet, after ';',
+    /// are written one after the other, as on the QL: PRINT "k";1 writes k1.
     let formatPrintLineAt initialColumn values =
         let builder = Text.StringBuilder()
-        let mutable suppressSeparator = false
         let mutable column = initialColumn
 
         let appendSpaces count =
@@ -34,40 +35,29 @@ module BuiltInStatements =
                 column <- column + count
 
         let appendText (text: string) =
-            if builder.Length > 0 && not suppressSeparator then
-                appendSpaces 1
             builder.Append(text) |> ignore
             column <- printColumnAfter column text
-            suppressSeparator <- false
-
-        let advanceToNextPrintZone () =
-            appendSpaces (printZoneWidth - column % printZoneWidth)
-            suppressSeparator <- true
 
         let rec loop remaining =
             match remaining with
             | [] -> ()
             | Text sentinel :: rest when sentinel = printContinueSentinel ->
-                suppressSeparator <- true
                 loop rest
             | Text sentinel :: rest when sentinel = printCommaSentinel ->
-                advanceToNextPrintZone ()
+                appendSpaces (printZoneWidth - column % printZoneWidth)
                 loop rest
             | Text sentinel :: rest when sentinel = printNewlineSentinel ->
                 builder.Append('\n') |> ignore
                 column <- 0
-                suppressSeparator <- true
                 loop rest
             | Text sentinel :: rest when sentinel = printPlingSentinel ->
                 // '!': one space between items, none at the start of the line.
                 if column > 0 && (builder.Length = 0 || builder[builder.Length - 1] <> ' ') then appendSpaces 1
-                suppressSeparator <- true
                 loop rest
             | Text sentinel :: target :: rest when sentinel = printToSentinel ->
                 // 'TO n': pad to column n (0-based).
                 let targetColumn = RuntimeValues.toInt target
                 if targetColumn > column then appendSpaces (targetColumn - column)
-                suppressSeparator <- true
                 loop rest
             | value :: rest ->
                 appendText (RuntimeValues.formatOutputValue value)

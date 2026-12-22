@@ -140,10 +140,12 @@ module BuiltInFunctions =
                 else RuntimeValues.ofInt 0)
         | "EXP" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (Math.Exp(RuntimeValues.normalizeNumber value)))
         | "FILL$" ->
-            twoArgs (fun source count ->
-                let text = RuntimeValues.toText source
-                let repeats = max 0 (RuntimeValues.toInt count)
-                Text(String.replicate repeats text))
+            match args with
+            | [ source; length ] ->
+                match RuntimeValues.fillString (RuntimeValues.toText source) (RuntimeValues.toInt length) with
+                | Some text -> Result.Ok(Text text)
+                | None -> Result.Error(UnsupportedArguments "FILL$ needs a string that is not empty and a length of 0 or more.")
+            | _ -> Result.Error(ArityMismatch $"Built-in function '{name}' expects two arguments.")
         | "GETENV$" ->
             oneArg (fun value ->
                 let name = RuntimeValues.toText value
@@ -164,10 +166,7 @@ module BuiltInFunctions =
                 else RuntimeValues.ofInt (keyRowState row))
         | "INSTR" ->
             twoArgs (fun needle haystack ->
-                let needleText = RuntimeValues.toText needle
-                let haystackText = RuntimeValues.toText haystack
-                let index = haystackText.IndexOf(needleText, StringComparison.Ordinal)
-                RuntimeValues.ofInt(if index >= 0 then index + 1 else 0))
+                RuntimeValues.ofInt (RuntimeValues.findString (RuntimeValues.toText needle) (RuntimeValues.toText haystack)))
         | "LEN" ->
             oneArg (fun value ->
                 RuntimeValues.ofInt (RuntimeValues.toText value).Length)

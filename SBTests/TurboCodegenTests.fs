@@ -456,6 +456,24 @@ let ``maximum configured CPU stack falls back instead of overrunning its limit``
     Assert.That(after.Code, Is.EqualTo(box before.Code))
     Assert.That(after.Dataspace, Is.EqualTo(before.Dataspace))
 
+// Turbo's library moves a float range's end by a rounding amount it never sets, so the end of a
+// range that follows another can become the last value of the one before (correctedLibrary).
+[<TestCase(false)>]
+[<TestCase(true)>]
+let ``the corrected library ends a float FOR range where the original runs on`` (native: bool) =
+    let items = irOf "10 FOR i=20 TO 60 STEP 8,20 TO 16 STEP -1\n20 PRINT i;\" \";\n30 END FOR i\n40 PRINT\n50 STOP" |> decode |> Result.defaultWith failwith
+    let position opcode = items |> List.findIndex (function Instruction(found, _, _) -> found = opcode | _ -> false)
+    let first, last = position 377, position 378
+    let ir =
+        if native then items[.. first - 1] @ [ Instruction(254, [], "") ] @ items[first .. last] @ [ Instruction(255, [], "") ] @ items[last + 1 ..]
+        else items
+        |> serialize
+    let output correct =
+        let program = generateFromIr { portOptions with CorrectLibrary = correct } ir |> Result.defaultWith (String.concat "; " >> failwith)
+        (TurboExecutionHarness.run 2000000L (executableFile program)).Output
+    Assert.That(output true, Is.EqualTo "20 28 36 44 52 60 20 19 18 17 16 \n")
+    Assert.That(output false, Is.EqualTo "20 28 36 44 52 60 20 19 18 17 16 15 14 13 12 11 10 9 8 \n")
+
 [<Test>]
 let ``native FOR loops reserve their full live frame and preserve the original initializer`` () =
     let ir=irOf "10 total%=0\n20 FOR i%=1 TO 10\n30 total%=total%+i%\n40 END FOR i%\n50 PRINT total%;\":\";i%\n60 STOP"
@@ -876,7 +894,12 @@ let ``the turbo backend writes the reference executable with a QDOS file header`
                 (irOf program)
         Assert.That(reference.Status, Is.EqualTo(-1), reference.Screen)
         Assert.That(toHex written[..29], Is.EqualTo(toHex (qdosFileHeader reference.Dataspace)))
-        Assert.That(toHex written[30..], Is.EqualTo(toHex reference.Output)))
+        // SB's compiler corrects Turbo's library. This program has no float FOR range, so the only
+        // change is the branch that checks an array element's subscripts, from BPL.S to BCC.S.
+        let code = written[30..]
+        Assert.That(code.Length, Is.EqualTo reference.Output.Length)
+        let changes = Seq.zip reference.Output code |> Seq.filter (fun (original, corrected) -> original <> corrected) |> List.ofSeq
+        Assert.That(changes, Is.EqualTo<(byte * byte) list>([ 0x6Auy, 0x64uy ])))
 
 [<Test>]
 let ``the QDOS file header matches the one on the reference code generator file`` () =

@@ -308,7 +308,7 @@ let private compileAndRunGeneratedC (directory: string) (stdinText: string optio
     let runExitCode, stdout, stderr = runProcess directory exePath "" stdinText
     runExitCode, stdout.Replace("\r\n", "\n"), stderr.Replace("\r\n", "\n")
 
-let private generateCompileAndRun (source: string) (stdinText: string option) =
+let generateCompileAndRun (source: string) (stdinText: string option) =
     ensureGccAvailable ()
 
     withTempDirectory (fun dir ->
@@ -362,6 +362,15 @@ let ``generated c executable prints the comma, pling and TO separators`` () =
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
     Assert.That(stdout.Replace("\r\n", "\n"), Is.EqualTo("a b\nab    x\n1       2\npq\n"))
+
+// Numbers come out as the QL ROM writes them, and items after ';' meet (RuntimeValues.formatNumber).
+[<Test>]
+let ``generated c executable prints numbers as the QL does`` () =
+    let exitCode, stdout, stderr =
+        generateCompileAndRun "10 a=1 : k=1\n20 PRINT a/2;\" \";a/3;\" \";-a/4;\" \";1E6*a;\" \";1234567*a;\" \";a/100\n30 PRINT \"k\";k;\"/\";k+.25\n40 b$=a/4 : PRINT b$;LEN(b$)\n50 STOP\n" None
+
+    Assert.That(exitCode, Is.EqualTo(0), stderr)
+    Assert.That(stdout.Replace("\r\n", "\n"), Is.EqualTo(".5 .3333333 -.25 1E6 1.234567E6 1E-2\nk1/1.25\n.253\n"))
 
 [<Test>]
 let ``generated c executable compares with == ignoring case and float rounding`` () =
@@ -427,7 +436,7 @@ let ``generated c executable preserves dimn semantics`` () =
         generateHirCompileAndRun "dimn_runtime_program" program None
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
-    Assert.That(stdout.Trim(), Is.EqualTo("10 17"))
+    Assert.That(stdout.Trim(), Is.EqualTo("1017"))
 
 [<Test>]
 let ``generated c executable supports ranged rnd`` () =
@@ -479,7 +488,7 @@ let ``generated c executable supports data read and restore`` () =
         generateHirCompileAndRun "data_restore_runtime_program" program None
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
-    Assert.That(stdout.Trim(), Is.EqualTo("4 HELLO 9 4"))
+    Assert.That(stdout.Trim(), Is.EqualTo("4HELLO94"))
 
 [<Test>]
 let ``generated c executable supports file channel write and read`` () =
@@ -541,7 +550,7 @@ let ``generated c executable supports eof on channels`` () =
         generateHirCompileAndRun "eof_runtime_program" program None
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
-    Assert.That(stdout.Trim(), Is.EqualTo("0 1"))
+    Assert.That(stdout.Trim(), Is.EqualTo("01"))
 
 [<Test>]
 let ``generated c executable supports append mode files`` () =
@@ -575,7 +584,7 @@ let ``generated c executable supports append mode files`` () =
         generateHirCompileAndRun "append_runtime_program" program None
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
-    Assert.That(stdout.Trim(), Is.EqualTo("FIRST SECOND"))
+    Assert.That(stdout.Trim(), Is.EqualTo("FIRSTSECOND"))
 
 [<Test>]
 let ``generated c executable supports sequence for loops`` () =
@@ -749,7 +758,7 @@ let ``generated c executable uses strict input coercion and preserves empty fiel
         generateHirCompileAndRun "input_coercion_runtime_program" program (Some "12x,  hello  , 3.5x,  \n")
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
-    Assert.That(stdout.Trim(), Is.EqualTo("0 hello 0 0"))
+    Assert.That(stdout.Trim(), Is.EqualTo("0hello00"))
 
 [<Test>]
 let ``generated c executable reaches completion after wired libcport graphics calls`` () =
@@ -840,7 +849,7 @@ let ``generated c executable supports copy and copy_n`` () =
         generateHirCompileAndRun "copy_runtime_program" program None
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
-    Assert.That(stdout.Trim(), Is.EqualTo("HELLO HELLO"))
+    Assert.That(stdout.Trim(), Is.EqualTo("HELLOHELLO"))
 
 [<Test>]
 let ``generated c executable reports compiled program management builtins as unsupported`` () =

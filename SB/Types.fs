@@ -186,6 +186,8 @@ type SemanticDiagnosticCode =
     | InvalidRestoreTarget
     | InvalidChannel
     | InvalidLoopControl
+    | AssumedToolkitKeyword
+    | AssumedVariable
 
 type SemanticFact = {
     Name: string

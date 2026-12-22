@@ -102,7 +102,7 @@ let ``interpreter built in numeric functions preserve real results`` () =
 
     let output = runProgram ast
 
-    Assert.That(String.concat "|" output, Is.EqualTo("1.5 3 3"))
+    Assert.That(String.concat "|" output, Is.EqualTo("1.533"))
 
 [<Test>]
 let ``interpreter val parses numeric text and returns zero for non numeric text`` () =
@@ -115,7 +115,7 @@ let ``interpreter val parses numeric text and returns zero for non numeric text`
 
     let output = runProgram ast
 
-    Assert.That(String.concat "|" output, Is.EqualTo("12.5 0"))
+    Assert.That(String.concat "|" output, Is.EqualTo("12.50"))
 
 [<Test>]
 let ``interpreter instr returns one based position and zero when not found`` () =
@@ -128,7 +128,7 @@ let ``interpreter instr returns one based position and zero when not found`` () 
 
     let output = runProgram ast
 
-    Assert.That(String.concat "|" output, Is.EqualTo("3 0"))
+    Assert.That(String.concat "|" output, Is.EqualTo("30"))
 
 [<Test>]
 let ``runtime instr callable built in returns one based position`` () =
@@ -148,7 +148,7 @@ let ``interpreter left and right clamp lengths to string bounds`` () =
 
     let output = runProgram ast
 
-    Assert.That(String.concat "|" output, Is.EqualTo("abc "))
+    Assert.That(String.concat "|" output, Is.EqualTo("abc"))
 
 [<Test>]
 let ``interpreter date uses runtime clock`` () =
@@ -176,7 +176,7 @@ let ``interpreter date uses runtime clock`` () =
     let hir = lowerProgram ast
     let output = runHirProgramWithOptions options hir
 
-    Assert.That(String.concat "|" output, Is.EqualTo("1988161445"))
+    Assert.That(String.concat "|" output, Is.EqualTo("1.988161E9"))
 
 [<Test>]
 let ``interpreter date string built ins support zero argument forms`` () =
@@ -205,7 +205,7 @@ let ``interpreter date string built ins support zero argument forms`` () =
     let hir = lowerProgram ast
     let output = runHirProgramWithOptions options hir
 
-    Assert.That(String.concat "|" output, Is.EqualTo("2024 Jan 02 03:04:05 Tuesday"))
+    Assert.That(String.concat "|" output, Is.EqualTo("2024 Jan 02 03:04:05Tuesday"))
 
 [<Test>]
 let ``interpreter rnd supports deterministic float integer and range forms`` () =
@@ -234,7 +234,7 @@ let ``interpreter rnd supports deterministic float integer and range forms`` () 
     let hir = lowerProgram ast
     let output = runHirProgramWithOptions options hir
 
-    Assert.That(String.concat "|" output, Is.EqualTo("2 4"))
+    Assert.That(String.concat "|" output, Is.EqualTo("24"))
 
 [<Test>]
 let ``interpreter rnd range accepts mixed numeric bound types`` () =
@@ -294,7 +294,7 @@ let ``interpreter rnd without arguments returns deterministic float`` () =
 
     let output = runHirProgramWithOptions options hir
 
-    Assert.That(String.concat "|" output, Is.EqualTo("0.39908097935797693"))
+    Assert.That(String.concat "|" output, Is.EqualTo(".399081"))
 
 [<Test>]
 let ``interpreter trig functions handle standard angles`` () =
@@ -309,7 +309,7 @@ let ``interpreter trig functions handle standard angles`` () =
 
     let output = runProgram ast
 
-    Assert.That(String.concat "|" output, Is.EqualTo("0 1 0 180"))
+    Assert.That(String.concat "|" output, Is.EqualTo("010180"))
 
 [<Test>]
 let ``runtime trig inverse and angle conversion functions return expected values`` () =
@@ -346,7 +346,7 @@ let ``interpreter remaining math functions handle simple numeric cases`` () =
 
     let output = runProgram ast
 
-    Assert.That(String.concat "|" output, Is.EqualTo("-1 3 1 3"))
+    Assert.That(String.concat "|" output, Is.EqualTo("-1313"))
 
 [<Test>]
 let ``runtime remaining math functions return expected values`` () =
@@ -414,7 +414,7 @@ let ``interpreter date string family and character functions work`` () =
     let hir = lowerProgram ast
     let output = runHirProgramWithOptions options hir
 
-    Assert.That(String.concat "|" output, Is.EqualTo("1988161455 A 65 66 2024 Jan 02 03:04:05 Tuesday 0"))
+    Assert.That(String.concat "|" output, Is.EqualTo("1.988161E9A65662024 Jan 02 03:04:05Tuesday0"))
 
 [<Test>]
 let ``runtime date and eof built ins return expected values`` () =
@@ -482,7 +482,7 @@ let ``interpreter getenv len inkey and keyrow functions work`` () =
         let hir = lowerProgram ast
         let output = runHirProgramWithOptions options hir
 
-        Assert.That(String.concat "|" output, Is.EqualTo("hello 4 65 30"))
+        Assert.That(String.concat "|" output, Is.EqualTo("hello46530"))
     finally
         Environment.SetEnvironmentVariable("SB_TEST_ENV", previous)
 
@@ -520,7 +520,7 @@ let ``interpreter getenv maps ql environment aliases to host values`` () =
         let hir = lowerProgram ast
         let output = runHirProgramWithOptions options hir
 
-        Assert.That(String.concat "|" output, Is.EqualTo($@"C:\MappedHome C:\MappedTemp {Environment.CurrentDirectory}"))
+        Assert.That(String.concat "|" output, Is.EqualTo($@"C:\MappedHomeC:\MappedTemp{Environment.CurrentDirectory}"))
     finally
         Environment.SetEnvironmentVariable("USERPROFILE", previousUserProfile)
         Environment.SetEnvironmentVariable("TEMP", previousTemp)
@@ -611,7 +611,7 @@ let ``interpreter time and string helper functions work`` () =
     let hir = lowerProgram ast
     let output = runHirProgramWithOptions options hir
 
-    Assert.That(String.concat "|" output, Is.EqualTo("11045 86399 **** bcd abZZef"))
+    Assert.That(String.concat "|" output, Is.EqualTo("1104586399****bcdabZZef"))
 
 [<Test>]
 let ``interpreter string postfix slices support bounded and open ended ranges`` () =
@@ -742,7 +742,7 @@ let ``interpreter sdate adjusts date family and time built ins`` () =
     let hir = lowerProgram ast
     let output = runHirProgramWithOptions options hir
 
-    Assert.That(String.concat "|" output, Is.EqualTo("1988161445 2024 Jan 02 03:04:05 Tuesday 11045"))
+    Assert.That(String.concat "|" output, Is.EqualTo("1.988161E92024 Jan 02 03:04:05Tuesday11045"))
 
 [<Test>]
 let ``interpreter wait uses runtime sleeper like pause`` () =
@@ -821,7 +821,7 @@ let ``interpreter dimn returns declared array dimensions`` () =
 
     let output = runHirProgramWithOptions defaultRuntimeOptions hir
 
-    Assert.That(String.concat "|" output, Is.EqualTo("10 17"))
+    Assert.That(String.concat "|" output, Is.EqualTo("1017"))
 
 [<Test>]
 let ``interpreter beep and beeping use host sound state`` () =
@@ -842,7 +842,7 @@ let ``interpreter beep and beeping use host sound state`` () =
 
     let output = runHirProgramWithOptions { defaultRuntimeOptions with Host = host } hir
 
-    Assert.That(String.concat "|" output, Is.EqualTo("0 1"))
+    Assert.That(String.concat "|" output, Is.EqualTo("01"))
     Assert.That(screenState.Beeps.Count, Is.EqualTo(1))
     Assert.That(screenState.Beeps[0], Is.EqualTo((1000, 10)))
 
@@ -984,7 +984,7 @@ let ``interpreter randomise reseeds rnd deterministically`` () =
 
     let output = runHirProgramWithOptions defaultRuntimeOptions hir
 
-    Assert.That(String.concat "|" output, Is.EqualTo("60 60"))
+    Assert.That(String.concat "|" output, Is.EqualTo("6060"))
 
 [<Test>]
 let ``ql random matches expected seeded sequence`` () =
@@ -997,4 +997,47 @@ let ``ql random matches expected seeded sequence`` () =
 
     Assert.That(String.concat "," (values |> List.map string), Is.EqualTo("60,76,34"))
 
+// What the QL JS ROM's CN.FTOD writes for each number, run in SB's 68000 emulator.
+[<TestCase(0.5, ".5")>]
+[<TestCase(-0.5, "-.5")>]
+[<TestCase(1.0, "1")>]
+[<TestCase(0.0, "0")>]
+[<TestCase(32768.0, "32768")>]
+[<TestCase(99999.5, "99999.5")>]
+[<TestCase(999999.9, "999999.9")>]
+[<TestCase(123456.7, "123456.7")>]
+[<TestCase(12345.678, "12345.68")>]
+[<TestCase(-123.456, "-123.456")>]
+[<TestCase(0.1, ".1")>]
+[<TestCase(0.12345678, ".1234568")>]
+[<TestCase(0.099999999, ".1")>]
+[<TestCase(0.09999994, "9.999994E-2")>]
+[<TestCase(0.01, "1E-2")>]
+[<TestCase(0.0055, "5.5E-3")>]
+[<TestCase(-2.5e-7, "-2.5E-7")>]
+[<TestCase(1e6, "1E6")>]
+[<TestCase(-1e6, "-1E6")>]
+[<TestCase(1234567.0, "1.234567E6")>]
+[<TestCase(12345678.0, "1.234568E7")>]
+[<TestCase(2147483648.0, "2.147484E9")>]
+[<TestCase(3000000001.0, "3E9")>]
+[<TestCase(1.5e20, "1.5E20")>]
+[<TestCase(3.141592653589793, "3.141593")>]
+let ``numbers are written as the QL ROM writes them`` (value: float) (expected: string) =
+    Assert.That(RuntimeValues.formatNumber value, Is.EqualTo(expected))
 
+[<Test>]
+let ``integers beyond 16 bits are written as the QL writes floats`` () =
+    Assert.That(RuntimeValues.toText (RuntimeValues.ofInt 7), Is.EqualTo("7"))
+    Assert.That(RuntimeValues.toText (RuntimeValues.ofInt(-999999)), Is.EqualTo("-999999"))
+    Assert.That(RuntimeValues.toText (RuntimeValues.ofInt 2000000), Is.EqualTo("2E6"))
+
+[<Test>]
+let ``PRINT items after a semicolon meet, as on the QL`` () =
+    let comma = "\uE000PRINT_COMMA\uE000"
+    let pling = "\uE000PRINT_PLING\uE000"
+    let line values = BuiltInStatements.formatPrintLine (values |> List.map (function
+        | Choice1Of2(text: string) -> RuntimeValues.ofString text
+        | Choice2Of2(number: float) -> RuntimeValues.ofFloat number))
+    Assert.That(line [ Choice1Of2 "k"; Choice2Of2 1.0; Choice2Of2 0.5 ], Is.EqualTo("k1.5"))
+    Assert.That(line [ Choice1Of2 "a"; Choice1Of2 comma; Choice1Of2 "b"; Choice1Of2 pling; Choice1Of2 "c" ], Is.EqualTo("a       b c"))

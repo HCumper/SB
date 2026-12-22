@@ -47,6 +47,9 @@ type TurboCodegenOptions = {
     NativeIntegerForLoops: bool
     /// Trusted, nonserialized HIR binding certificates. Empty keeps legacy rules.
     NativeForLoopProofs: Map<int,HirTurboIrBackend.NativeForLoopProof>
+    /// Correct the faults that correctedLibrary lists in Turbo's own library. False
+    /// preserves the original generator byte for byte.
+    CorrectLibrary: bool
 }
 
 let defaultCodegenOptions = {
@@ -58,6 +61,7 @@ let defaultCodegenOptions = {
     LocalRegisterAllocation = false
     NativeIntegerForLoops = false
     NativeForLoopProofs = Map.empty
+    CorrectLibrary = false
 }
 
 type TurboCodegenOutput = {
@@ -96,6 +100,30 @@ let library =
         use memory = new MemoryStream()
         stream.CopyTo memory
         memory.ToArray())
+
+/// The template library without two faults of Turbo's own. Each correction keeps the code's size,
+/// so every offset in the library holds.
+let private correctedLibrary =
+    lazy (
+        let bytes = Array.copy library.Value
+        let correct (count: int) (original: byte[]) (corrected: byte[]) =
+            let places =
+                [ for at in 0 .. bytes.Length - original.Length do
+                    if bytes.AsSpan(at, original.Length).SequenceEqual(ReadOnlySpan original) then yield at ]
+            if places.Length <> count || corrected.Length <> original.Length then
+                failwith $"Turbo template library '{libraryResource}' is not the version SB corrects."
+            for at in places do Array.blit corrected 0 bytes at corrected.Length
+        // A float FOR range (templates 58 and 1058, lib537 L5657 and L7886) moves its end by 200
+        // units of the mantissa and calls check_register, which subtracts D2 as a rounding error,
+        // but neither sets D2. When the moved end needs normalising, as from 0 or a power of two
+        // going down, whatever D2 held becomes the end: FOR i=1 TO 3,20 TO 0 STEP -8 never ends.
+        // MOVE.L #200,D1 becomes MOVEQ #0,D2; MOVEQ #100,D1; ADD.L D1,D1.
+        correct 2 [| 0x22uy; 0x3Cuy; 0uy; 0uy; 0uy; 200uy |] [| 0x74uy; 0uy; 0x72uy; 100uy; 0xD2uy; 0x81uy |]
+        // An array element passed to a resident routine by reference has its subscripts checked
+        // with a signed branch (m_p_l1, L2344), so a negative one addresses memory outside the
+        // array. MOVE.W (A1)+,D0; CMP.W (A0),D0; BPL.S m_p_range becomes BCC.S.
+        correct 1 [| 0x30uy; 0x19uy; 0xB0uy; 0x50uy; 0x6Auy |] [| 0x30uy; 0x19uy; 0xB0uy; 0x50uy; 0x64uy |]
+        bytes)
 
 exception private CodegenFailure of string
 // A fused condition's word branch cannot reach its label (or the label is P
@@ -1275,6 +1303,7 @@ type private Generator(sourceLibrary: byte[], options: TurboCodegenOptions, sour
 let generateFromIr (options: TurboCodegenOptions) (ir: byte[]) : Result<TurboCodegenOutput, string list> =
     // Each retry gives one more condition a long slot; there are finitely many.
     let rec attempt longConditions =
-        try Generator(library.Value, options, ir, longConditions).Run()
+        let templates = if options.CorrectLibrary then correctedLibrary.Value else library.Value
+        try Generator(templates, options, ir, longConditions).Run()
         with ConditionBranchRange offset when not(Set.contains offset longConditions) -> attempt (Set.add offset longConditions)
     attempt Set.empty

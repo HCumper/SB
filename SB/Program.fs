@@ -96,6 +96,13 @@ let private normalizeBackendName (backend: string) =
     else
         backend.Trim().ToLowerInvariant()
 
+/// Only the turbo and turboir backends can call a resident toolkit routine, so only they take
+/// --extensions=* to mean every undefined name; for the others, such a name stays an error.
+let private callsToolkits backend =
+    match normalizeBackendName backend with
+    | "turboir" | "turbo-ir" | "ir" | "turbo" | "turboexe" | "turbo-exe" -> true
+    | _ -> false
+
 let private normalizeRuntimeHostName (runtimeHost: string) =
     if String.IsNullOrWhiteSpace runtimeHost then
         "console"
@@ -166,7 +173,10 @@ let private run settings =
     | Error parseError ->
         printParseError parseError
     | Ok(parseTree, inputStream, ast) ->
-        let state = runSemanticAnalysisWithExtensions settings.Extensions ast
+        let extensions =
+            if callsToolkits settings.Backend then settings.Extensions
+            else Set.remove ExtensionNames.anyUndefined settings.Extensions
+        let state = runSemanticAnalysisWithExtensions extensions ast
         logDiagnostics { InputFile = settings.InputFileName; OutputFile = settings.OutputFileName; Verbose = settings.Verbose } (parseTree, inputStream) ast
         if settings.Verbose then
             printSymbolTable state.SymTab
@@ -178,6 +188,8 @@ let private run settings =
                 state.Diagnostics |> List.iter (formatDiagnostic >> Console.Error.WriteLine)
             if state.Diagnostics |> List.exists (fun d -> d.Code = Types.SemanticDiagnosticCode.UnresolvedCall || d.Code = Types.SemanticDiagnosticCode.UnresolvedReference) then
                 Console.Error.WriteLine("If an unresolved name is a keyword of a resident toolkit, declare it with --extensions=<names|file>.")
+                if callsToolkits settings.Backend then
+                    Console.Error.WriteLine("Or use --extensions=* to take every undefined procedure or function as one.")
             1
         else
             // Warnings, such as a call that leaves out arguments, do not stop compilation.
@@ -341,6 +353,7 @@ Turbo options
   --regalloc / --no-regalloc                Allocate registers in native regions
   --turbo-arguments / --no-turbo-arguments  Select Turbo or SB parameter rules
   --extensions=<names|file>                 Accept these resident toolkit keywords too
+  --extensions=*                            Take every undefined procedure or function as one
   --dump-hir=<prefix>                       Write HIR optimization diagnostics
 
 Example

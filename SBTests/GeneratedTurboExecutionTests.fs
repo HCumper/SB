@@ -40,7 +40,7 @@ let private withCompiledProgramMode enabled extraArguments extension (source: st
     finally
         Directory.Delete(directory, true)
 
-let private withCompiledProgram extension source action = withCompiledProgramMode true [] extension source action
+let withCompiledProgram extension source action = withCompiledProgramMode true [] extension source action
 
 [<Test>]
 let ``DIMN returns numeric bounds and the final string capacity`` () =
@@ -2214,6 +2214,79 @@ let ``toolkit procedures receive references and separators`` (index: int, hir: b
     let modes = [ (if native then "--native-regions" else "--no-native-regions"); (if registers then "--regalloc" else "--no-regalloc"); "--extensions=BUMP,SEPS" ]
     withCompiledProgramMode hir modes ".bas" source (fun executable ->
         let result = runWithToolkit testToolkit 2000000L executable
+        Assert.That(result.Output, Is.EqualTo expected)
+        Assert.That(result.ExitCode, Is.Zero))
+
+let private elementPrograms = [|
+    // A toolkit procedure changes the numeric array elements it is given, and no others.
+    "10 DIM n%(3),m%(2,3),x(2)\n20 n%(2)=5:m%(1,2)=7:x(1)=1.5\n30 BUMP n%(2):BUMP m%(1,2),n%(2):BUMP x(1)\n40 y%=x(1)\n50 PRINT n%(2);\" \";m%(1,2);\" \";y%\n60 PRINT n%(1);n%(3);m%(1,1);m%(1,3);m%(0,2);m%(2,2)", "7 8 3\n000000\n"
+    // An expression is a value, even one the optimizer reduces to the element.
+    "10 DIM n%(3):n%(2)=5\n20 BUMP n%(2)+0,+n%(2),n%(2)*1:PRINT n%(2)", "5\n"
+    // Subscripts are expressions, and the array can be a LOCal or a parameter.
+    "10 DIM n%(4)\n20 FOR i%=1 TO 3:BUMP n%(i%+1),n%(1)\n30 p n%:PRINT n%(1);n%(2);n%(3);n%(4)\n40 STOP\n50 DEFine PROCedure p(a%)\n60 LOCal b%(2)\n70 BUMP a%(1),b%(2):PRINT b%(2)\n80 END DEFine", "1\n4111\n"
+    // The loop sees each change, whatever it keeps in registers.
+    "10 DIM n%(2):t%=0\n20 FOR i%=1 TO 5\n30 t%=t%+n%(1):BUMP n%(1):t%=t%+n%(1)\n40 END FOR i%\n50 PRINT t%", "25\n"
+    // A '#' and a separator are marked as for a variable.
+    "10 DIM n%(2)\n20 SEPS #n%(1);n%(2)\n30 PRINT n%(1);\" \";n%(2)", "10 0\n" |]
+
+let private elementModes =
+    [| for index in 0 .. elementPrograms.Length - 1 do
+        for hir, native, registers in [ false, false, false; true, false, false; true, true, false; true, true, true ] do
+            yield TestCaseData(index, hir, native, registers).SetName($"Toolkit array element {index} (HIR {hir}, native {native}, registers {registers})") |]
+
+[<TestCaseSource(nameof elementModes)>]
+let ``toolkit procedures can change numeric array elements`` (index: int, hir: bool, native: bool, registers: bool) =
+    let source, expected = elementPrograms[index]
+    let modes = [ (if native then "--native-regions" else "--no-native-regions"); (if registers then "--regalloc" else "--no-regalloc"); "--extensions=BUMP,SEPS" ]
+    withCompiledProgramMode hir modes ".bas" source (fun executable ->
+        let result = runWithToolkit testToolkit 2000000L executable
+        Assert.That(result.Output, Is.EqualTo expected)
+        Assert.That(result.ExitCode, Is.Zero))
+
+// Turbo's runtime takes a negative subscript here for a place far outside the array.
+[<TestCase("-1", "0")>]
+[<TestCase("4", "0")>]
+[<TestCase("0", "-1")>]
+[<TestCase("3", "3")>]
+let ``an element outside its array is not passed to a toolkit procedure`` (first: string) (second: string) =
+    let source = $"10 DIM n%%(3,2):i%%={first}:j%%={second}\n20 BUMP n%%(i%%,j%%)\n30 PRINT \"wrong\""
+    withCompiledProgramMode true [ "--extensions=BUMP" ] ".bas" source (fun executable ->
+        let error = Assert.Throws<M68kFault>(fun () -> runWithToolkit testToolkit 2000000L executable |> ignore)
+        Assert.That(error.Message, Does.Contain "ERNUM=-4"))
+
+let private forRangePrograms = [|
+    "20 TO 60 STEP 8,20 TO 0 STEP -8", "20 28 36 44 52 60 20 12 4"
+    "20 TO 60 STEP 8,20 TO z STEP d", "20 28 36 44 52 60 20 12 4"
+    "20 TO 60 STEP 8,20 TO z% STEP -7", "20 28 36 44 52 60 20 13 6"
+    "18 TO 20,24 TO 0 STEP -8", "18 19 20 24 16 8 0"
+    "20 TO 60 STEP 8,-20 TO 0 STEP 8", "20 28 36 44 52 60 -20 -12 -4"
+    // The end is a power of two, which lies just above a smaller exponent's values.
+    "20 TO 60 STEP 8,20 TO 16 STEP -1", "20 28 36 44 52 60 20 19 18 17 16"
+    "20 TO 60 STEP 8,-20 TO -16 STEP 2", "20 28 36 44 52 60 -20 -18 -16"
+    "-20 TO -60 STEP -8,-20 TO 0 STEP 8", "-20 -28 -36 -44 -52 -60 -20 -12 -4"
+    "20 TO 0 STEP -8,20 TO 60 STEP 8", "20 12 4 20 28 36 44 52 60" |]
+
+let private forLoopPrograms =
+    Array.append
+        (forRangePrograms |> Array.map (fun (ranges, expected) -> $"10 z=0:z%%=0:d=-8\n20 FOR i={ranges}\n30 PRINT i;\" \";\n40 END FOR i\n50 PRINT", expected + " \n"))
+        [|
+            // A loop after another, and one inside another.
+            "10 FOR i=20 TO 60:n=i\n20 FOR j=3 TO 0 STEP -1:PRINT j;\" \";\n30 PRINT", "3 2 1 0 \n"
+            "10 FOR i=20 TO 60 STEP 8:n=i\n20 FOR j=20 TO 16 STEP -2:PRINT j;\" \";\n30 PRINT", "20 18 16 \n"
+            "10 FOR i=1 TO 2\n20 FOR j=20 TO 0 STEP -8\n30 PRINT j;\" \";\n40 END FOR j\n50 END FOR i\n60 PRINT", "20 12 4 20 12 4 \n" |]
+
+let private forRangeModes =
+    [| for index in 0 .. forLoopPrograms.Length - 1 do
+        for hir, native, registers in [ false, false, false; true, false, false; true, true, true ] do
+            yield TestCaseData(index, hir, native, registers).SetName($"FOR end {index} (HIR {hir}, native {native}, registers {registers})") |]
+
+// Turbo's library normalised a loop's end with whatever register D2 held, so most of these loops
+// ran on past it, some of them for ever.
+[<TestCaseSource(nameof forRangeModes)>]
+let ``a floating point FOR stops at its end`` (index: int, hir: bool, native: bool, registers: bool) =
+    let source, expected = forLoopPrograms[index]
+    withCompiledProgramMode hir [ (if native then "--native-regions" else "--no-native-regions"); (if registers then "--regalloc" else "--no-regalloc") ] ".bas" source (fun executable ->
+        let result = run 2000000L executable
         Assert.That(result.Output, Is.EqualTo expected)
         Assert.That(result.ExitCode, Is.Zero))
 

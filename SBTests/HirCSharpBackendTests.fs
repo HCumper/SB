@@ -167,8 +167,8 @@ let ``generateCSharpFromHir emits array access routine calls and builtin functio
 
     Assert.That(generated, Does.Contain("private static readonly Cell v1_A = new Cell();"))
     Assert.That(generated, Does.Contain("v1_A.Value = new Dictionary<string, Cell>(StringComparer.OrdinalIgnoreCase);"))
-    Assert.That(generated, Does.Contain("SetArrayValue(v1_A, r2_DOUBLEIT(), 1);"))
-    Assert.That(generated, Does.Contain("v0_TOTAL.Value = InvokeBuiltInFunction(\"ABS\", AsInt(Negate(4)));"))
+    Assert.That(generated, Does.Contain("SetArrayValue(v1_A, CoerceAssignmentValue(\"int\", r2_DOUBLEIT()), 1);"))
+    Assert.That(generated, Does.Contain("v0_TOTAL.Value = CoerceAssignmentValue(\"int\", InvokeBuiltInFunction(\"ABS\", IntegerResult(Negate(4))));"))
     Assert.That(generated, Does.Contain("ExecuteBuiltInStatement(\"PRINT\", null, GetArrayValue(v1_A, 1), v0_TOTAL.Value);"))
     Assert.That(generated, Does.Contain("GetArrayValue(v1_A, 1)"))
     Assert.That(generated, Does.Not.Contain("__dispatchLine"))
@@ -199,7 +199,7 @@ let ``generateCSharpFromHir includes expanded runtime support for memory channel
     Assert.That(generated, Does.Contain("ExecuteBuiltInStatement(\"RANDOMISE\", null, 1234);"))
     Assert.That(generated, Does.Contain("ExecuteBuiltInStatement(\"OPEN_NEW\", 9, \"out.txt\");"))
     Assert.That(generated, Does.Contain("ExecuteBuiltInStatement(\"LINE\", null, 0, 0, 10, 10);"))
-    Assert.That(generated, Does.Contain("v0_PEEK_W.Value = InvokeBuiltInFunction(\"PEEK_W\", 200);"))
+    Assert.That(generated, Does.Contain("v0_PEEK_W.Value = CoerceAssignmentValue(\"int\", InvokeBuiltInFunction(\"PEEK_W\", 200));"))
 
 [<Test>]
 let ``generateCSharpFromHir emits string character reads and writes`` () =
@@ -224,7 +224,7 @@ let ``generateCSharpFromHir emits string character reads and writes`` () =
     let generated = generateCSharpFromHir "StringCharProgram" program
 
     Assert.That(generated, Does.Contain("SetStringCharValue(v0_TEXT_, 2, \"Z\");"))
-    Assert.That(generated, Does.Contain("v1_CH_.Value = GetStringCharValue(v0_TEXT_.Value, 2);"))
+    Assert.That(generated, Does.Contain("v1_CH_.Value = GetStringCharValue(v0_TEXT_, 2);"))
     Assert.That(generated, Does.Contain("SetStringCharValue(v0_TEXT_, 1, ReadInputValue(0, \"string\"));"))
     Assert.That(generated, Does.Contain("SetStringCharValue(v0_TEXT_, 1, ReadDataValue(\"string\"));"))
 
@@ -246,11 +246,9 @@ let ``generateCSharpFromHir emits dynamic scope lookups and sequence for support
     let generated = generateCSharpFromHir "DynamicProgram" program
 
     Assert.That(generated, Does.Contain("LookupDynamicCell(\"SCORE\").Value = 1;"))
-    Assert.That(generated, Does.Contain("v0_COUNTER.Value = LookupDynamicCell(\"SCORE\").Value;"))
-    Assert.That(generated, Does.Contain("IEnumerable<object?> __loop0Values()"))
-    Assert.That(generated, Does.Contain("foreach (var __loop0Value in __loop0Values())"))
-    Assert.That(generated, Does.Contain("var __loop0Items = new object?[][] { new object?[] { 1 }, new object?[] { 2 }, new object?[] { 5, 6, 1 }, new object?[] { 9 } };"))
-    Assert.That(generated, Does.Contain("foreach (var __loop0Item in __loop0Items)"))
+    Assert.That(generated, Does.Contain("v0_COUNTER.Value = CoerceAssignmentValue(\"int\", LookupDynamicCell(\"SCORE\").Value);"))
+    Assert.That(generated, Does.Contain("var __loop0 = new ForLoop(v0_COUNTER, false, new object?[] { 1 }, new object?[] { 2 }, new object?[] { 5, 6, 1 }, new object?[] { 9 });"))
+    Assert.That(generated, Does.Contain("while (__loop0.Next())"))
 
 [<Test>]
 let ``generateCSharpFromHir flattens sequence for loops when the body has numbered line targets`` () =
@@ -275,9 +273,8 @@ let ``generateCSharpFromHir flattens sequence for loops when the body has number
     let generated = generateCSharpFromHir "FlatSequenceForProgram" program
 
     Assert.That(generated, Does.Contain("case 30: __jumpedLoopId = 0; goto line_30;"))
-    Assert.That(generated, Does.Contain("__loop0ItemIndex = 0;"))
-    Assert.That(generated, Does.Contain("__loop0Items = new object?[][] { new object?[] { 1 }, new object?[] { 2 }, new object?[] { 5, 6, 1 }, new object?[] { 9 } };"))
-    Assert.That(generated, Does.Not.Contain("__loop0Values()"))
+    Assert.That(generated, Does.Contain("__loop0 = new ForLoop(v0_COUNTER, false, new object?[] { 1 }, new object?[] { 2 }, new object?[] { 5, 6, 1 }, new object?[] { 9 });"))
+    Assert.That(generated, Does.Contain("if (__loop0?.Next() != true) goto __loop0Exit;"))
     Assert.That(generated, Does.Not.Contain("FOR ... TO ... with prefix/suffix sequence"))
 
 [<Test>]

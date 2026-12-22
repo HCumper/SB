@@ -1887,12 +1887,28 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
     /// The variable that an argument hands a resident routine by reference: a numeric one named on
     /// its own, unless the routine has typed parameters. Turbo DIMensions every string, and passes
     /// a DIMensioned one by value (P 18706-18734).
-    // TURBO-IR GAP: Turbo also passes an element or slice of a string array by reference ($0D).
     member private this.ReferencedVariable(routine: string, arg: HirExpr, pos: SourcePosition) =
         match this.NameOf arg with
         | Some variable when takesVariablesByReference routine && (this.TryConstant arg).IsNone ->
             let vector = this.NamedVector(variable, pos)
             if vector.Kind = ScalarVector && vector.Type <> TurboString then Some vector else None
+        | _ -> None
+
+    /// The element of a numeric array that an argument hands a resident routine by reference, as
+    /// ReferencedVariable does a variable. An element of a string array is pushed by value: Turbo
+    /// sends its place ($0D), but the runtime then gives the routine a copy (lib m_p_st2).
+    // TURBO-IR GAP: Turbo also passes a slice of an array, or a row of one, by reference.
+    member private this.ReferencedElement(routine: string, arg: HirExpr) =
+        let element =
+            match arg with
+            | ReadArrayElem(symbol, indexes, _, _) -> Some(this.SymbolName symbol, indexes)
+            | DynamicReadArrayElem(name, indexes, _, _) -> Some(name, indexes)
+            | _ -> None
+        match element with
+        | Some(name, indexes) when takesVariablesByReference routine ->
+            match vectors.TryGetValue(normalizeIdentifier name) with
+            | true, vector when vector.Kind = ArrayVector && vector.Type <> TurboString -> Some(vector, indexes)
+            | _ -> None
         | _ -> None
 
     /// Pushes a resident routine's arguments in source order and returns their descriptor bytes
@@ -1921,17 +1937,28 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                 | _ -> [ value, separator ])
             |> List.concat
         let declared = declaredRomParameterType name
-        let emitReference (vector: VectorInfo) =
-            opc Op.pushVectorOffset [ Word vector.Id ] vector.Name
-            8 ||| romTypeCode vector.Type
+        /// Pushes an argument that goes by reference and returns its descriptor's type bits.
+        let tryEmitReference arg =
+            match this.ReferencedVariable(name, arg, pos), this.ReferencedElement(name, arg) with
+            | Some vector, _ ->
+                opc Op.pushVectorOffset [ Word vector.Id ] vector.Name
+                Some(8 ||| romTypeCode vector.Type)
+            | None, Some(vector, indexes) ->
+                // The array's vector offset, the subscripts, and minus their number, which marks
+                // one element to the runtime (Parsed_Subscr_Type P 17894-17902; lib m_p_d3 case C).
+                opc Op.pushVectorOffset [ Word vector.Id ] vector.Name
+                this.EmitIndexes(scope, vector, indexes, pos)
+                this.EmitAs(scope, TurboInt, Literal(ConstInt -indexes.Length, HirType.Int, pos))
+                Some(0x0C ||| romTypeCode vector.Type)
+            | None, None -> None
         let bytes = ResizeArray<byte>()
         for expr, separator in items do
             let typeCode =
                 match expr with
                 | Missing _ -> 0
                 | Unary(Hash, inner, _, _) ->
-                    match this.ReferencedVariable(name, inner, pos) with
-                    | Some vector -> 0x80 ||| emitReference vector
+                    match tryEmitReference inner with
+                    | Some typeCode -> 0x80 ||| typeCode
                     | None ->
                         // TURBO-IR ASSUMPTION: a '#' argument is pushed as an integer channel;
                         // Turbo's ad hoc list would keep a float expression's type.
@@ -1952,8 +1979,8 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                         fail pos $"'{name}' takes values, not array '{arrayName}'."
                         0
                 | _ ->
-                    match this.ReferencedVariable(name, expr, pos), declared with
-                    | Some vector, _ -> emitReference vector
+                    match tryEmitReference expr, declared with
+                    | Some typeCode, _ -> typeCode
                     | None, Some want ->
                         this.EmitAs(scope, want, expr)
                         romTypeCode want

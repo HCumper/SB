@@ -21,7 +21,7 @@ Status markers:
 
 ## Summary
 
-The interpreter has the broadest built-in coverage and is the reference backend for new behavior.
+The interpreter has the broadest built-in coverage. The reference for what a program should print is the QL ROM's own SuperBASIC, not the interpreter: `SBTests/SuperBasicConformanceTests.fs` runs the snippets in `SBTests/Fixtures/ql-rom-answers.txt` through every backend and compares the results with answers recorded on a JS ROM.
 
 Generated C# has meaningful runtime support and delegates a growing subset to `SBRuntime.ManagedBuiltInBridge`, but it still uses its own generated runtime for storage, channels, screen state, graphics projection, and error control.
 
@@ -79,7 +79,8 @@ Implemented in `SBRuntime/BuiltInFunctions.fs` and usable by the interpreter and
 
 Shared statement helpers in `SBRuntime/BuiltInStatements.fs`:
 
-- `[x] PRINT` formatting, including comma zones and trailing semicolon continuation markers.
+- `[x] PRINT` formatting, including comma zones and trailing semicolon continuation markers. Items after `;` are written with nothing between them, as on the QL.
+- `[x]` Number text, as the QL ROM writes it: 7 significant digits, no leading zero (`.5`), and E form below .1 and from one million (`1E-2`, `1E6`), from `RuntimeValues.formatNumber`. The generated C runtime follows the same rule.
 - `[x] INPUT` line splitting and typed value parsing.
 
 ## Interpreter
@@ -96,7 +97,8 @@ Interpreter-only or interpreter-reference support in `SB/Interpreter.fs`:
 - `[x] RETURN`
 - `[x] ON-GOTO`
 - `[x] ON-GOSUB`
-- `[x] WHEN ERROR` runtime state, including `REPORT`, `CONTINUE`, `RETRY`, `ERLIN`, `ERNUM`, and `ERR_*` predicates.
+- `[x] WHEN ERROR` and `WHEN_ERROR 1` runtime state, including `REPORT`, `CONTINUE`, `RETRY`, `ERLIN`, `ERNUM`, and `ERR_*` predicates.
+- `[x] RETRY_HERE`, with `RETRY_HERE 0` and `1`: `RETRY` resumes after it, also from inside a procedure or function.
 - `[x] DATA`
 - `[x] READ`
 - `[x] RESTORE`
@@ -489,5 +491,6 @@ Language keywords handled by parser/lowering rather than callable built-ins:
 - Host/channel behavior is pragmatic and file-system based, not full QL device semantics.
 - Screen/window behavior is partial and host-specific; console, Avalonia, generated C#, and generated C do not yet share one complete virtual screen implementation.
 - Graphics operations are modeled well enough for many tests, but clipping, transforms, backing buffers, and display projection are still incomplete.
-- Generated C# has better parity than generated C, but neither generated backend should be treated as fully equivalent to the interpreter.
+- Generated C# has better parity than generated C, but neither generated backend should be treated as fully equivalent to the interpreter: both support fewer built-ins. Arithmetic, comparisons, loops, arrays and strings follow the QL ROM in all three.
+- Generated C# and C programs stop at `RETRY_HERE` with a "not supported" error, and their `RETRY` always retries the statement that failed.
 - Low-level memory, machine-code, shell, editor, serial, network, and QL firmware features are intentionally unsupported unless a host-neutral abstraction is added later.

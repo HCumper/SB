@@ -62,14 +62,90 @@ public readonly struct ErrorAction
     public static ErrorAction Stop() => new ErrorAction(ErrorActionKind.Stop, null);
 }
 
+// A variable or array element. DIM gives an array its bounds and a string the most characters it
+// can hold.
 public sealed class Cell
 {
+    private object? _value;
+
     public Cell(object? value = null)
     {
-        Value = value;
+        _value = value;
     }
 
-    public object? Value { get; set; }
+    public object? Value
+    {
+        get => _value;
+        set => _value = value is string text && text.Length > MaxLength ? text.Substring(0, MaxLength.Value) : value;
+    }
+
+    public int? MaxLength { get; set; }
+
+    public int[] Dimensions { get; set; } = Array.Empty<int>();
+
+    public bool IsStringArray { get; set; }
+}
+
+// Steps a FOR loop over its values and ranges. Each item is an array: a value alone, or a range's
+// start, end and step.
+public sealed class ForLoop
+{
+    private readonly Cell _variable;
+    private readonly bool _isInteger;
+    private readonly object?[][] _items;
+    private int _nextItem;
+    private bool _inRange;
+    private double _end;
+    private double _step;
+
+    // The loop variable is a float, unless its name ends in %.
+    public ForLoop(Cell variable, bool isInteger, params object?[][] items)
+    {
+        _variable = variable;
+        _isInteger = isInteger;
+        _items = items;
+    }
+
+    // Sets the variable for the next pass, or returns false when there is none. A range steps on
+    // from the variable, which the body may have changed, and after the last pass the variable
+    // keeps the value it had there. A range with no pass still sets it to its start.
+    public bool Next()
+    {
+        if (_inRange)
+        {
+            var value = RuntimeValues.nextForValue(GeneratedRuntime.AsDouble(_variable.Value), _end, _step);
+            if (!double.IsNaN(value))
+            {
+                SetVariable(value);
+                return true;
+            }
+        }
+
+        while (_nextItem < _items.Length)
+        {
+            var item = _items[_nextItem++];
+            var start = GeneratedRuntime.AsDouble(item[0]);
+            SetVariable(start);
+            _inRange = item.Length > 1;
+            if (!_inRange)
+            {
+                return true;
+            }
+
+            _end = GeneratedRuntime.AsDouble(item[1]);
+            _step = GeneratedRuntime.AsDouble(item[2]);
+            if (RuntimeValues.forLoopCovers(start, _end, _step))
+            {
+                return true;
+            }
+        }
+
+        _inRange = false;
+        return false;
+    }
+
+    private void SetVariable(double value) =>
+        _variable.Value = _isInteger ? (int)RuntimeValues.roundToInteger(value) : value;
 }
 
 public static class GeneratedRuntime
@@ -99,7 +175,6 @@ public static class GeneratedRuntime
     private static readonly Dictionary<int, StreamWriter> __channelWriters = new Dictionary<int, StreamWriter>();
     private static readonly List<Dictionary<string, Cell>> __dynamicFrames = new List<Dictionary<string, Cell>>();
     private static readonly Dictionary<string, Cell> __globalCells = new Dictionary<string, Cell>(StringComparer.OrdinalIgnoreCase);
-    private static readonly Dictionary<Cell, int[]> __arrayDimensions = new Dictionary<Cell, int[]>();
     private static Random __random = new Random();
     private static int __screenMode = 4;
     private static bool __beeping;
@@ -198,14 +273,35 @@ public static class GeneratedRuntime
         {
             null => 0,
             int i => i,
-            double d => (int)Math.Round(d),
-            float f => (int)Math.Round(f),
+            double d => (int)RuntimeValues.roundToInteger(d),
+            float f => (int)RuntimeValues.roundToInteger(f),
             string s when int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i) => i,
-            string s when double.TryParse(s, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var d) => (int)Math.Round(d),
+            string s when double.TryParse(s, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var d) => (int)RuntimeValues.roundToInteger(d),
             ValueTuple<int, int> tuple => tuple.Item2,
             _ => 0
         };
     }
+
+    // A value as a 16-bit integer. One that does not fit is SuperBASIC's overflow error.
+    public static int AsInteger(object? value)
+    {
+        var number = value is double d ? RuntimeValues.roundToInteger(d) : AsInt(value);
+        return RuntimeValues.fitsInteger(number)
+            ? (int)number
+            : throw new OverflowException($"Overflow: {AsString(value)} does not fit an integer.");
+    }
+
+    // The result of integer arithmetic is an integer while it fits one: a%+1 is 32768, a float, when
+    // a% is 32767. Only storing it in an integer overflows.
+    public static object? IntegerResult(object? value)
+    {
+        var number = RuntimeValues.roundToInteger(AsDouble(value));
+        return RuntimeValues.fitsInteger(number) ? (int)number : number;
+    }
+
+    // Division by zero, SQRT(-1) and the like are overflow errors.
+    private static object? Finite(double value) =>
+        double.IsFinite(value) ? value : throw new OverflowException("Overflow: a division by zero, or a value out of range.");
 
     public static double AsDouble(object? value)
     {
@@ -220,19 +316,21 @@ public static class GeneratedRuntime
         };
     }
 
+    // Numbers become text as on the QL (RuntimeValues.formatNumber).
     public static string AsString(object? value) => value switch
     {
         null => string.Empty,
         string s => s,
-        double d => d.ToString("G17", CultureInfo.InvariantCulture),
-        float f => f.ToString("G9", CultureInfo.InvariantCulture),
+        double d => RuntimeValues.formatNumber(d),
+        float f => RuntimeValues.formatNumber(f),
+        int i => RuntimeValues.formatNumber(i),
         ValueTuple<int, int> tuple => $"{tuple.Item1} TO {tuple.Item2}",
         _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty
     };
 
     public static object? CoerceAssignmentValue(string targetType, object? value) => targetType switch
     {
-        "int" => AsInt(value),
+        "int" => AsInteger(value),
         "float" => AsDouble(value),
         "string" => AsString(value),
         _ => value
@@ -263,6 +361,9 @@ public static class GeneratedRuntime
         var error = ex switch
         {
             NotSupportedException => (-19, "ERR_NI", "Not implemented"),
+            ArithmeticException => (-18, "ERR_OV", "Overflow"),
+            IndexOutOfRangeException => (-4, "ERR_OR", "Out of range"),
+            ArgumentException => (-15, "ERR_BP", "Bad parameter"),
             InvalidOperationException invalid when invalid.Message.Contains("Memory address", StringComparison.OrdinalIgnoreCase) => (-15, "ERR_BP", "Bad parameter"),
             InvalidOperationException invalid when invalid.Message.Contains("READ moved past the end of DATA", StringComparison.OrdinalIgnoreCase) => (-21, "ERR_BL", "Bad line of Basic"),
             InvalidOperationException invalid when invalid.Message.Contains("RESTORE line", StringComparison.OrdinalIgnoreCase) => (-21, "ERR_BL", "Bad line of Basic"),
@@ -298,17 +399,33 @@ public static class GeneratedRuntime
         __globalCells[name] = cell;
     }
 
-    public static void RegisterArrayDimensions(Cell cell, params int[] dimensions)
+    // The last bound of a string array is the length of its elements.
+    public static void RegisterArrayDimensions(Cell cell, bool isStringArray, params int[] dimensions)
     {
-        __arrayDimensions[cell] = dimensions.ToArray();
+        cell.Dimensions = dimensions;
+        cell.IsStringArray = isStringArray;
     }
 
-    public static int[] GetArrayDimensions(Cell cell)
+    // DIM empties the array and gives it its size, every time it runs.
+    public static void DimensionArray(Cell cell, bool isStringArray, params object?[] bounds)
     {
-        return __arrayDimensions.TryGetValue(cell, out var dimensions)
-            ? dimensions
-            : Array.Empty<int>();
+        RegisterArrayDimensions(cell, isStringArray, bounds.Select(DimensionSize).ToArray());
+        cell.Value = new Dictionary<string, Cell>(StringComparer.OrdinalIgnoreCase);
     }
+
+    public static void DimensionString(Cell cell, object? length)
+    {
+        cell.MaxLength = RuntimeValues.dimensionedStringLength(DimensionSize(length));
+        cell.Value = string.Empty;
+    }
+
+    private static int DimensionSize(object? bound)
+    {
+        var size = AsInteger(bound);
+        return size >= 0 ? size : throw new IndexOutOfRangeException("A DIM size cannot be negative.");
+    }
+
+    public static int[] GetArrayDimensions(Cell cell) => cell.Dimensions;
 
     public static string GraphicsPointKey(int x, int y) => $"{x},{y}";
 
@@ -782,37 +899,94 @@ public static class GeneratedRuntime
 
     public static Cell GetArrayCell(Cell arrayCell, params object?[] indexes)
     {
+        // An array that has not met its DIM yet has no bounds.
+        var dimensions = arrayCell.Dimensions;
+        var boundCount = arrayCell.IsStringArray ? dimensions.Length - 1 : dimensions.Length;
+        if (indexes.Length == boundCount)
+        {
+            for (var i = 0; i < boundCount; i++)
+            {
+                var index = AsInt(indexes[i]);
+                if (index < 0 || index > dimensions[i])
+                {
+                    throw new IndexOutOfRangeException($"Array index {ArrayKey(indexes)} is out of range.");
+                }
+            }
+        }
+
         var array = EnsureArray(arrayCell);
         var key = ArrayKey(indexes);
         if (!array.TryGetValue(key, out var cell))
         {
             cell = new Cell();
+            if (arrayCell.IsStringArray)
+            {
+                cell.MaxLength = RuntimeValues.dimensionedStringLength(dimensions[^1]);
+            }
+
             array[key] = cell;
         }
 
         return cell;
     }
 
-    public static object? GetArrayValue(Cell arrayCell, params object?[] indexes)
+    // With DIM a$(2,3), a$(1) is a string and a$(1,2) its second character.
+    private static bool IsElementCharacter(Cell arrayCell, object?[] indexes) =>
+        arrayCell.IsStringArray && indexes.Length == arrayCell.Dimensions.Length;
+
+    // a$(start TO finish) = value. A missing start is the first character, and a missing finish the end.
+    public static void SetStringSlice(Cell target, object? start, object? finish, object? value)
     {
-        return GetArrayCell(arrayCell, indexes).Value;
+        var first = start is null ? 1 : AsInt(start);
+        int? last = finish is null ? null : AsInt(finish);
+        var text = RuntimeValues.replaceSlice(AsString(target.Value), target.MaxLength, first, last, AsString(value));
+        target.Value = text is null
+            ? throw new IndexOutOfRangeException($"String range {first} TO {last} is out of range.")
+            : text.Value;
     }
+
+    public static object? GetArrayValue(Cell arrayCell, params object?[] indexes) =>
+        IsElementCharacter(arrayCell, indexes)
+            ? GetStringCharValue(GetArrayCell(arrayCell, indexes[..^1]), indexes[^1])
+            : GetArrayCell(arrayCell, indexes).Value;
 
     public static void SetArrayValue(Cell arrayCell, object? value, params object?[] indexes)
     {
-        GetArrayCell(arrayCell, indexes).Value = value;
+        if (IsElementCharacter(arrayCell, indexes))
+        {
+            SetStringCharValue(GetArrayCell(arrayCell, indexes[..^1]), indexes[^1], value);
+        }
+        else if (arrayCell.Value is string && indexes.Length == 1)
+        {
+            SetStringCharValue(arrayCell, indexes[0], value);
+        }
+        else
+        {
+            GetArrayCell(arrayCell, indexes).Value = value;
+        }
     }
 
-    public static object? GetStringCharValue(object? source, object? index)
+    // Character 0 of a DIMmed string is its length, and those past its text read as spaces.
+    public static object? GetStringCharValue(Cell source, object? index)
     {
-        var text = AsString(source);
+        var text = AsString(source.Value);
         var oneBasedIndex = AsInt(index);
-        if (oneBasedIndex < 1 || oneBasedIndex > text.Length)
+        if (oneBasedIndex >= 1 && oneBasedIndex <= text.Length)
+        {
+            return text[oneBasedIndex - 1].ToString();
+        }
+
+        if (source.MaxLength is not int length)
         {
             return string.Empty;
         }
 
-        return text[oneBasedIndex - 1].ToString();
+        if (oneBasedIndex < 0 || oneBasedIndex > length)
+        {
+            throw new IndexOutOfRangeException($"String index {oneBasedIndex} is out of range.");
+        }
+
+        return oneBasedIndex == 0 ? text.Length : " ";
     }
 
     public static Cell InvalidReferenceActualCell(string message) => throw new InvalidOperationException(message);
@@ -891,46 +1065,51 @@ public static class GeneratedRuntime
         return new NotSupportedException($"Built-in statement '{name}' is not supported by the generated C# backend yet.");
     }
 
+    // Changes a character of the text. Room that DIM made past the text can be written to, but the
+    // string's length stays as it is.
     public static void SetStringCharValue(Cell target, object? index, object? replacement)
     {
         var text = AsString(target.Value);
         var oneBasedIndex = AsInt(index);
-        if (oneBasedIndex < 1)
+        if (oneBasedIndex >= 1 && oneBasedIndex <= text.Length)
         {
-            return;
+            var buffer = text.ToCharArray();
+            var replacementText = AsString(replacement);
+            buffer[oneBasedIndex - 1] = replacementText.Length > 0 ? replacementText[0] : ' ';
+            target.Value = new string(buffer);
         }
-
-        var zeroBasedIndex = oneBasedIndex - 1;
-        var replacementText = AsString(replacement);
-        var replacementChar = replacementText.Length > 0 ? replacementText[0] : ' ';
-        var bufferLength = Math.Max(text.Length, zeroBasedIndex + 1);
-        var buffer = new string(' ', bufferLength).ToCharArray();
-
-        for (var i = 0; i < text.Length; i++)
+        else if (oneBasedIndex < 1 || target.MaxLength is not int length || oneBasedIndex > length)
         {
-            buffer[i] = text[i];
+            throw new IndexOutOfRangeException($"String index {oneBasedIndex} is out of range.");
         }
-
-        buffer[zeroBasedIndex] = replacementChar;
-        target.Value = new string(buffer);
     }
 
     public static object? Identity(object? value) => value;
     public static object? Negate(object? value) => -AsDouble(value);
-    public static object? BitwiseNot(object? value) => ~AsInt(value);
+    // NOT, AND, OR and XOR are logical: any number but 0 is true, and the result is 1 or 0.
+    public static object? LogicalNot(object? value) => AsDouble(value) == 0.0 ? 1 : 0;
+    public static object? LogicalAnd(object? left, object? right) => AsDouble(left) != 0.0 & AsDouble(right) != 0.0 ? 1 : 0;
+    public static object? LogicalOr(object? left, object? right) => AsDouble(left) != 0.0 | AsDouble(right) != 0.0 ? 1 : 0;
+    public static object? LogicalXor(object? left, object? right) => AsDouble(left) != 0.0 ^ AsDouble(right) != 0.0 ? 1 : 0;
+    public static object? BitwiseNot(object? value) => ~AsInteger(value);
     // + is always arithmetic in SuperBASIC; & concatenates.
-    public static object? Add(object? left, object? right) => AsDouble(left) + AsDouble(right);
-    public static object? Subtract(object? left, object? right) => AsDouble(left) - AsDouble(right);
-    public static object? Multiply(object? left, object? right) => AsDouble(left) * AsDouble(right);
-    public static object? Divide(object? left, object? right) => AsDouble(left) / AsDouble(right);
-    public static object? Power(object? left, object? right) => Math.Pow(AsDouble(left), AsDouble(right));
+    public static object? Add(object? left, object? right) => Finite(AsDouble(left) + AsDouble(right));
+    public static object? Subtract(object? left, object? right) => Finite(AsDouble(left) - AsDouble(right));
+    public static object? Multiply(object? left, object? right) => Finite(AsDouble(left) * AsDouble(right));
+    public static object? Divide(object? left, object? right) => Finite(AsDouble(left) / AsDouble(right));
+    public static object? Power(object? left, object? right) => Finite(Math.Pow(AsDouble(left), AsDouble(right)));
     public static object? Concat(object? left, object? right) => AsString(left) + AsString(right);
-    public static object? IntegerDivide(object? left, object? right) => AsInt(left) / AsInt(right);
-    public static object? Modulo(object? left, object? right) => AsInt(left) % AsInt(right);
-    public static object? BitwiseAnd(object? left, object? right) => AsInt(left) & AsInt(right);
-    public static object? BitwiseOr(object? left, object? right) => AsInt(left) | AsInt(right);
-    public static object? BitwiseXor(object? left, object? right) => AsInt(left) ^ AsInt(right);
-    public static int CompareEqual(object? left, object? right) => Equals(left is string || right is string ? AsString(left) : AsDouble(left), left is string || right is string ? AsString(right) : AsDouble(right)) ? 1 : 0;
+    public static object? IntegerDivide(object? left, object? right) => IntegerResult(RuntimeValues.floorDivide(AsInteger(left), AsInteger(right)));
+    public static object? Modulo(object? left, object? right) => RuntimeValues.floorModulo(AsInteger(left), AsInteger(right));
+    public static object? BitwiseAnd(object? left, object? right) => AsInteger(left) & AsInteger(right);
+    public static object? BitwiseOr(object? left, object? right) => AsInteger(left) | AsInteger(right);
+    public static object? BitwiseXor(object? left, object? right) => AsInteger(left) ^ AsInteger(right);
+    // Strings compare as the QL ROM compares them: letters in order, and numbers inside them by value.
+    private static int Compare(object? left, object? right) =>
+        left is string || right is string
+            ? RuntimeValues.compareStrings(false, AsString(left), AsString(right))
+            : AsDouble(left).CompareTo(AsDouble(right));
+    public static int CompareEqual(object? left, object? right) => Compare(left, right) == 0 ? 1 : 0;
     public static int CompareAlmostEqual(object? left, object? right) =>
         left is string || right is string
             ? (RuntimeValues.almostEqualStrings(AsString(left), AsString(right)) ? 1 : 0)
@@ -938,12 +1117,12 @@ public static class GeneratedRuntime
                 ? ((int)left == (int)right ? 1 : 0)
                 : (RuntimeValues.almostEqualFloats(AsDouble(left), AsDouble(right)) ? 1 : 0);
     public static int CompareNotEqual(object? left, object? right) => CompareEqual(left, right) == 0 ? 1 : 0;
-    public static int CompareLessThan(object? left, object? right) => (left is string || right is string ? string.CompareOrdinal(AsString(left), AsString(right)) < 0 : AsDouble(left) < AsDouble(right)) ? 1 : 0;
-    public static int CompareLessThanOrEqual(object? left, object? right) => (left is string || right is string ? string.CompareOrdinal(AsString(left), AsString(right)) <= 0 : AsDouble(left) <= AsDouble(right)) ? 1 : 0;
-    public static int CompareGreaterThan(object? left, object? right) => (left is string || right is string ? string.CompareOrdinal(AsString(left), AsString(right)) > 0 : AsDouble(left) > AsDouble(right)) ? 1 : 0;
-    public static int CompareGreaterThanOrEqual(object? left, object? right) => (left is string || right is string ? string.CompareOrdinal(AsString(left), AsString(right)) >= 0 : AsDouble(left) >= AsDouble(right)) ? 1 : 0;
-    // a$ INSTR b$ is the position of a$ within b$.
-    public static int Instr(object? left, object? right) => AsString(right).IndexOf(AsString(left), StringComparison.Ordinal) + 1;
+    public static int CompareLessThan(object? left, object? right) => Compare(left, right) < 0 ? 1 : 0;
+    public static int CompareLessThanOrEqual(object? left, object? right) => Compare(left, right) <= 0 ? 1 : 0;
+    public static int CompareGreaterThan(object? left, object? right) => Compare(left, right) > 0 ? 1 : 0;
+    public static int CompareGreaterThanOrEqual(object? left, object? right) => Compare(left, right) >= 0 ? 1 : 0;
+    // a$ INSTR b$ is the position of a$ within b$, ignoring case.
+    public static int Instr(object? left, object? right) => RuntimeValues.findString(AsString(left), AsString(right));
     public static object? SliceRange(object? left, object? right) => (AsInt(left), AsInt(right));
     public static object? ApplyUnary(string name, object? value) => throw new NotSupportedException($"Unary operator '{name}' is not supported by the generated backend yet.");
     public static object? ApplyBinary(string name, object? left, object? right) => throw new NotSupportedException($"Binary operator '{name}' is not supported by the generated backend yet.");

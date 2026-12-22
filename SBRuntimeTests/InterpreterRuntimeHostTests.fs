@@ -72,7 +72,7 @@ let ``interpreter peek and poke built-ins use little endian virtual memory`` () 
             | Result.Ok result -> result.Output
             | Result.Error err -> Assert.Fail($"Expected interpretation to succeed, got %A{err}"); []
 
-    Assert.That(String.concat "|" output, Is.EqualTo("18 86 52 13398 305419896"))
+    Assert.That(String.concat "|" output, Is.EqualTo("188652133983.054199E8"))
     Assert.That(screenState.Memory[100], Is.EqualTo(18uy))
     Assert.That(screenState.Memory[200], Is.EqualTo(0x56uy))
     Assert.That(screenState.Memory[201], Is.EqualTo(0x34uy))
@@ -608,7 +608,7 @@ let ``default host supports peek and poke built-ins`` () =
                                                                  call "PEEK_W" [ num "200" ] ]) ]) ])
 
     let output = runProgram ast
-    Assert.That(String.concat "|" output, Is.EqualTo("18 52 4660"))
+    Assert.That(String.concat "|" output, Is.EqualTo("18524660"))
 
 [<Test>]
 let ``interpreter runtime errors prefer BASIC line numbers in messages`` () =
@@ -653,7 +653,7 @@ let ``interpreter when error exposes ernum and erlin and can continue`` () =
               Line(pos, Some 40, [ ProcedureCall(pos, "PRINT", [ str "\"ok\"" ]) ]) ])
 
     let outputs = runProgram ast
-    Assert.That(String.concat "|" outputs, Is.EqualTo("-16 20|ok"))
+    Assert.That(String.concat "|" outputs, Is.EqualTo("-1620|ok"))
 
 [<Test>]
 let ``interpreter when error report writes last error to channel zero`` () =
@@ -713,7 +713,7 @@ let ``interpreter continue preserves when error for subsequent errors`` () =
                                    ProcedureCall(pos, "PRINT", [ str "\"after-second\"" ]) ]) ])
 
     let outputs = runProgram ast
-    Assert.That(String.concat "|" outputs, Is.EqualTo("1 -16 20|after-first|1 -16 30|after-second"))
+    Assert.That(String.concat "|" outputs, Is.EqualTo("1-1620|after-first|1-1630|after-second"))
 
 [<Test>]
 let ``interpreter later when error replaces previous handler`` () =
@@ -866,7 +866,7 @@ let ``interpreter reads data and restores by line`` () =
 
     let output = runProgram ast
 
-    Assert.That(String.concat "|" output, Is.EqualTo("1 2 1"))
+    Assert.That(String.concat "|" output, Is.EqualTo("121"))
 
 [<Test>]
 let ``interpreter restore to non data line uses next data line`` () =
@@ -894,7 +894,7 @@ let ``interpreter reads hex data literals as signed 32 bit integers`` () =
 
     let output = runProgram ast
 
-    Assert.That(String.concat "|" output, Is.EqualTo("21383 26378 15932 9999 -19833 28418"))
+    Assert.That(String.concat "|" output, Is.EqualTo("2138326378159329999-1983328418"))
 
 [<Test>]
 let ``interpreter default input prompt follows default screen cursor state`` () =
@@ -1942,7 +1942,7 @@ let ``interpreter append adds to existing file channels`` () =
 
         match result with
         | Result.Ok execution ->
-            Assert.That(execution.Output |> Seq.last, Is.EqualTo("hello again"))
+            Assert.That(execution.Output |> Seq.last, Is.EqualTo("helloagain"))
             let lines = File.ReadAllLines(tempPath)
             Assert.That(lines.Length, Is.EqualTo(2))
             Assert.That(lines[0], Is.EqualTo("hello"))
@@ -2133,7 +2133,7 @@ let ``interpreter append supports directory backed devices`` () =
 
         match result with
         | Result.Ok execution ->
-            Assert.That(execution.Output |> Seq.last, Is.EqualTo("hello again"))
+            Assert.That(execution.Output |> Seq.last, Is.EqualTo("helloagain"))
             let lines = File.ReadAllLines(devicePath)
             Assert.That(lines.Length, Is.EqualTo(2))
             Assert.That(lines[0], Is.EqualTo("hello"))
@@ -2212,7 +2212,7 @@ let ``interpreter eof reflects file channel read position`` () =
 
         match result with
         | Result.Ok execution ->
-            Assert.That(execution.Output |> Seq.last, Is.EqualTo("0 hello 1"))
+            Assert.That(execution.Output |> Seq.last, Is.EqualTo("0hello1"))
         | Result.Error err ->
             Assert.Fail($"Expected interpretation to succeed, got %A{err}")
     finally

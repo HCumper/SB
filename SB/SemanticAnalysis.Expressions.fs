@@ -416,6 +416,11 @@ let private updateSymbolValue valueText (symbol: Symbol) =
     | _ -> symbol
 
 let updateSymbolType inferredType (symbol: Symbol) =
+    // A name's suffix settles its type: r% = 2.5 stores an integer, and r% stays one.
+    let mergeTypes current inferred =
+        match suffixDeclaredType (Symbol.name symbol) with
+        | SBType.Unknown -> mergeTypes current inferred
+        | declared -> declared
     let mergedType = mergeTypes (Symbol.typ symbol) inferredType
     match symbol with
     | VariableSym symbol ->

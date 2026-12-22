@@ -325,6 +325,12 @@ let private emitCall targetName args =
         let argsText = String.concat ", " args
         $"{targetName}({argsText})"
 
+/// A target a$(2 TO 4), or b$(1, 2 TO 4): the element's subscripts, and the slice's start and finish.
+let private (|SliceSubscripts|_|) indexes =
+    match List.tryLast indexes with
+    | Some(Binary(SliceRange, start, finish, _, _)) -> Some(List.take (List.length indexes - 1) indexes, start, finish)
+    | _ -> None
+
 let rec private emitTargetCellRef ctx = function
     | WriteVar(symbolId, _, _) -> storageCellRef ctx symbolId
     | WriteArrayElem(symbolId, indexes, _, _) ->
@@ -386,7 +392,9 @@ and private emitExpr ctx = function
         | Hash
         | FollowedBy _ -> value
         | Negate -> $"negate_value({value})"
-        | BitwiseNot | IntegerNot -> $"bitwise_not_value({value})"
+        // HIR's Bitwise operators are SuperBASIC's NOT, AND, OR and XOR, which are logical.
+        | BitwiseNot -> $"logical_not_value({value})"
+        | IntegerNot -> $"bitwise_not_value({value})"
         | UnaryUnknown name -> $"unsupported_unary(\"{escapeCString name}\", {value})"
     | Binary(op, lhs, rhs, _, _) ->
         let left = emitExpr ctx lhs
@@ -400,9 +408,12 @@ and private emitExpr ctx = function
         | Concat -> $"concat_value({left}, {right})"
         | IntegerDivide -> $"integer_divide_value({left}, {right})"
         | Modulo -> $"modulo_value({left}, {right})"
-        | BitwiseAnd | IntegerAnd -> $"bitwise_and_value({left}, {right})"
-        | BitwiseOr | IntegerOr -> $"bitwise_or_value({left}, {right})"
-        | BitwiseXor | IntegerXor -> $"bitwise_xor_value({left}, {right})"
+        | BitwiseAnd -> $"logical_and_value({left}, {right})"
+        | IntegerAnd -> $"bitwise_and_value({left}, {right})"
+        | BitwiseOr -> $"logical_or_value({left}, {right})"
+        | IntegerOr -> $"bitwise_or_value({left}, {right})"
+        | BitwiseXor -> $"logical_xor_value({left}, {right})"
+        | IntegerXor -> $"bitwise_xor_value({left}, {right})"
         | Equal -> $"compare_equal({left}, {right})"
         | AlmostEqual -> $"compare_almost_equal({left}, {right})"
         | NotEqual -> $"compare_not_equal({left}, {right})"
@@ -430,7 +441,22 @@ let private emitTargetWriteValue ctx target sourceType valueExpr =
             valueExpr
         else
             emitCall "coerce_assignment_value" [ typeTag (targetType target); valueExpr ]
+    let sliceWrite cell elementIndexes start finish =
+        let element =
+            if List.isEmpty elementIndexes then cell
+            else emitCall "get_array_cell" ([ cell; string elementIndexes.Length ] @ (elementIndexes |> List.map (emitExpr ctx)))
+        emitCall "set_string_slice" [ element; emitExpr ctx start; emitExpr ctx finish; coercedValueExpr ] + ";"
     match target with
+    | WriteArrayElem(symbolId, SliceSubscripts(elementIndexes, start, finish), _, _) ->
+        sliceWrite (storageCellRef ctx symbolId) elementIndexes start finish
+    | WriteStringChar(symbolId, Binary(SliceRange, start, finish, _, _), _, _) ->
+        sliceWrite (storageCellRef ctx symbolId) [] start finish
+    | DynamicWriteArrayElem(name, SliceSubscripts(elementIndexes, start, finish), _, _) ->
+        sliceWrite (emitCall "lookup_dynamic_cell" [ $"\"{escapeCString name}\"" ]) elementIndexes start finish
+    | DynamicWriteStringChar(name, Binary(SliceRange, start, finish, _, _), _, _) ->
+        sliceWrite (emitCall "lookup_dynamic_cell" [ $"\"{escapeCString name}\"" ]) [] start finish
+    | WriteVar(_, HirType.String, _)
+    | DynamicWriteVar(_, HirType.String, _) -> emitCall "store_string" [ emitTargetCellRef ctx target; coercedValueExpr ] + ";"
     | WriteVar(symbolId, _, _) -> $"{cellValueExpr (storageCellRef ctx symbolId)} = {coercedValueExpr};"
     | WriteArrayElem(symbolId, indexes, _, _) ->
         emitCall "set_array_value" ([ storageCellRef ctx symbolId; coercedValueExpr; string indexes.Length ] @ (indexes |> List.map (emitExpr ctx))) + ";"
@@ -445,7 +471,14 @@ let private emitTargetWriteValue ctx target sourceType valueExpr =
         emitCall "set_string_char_value" [ emitCall "lookup_dynamic_cell" [ $"\"{escapeCString name}\"" ]; $"as_int({emitExpr ctx index})"; coercedValueExpr ] + ";"
 
 let private emitTargetWrite ctx target value =
-    emitTargetWriteValue ctx target (exprType value) (emitExpr ctx value)
+    // An integer expression such as a% + b% can be too large for an integer variable, so it is
+    // converted like a float, which checks its range.
+    let sourceType =
+        match targetType target, value with
+        | HirType.Int, Literal(ConstInt value, _, _) when value >= -32768 && value <= 32767 -> HirType.Int
+        | HirType.Int, _ -> HirType.Float
+        | _ -> exprType value
+    emitTargetWriteValue ctx target sourceType (emitExpr ctx value)
 
 let rec private findNextLineNumber block index inheritedNextLine =
     block
@@ -486,76 +519,22 @@ and private emitIf ctx builder level gosubReturnStart gosubReturnCount activeHan
         appendLine builder level "}"
     | None -> ()
 
-and private emitFor ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine inheritedNextLine loopId symbolId startExpr endExpr stepExpr body =
+// Every value is evaluated once, before the first pass. The runtime takes the loop variable through them.
+and private emitFor ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine inheritedNextLine loopId symbolId (items: HirForItem list) body =
     let (LoopId id) = loopId
-    let counter = storageName ctx symbolId
-    let indexName = $"loop_{id}_index"
-    let endName = $"loop_{id}_end"
-    let stepName = $"loop_{id}_step"
-    appendLine builder level "{"
-    appendLine builder (level + 1) $"int {stepName} = as_int({emitExpr ctx stepExpr});"
-    appendLine builder (level + 1) $"int {endName} = as_int({emitExpr ctx endExpr});"
-    appendLine builder (level + 1) $"int {indexName} = as_int({emitExpr ctx startExpr});"
-    appendLine builder (level + 1) $"for (; ({stepName} >= 0) ? ({indexName} <= {endName}) : ({indexName} >= {endName}); {indexName} += {stepName})"
-    appendLine builder (level + 1) "{"
-    appendLine builder (level + 2) $"{cellValueExpr (storageCellRef ctx symbolId)} = make_int({indexName});"
-    emitBlock ctx builder (level + 2) gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine inheritedNextLine body
-    appendLine builder (level + 2) $"loop_{id}_next: ;"
-    appendLine builder (level + 1) "}"
-    appendLine builder (level + 1) $"loop_{id}_exit: ;"
-    appendLine builder level "}"
-
-// Every value of the list is evaluated once, before the first iteration.
-and private emitForSequence ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine inheritedNextLine loopId symbolId (items: HirForItem list) body =
-    let (LoopId id) = loopId
-    let counterValue = cellValueExpr (storageCellRef ctx symbolId)
+    let isInteger = if (Map.find symbolId ctx.Storages).Name.EndsWith '%' then 1 else 0
     // One value for an item, or the start, end and step of a range.
     let values = items |> List.collect forItemExprs |> List.map (emitExpr ctx) |> String.concat ", "
     let widths = items |> List.map (forItemExprs >> List.length >> string) |> String.concat ", "
-    let valuesName = $"loop_{id}_values"
-    let widthsName = $"loop_{id}_widths"
-    let itemName = $"loop_{id}_item"
-    let offsetName = $"loop_{id}_offset"
-    let inRangeName = $"loop_{id}_in_range"
-    let rangeIndexName = $"loop_{id}_range_index"
-    let rangeEndName = $"loop_{id}_range_end"
-    let rangeStepName = $"loop_{id}_range_step"
     appendLine builder level "{"
-    appendLine builder (level + 1) $"Value {valuesName}[] = {{ {values} }};"
-    appendLine builder (level + 1) $"static const int {widthsName}[] = {{ {widths} }};"
-    for name in [ itemName; offsetName; inRangeName; rangeIndexName; rangeEndName; rangeStepName ] do
-        appendLine builder (level + 1) $"int {name} = 0;"
-    appendLine builder (level + 1) $"loop_{id}_dispatch: ;"
-    appendLine builder (level + 1) $"while ({itemName} < {items.Length})"
+    appendLine builder (level + 1) $"Value loop_{id}_values[] = {{ {values} }};"
+    appendLine builder (level + 1) $"static const int loop_{id}_widths[] = {{ {widths} }};"
+    appendLine builder (level + 1) $"ForLoop loop_{id} = make_for_loop({storageCellRef ctx symbolId}, {isInteger}, loop_{id}_values, loop_{id}_widths, {items.Length});"
+    appendLine builder (level + 1) $"while (next_for_pass(&loop_{id}))"
     appendLine builder (level + 1) "{"
-    appendLine builder (level + 2) $"if ({widthsName}[{itemName}] == 1)"
-    appendLine builder (level + 2) "{"
-    appendLine builder (level + 3) $"{counterValue} = {valuesName}[{offsetName}++];"
-    appendLine builder (level + 3) $"{itemName}++;"
-    appendLine builder (level + 3) $"goto loop_{id}_body;"
-    appendLine builder (level + 2) "}"
-    appendLine builder (level + 2) $"if (!{inRangeName})"
-    appendLine builder (level + 2) "{"
-    appendLine builder (level + 3) $"{rangeIndexName} = as_int({valuesName}[{offsetName}]);"
-    appendLine builder (level + 3) $"{rangeEndName} = as_int({valuesName}[{offsetName} + 1]);"
-    appendLine builder (level + 3) $"{rangeStepName} = as_int({valuesName}[{offsetName} + 2]);"
-    appendLine builder (level + 3) $"{inRangeName} = 1;"
-    appendLine builder (level + 2) "}"
-    appendLine builder (level + 2) $"if (({rangeStepName} >= 0) ? ({rangeIndexName} <= {rangeEndName}) : ({rangeIndexName} >= {rangeEndName}))"
-    appendLine builder (level + 2) "{"
-    appendLine builder (level + 3) $"{counterValue} = make_int({rangeIndexName});"
-    appendLine builder (level + 3) $"{rangeIndexName} += {rangeStepName};"
-    appendLine builder (level + 3) $"goto loop_{id}_body;"
-    appendLine builder (level + 2) "}"
-    appendLine builder (level + 2) $"{inRangeName} = 0;"
-    appendLine builder (level + 2) $"{offsetName} += 3;"
-    appendLine builder (level + 2) $"{itemName}++;"
+    emitBlock ctx builder (level + 2) gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine inheritedNextLine body
+    appendLine builder (level + 2) $"loop_{id}_next: ;"
     appendLine builder (level + 1) "}"
-    appendLine builder (level + 1) $"goto loop_{id}_exit;"
-    appendLine builder (level + 1) $"loop_{id}_body: ;"
-    emitBlock ctx builder (level + 1) gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine inheritedNextLine body
-    appendLine builder (level + 1) $"loop_{id}_next: ;"
-    appendLine builder (level + 1) $"goto loop_{id}_dispatch;"
     appendLine builder (level + 1) $"loop_{id}_exit: ;"
     appendLine builder level "}"
 
@@ -713,9 +692,9 @@ and private emitStmtCore ctx builder level gosubReturnStart gosubReturnCount act
     | If(condition, thenBlock, elseBlock, _) ->
         emitIf ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine nextLine condition thenBlock elseBlock
     | For(loopId, symbolId, startExpr, endExpr, stepExpr, body, _) ->
-        emitFor ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine nextLine loopId symbolId startExpr endExpr stepExpr body
+        emitFor ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine nextLine loopId symbolId [ ForRange(startExpr, endExpr, stepExpr) ] body
     | ForSequence(loopId, symbolId, items, body, _) ->
-        emitForSequence ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine nextLine loopId symbolId items body
+        emitFor ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine nextLine loopId symbolId items body
     | Repeat(loopId, _, body, _) ->
         emitRepeat ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError currentLine nextLine loopId body
     | Exit(loopId, _) ->
@@ -772,8 +751,15 @@ and private emitStmtCore ctx builder level gosubReturnStart gosubReturnCount act
             appendLine builder level (emitTargetWriteValue ctx target (targetType target) valueExpr))
     | Remark(text, _) ->
         appendLine builder level $"/* {escapeCString text} */"
-    // Storage is sized from the constant bounds at startup; DIM itself does nothing here.
-    | Dim _ -> ()
+    | Dim(symbolId, bounds, _) ->
+        let cell = storageCellRef ctx symbolId
+        let bounds = bounds |> List.map (emitExpr ctx)
+        match Map.tryFind symbolId ctx.Storages |> Option.map _.Type with
+        | Some(Array elementType) ->
+            let holdsStrings = if elementType = HirType.String then "1" else "0"
+            appendLine builder level (emitCall "dimension_array" ([ cell; holdsStrings; string bounds.Length ] @ bounds) + ";")
+        | Some HirType.String -> appendLine builder level (emitCall "dimension_string" [ cell; List.last bounds ] + ";")
+        | _ -> ()
 
 and private emitStmt ctx builder level gosubReturnStart gosubReturnCount activeHandlerVar hasWhenError stmtId currentLine nextLine nextStmtIdOpt stmt =
     if hasWhenError then
@@ -814,12 +800,13 @@ let private emitStorageDeclarations (ctx: EmitterContext) (builder: StringBuilde
 
 let private emitArrayDimensionRegistration ctx builder level (storage: HirStorage) =
     match storage.Type, storage.Dimensions with
-    | Array _, Some dimensions when not dimensions.IsEmpty ->
+    | Array elementType, Some dimensions when not dimensions.IsEmpty ->
+        let holdsStrings = if elementType = HirType.String then 1 else 0
         let args =
             dimensions
             |> List.map string
             |> String.concat ", "
-        appendLine builder level $"register_array_dimensions({storageCellRef ctx storage.Symbol}, {dimensions.Length}, {args});"
+        appendLine builder level $"register_array_dimensions({storageCellRef ctx storage.Symbol}, {holdsStrings}, {dimensions.Length}, {args});"
     | _ -> ()
 
 let private emitStatementResumeDispatch builder level startStmtId endStmtId targetVar =

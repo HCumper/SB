@@ -583,7 +583,14 @@ let ``a backslash after INPUT is a newline before its prompt, not a channel`` ()
 
 [<Test>]
 let ``a name with no suffix holds a floating point value`` () =
-    Assert.That(String.concat "|" (runSource "10 n=1:n=n/2:PRINT n\n"), Is.EqualTo("0.5"))
+    Assert.That(String.concat "|" (runSource "10 n=1:n=n/2:PRINT n\n"), Is.EqualTo(".5"))
+
+// The QL writes numbers in up to 7 digits, without a leading 0 (RuntimeValues.formatNumber),
+// and puts nothing between items after ';'.
+[<Test>]
+let ``PRINT writes numbers as the QL does`` () =
+    let output = runSource "10 a=1 : k=1\n20 PRINT a/3;\" \";1E6*a;\" \";-a/2\n30 PRINT \"k\";k;\"/\";k+.25\n40 b$=a/4 : PRINT b$;LEN(b$)\n"
+    Assert.That(String.concat "|" output, Is.EqualTo(".3333333 1E6 -.5|k1/1.25|.253"))
 
 [<Test>]
 let ``a string is converted where a number is expected`` () =
@@ -627,6 +634,50 @@ let ``a WHEN_ERROR 1 handler is tried before WHEN ERROR`` () =
     let output =
         runSource "10 n=0 : z=0\n20 WHEN ERRor\n30 PRINT \"level 0\"\n40 CONTINUE\n50 END WHEN\n60 WHEN_ERROR 1\n70 n=n+1 : PRINT \"level 1\"\n80 IF n=1 THEN z=1 : RETRY\n90 END_WHEN\n100 x=1 DIV z : PRINT \"retried\"\n110 z=0 : x=1 DIV z\n120 PRINT \"end\"\n"
     Assert.That(String.concat "|" output, Is.EqualTo("level 1|retried|level 1|level 0|end"))
+
+// Turbo's RETRY_HERE sets where RETRY resumes (lib537 retry): after it, not at the statement that failed.
+[<Test>]
+let ``RETRY resumes after RETRY_HERE`` () =
+    let output =
+        runSource "10 z=0\n20 WHEN ERRor\n30 z=1 : RETRY\n40 END WHEN\n50 RETRY_HERE : PRINT \"here\";z\n60 x=1 DIV z : PRINT \"done\"\n"
+    Assert.That(String.concat "|" output, Is.EqualTo("here0|here1|done"))
+
+// RETRY_HERE 1 sets the point of WHEN_ERROR 1's RETRY only; plain RETRY_HERE sets both.
+[<Test>]
+let ``RETRY in WHEN_ERROR 1 resumes after RETRY_HERE 1`` () =
+    let output =
+        runSource "10 z=0\n20 WHEN_ERROR 1\n30 z=1 : RETRY\n40 END_WHEN\n50 RETRY_HERE 1 : PRINT \"one\"\n60 RETRY_HERE 0 : PRINT \"zero\"\n70 x=1 DIV z : PRINT \"done\"\n"
+    Assert.That(String.concat "|" output, Is.EqualTo("one|zero|one|zero|done"))
+
+[<Test>]
+let ``RETRY in a function or procedure resumes after the caller's RETRY_HERE`` () =
+    let source =
+        "10 WHEN ERRor\n20 PRINT \"handler\";ERNUM : z%=1 : RETRY\n30 END WHEN\n40 FOR i=1 TO 2\n50 z%=0 : RETRY_HERE\n60 PRINT \"pass\";i;\" z\";z%\n"
+        + "70 IF i=1 THEN PRINT \"fn\";f(z%)\n80 IF i=2 THEN p z%\n90 END FOR i\n100 PRINT \"end\"\n"
+        + "110 DEFine FuNction f(a)\n120 RETurn 10 DIV a\n130 END DEFine\n140 DEFine PROCedure p(a)\n150 LOCal q\n160 q=5 DIV a : PRINT \"proc\";q\n170 END DEFine\n"
+    Assert.That(
+        String.concat "|" (runSource source),
+        Is.EqualTo("pass1 z0|handler-18|pass1 z1|fn10|pass2 z0|handler-18|pass2 z1|proc5|end"))
+
+// RETRY and CONTINUE go on in the loop whose body failed.
+[<Test>]
+let ``RETRY and CONTINUE in a loop body go on with the loop`` () =
+    let retried = runSource "10 WHEN ERRor\n20 z%=1 : RETRY\n30 END WHEN\n40 FOR i=1 TO 3\n50 z%=0 : x%=1 DIV z% : PRINT i\n60 END FOR i\n70 PRINT \"end\"\n"
+    Assert.That(String.concat "|" retried, Is.EqualTo("1|2|3|end"))
+    let continued = runSource "10 WHEN ERRor\n20 CONTINUE\n30 END WHEN\n40 z%=0 : FOR i=1 TO 3\n50 x%=1 DIV z% : PRINT i\n60 END FOR i\n70 PRINT \"end\"\n"
+    Assert.That(String.concat "|" continued, Is.EqualTo("1|2|3|end"))
+
+// Turbo's RETRY finds no retry point (err.nf) where the interpreter has no running block to resume.
+[<Test>]
+let ``RETRY to a RETRY_HERE in a finished block is not found`` () =
+    let path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"{System.Guid.NewGuid():N}.bas")
+    System.IO.File.WriteAllText(path, "10 WHEN ERRor\n20 RETRY\n30 END WHEN\n40 IF 1 THEN\n50 RETRY_HERE\n60 END IF\n70 x%=1 DIV 0\n")
+    try
+        match CompilerPipeline.loadRuntimeProgram CompilerPipeline.Relaxed false (Serilog.LoggerConfiguration().CreateLogger()) path with
+        | Result.Ok loaded -> interpretProgram (lowerProgram loaded.Ast) |> assertRuntimeError RetryPointNotFound |> ignore
+        | Result.Error error -> Assert.Fail($"Loading failed: {error}")
+    finally
+        System.IO.File.Delete path
 
 [<Test>]
 let ``DIV by zero is an overflow error`` () =

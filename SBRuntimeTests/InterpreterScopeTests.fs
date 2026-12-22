@@ -127,7 +127,7 @@ let ``interpreter dynamic write to caller visible string character updates calle
 
     let output = runProgram ast
 
-    Assert.That(String.concat "|" output, Is.EqualTo("aZc Z"))
+    Assert.That(String.concat "|" output, Is.EqualTo("aZcZ"))
 
 [<Test>]
 let ``interpreter local is dynamically visible to called procedure`` () =
@@ -579,7 +579,7 @@ let ``interpreter supports mixed flexible and reference parameters in one routin
 
     let output = runProgram ast
 
-    Assert.That(String.concat "|" output, Is.EqualTo("2 17"))
+    Assert.That(String.concat "|" output, Is.EqualTo("217"))
 
 [<Test>]
 let ``interpreter repeated nested reference aliasing updates caller storage`` () =

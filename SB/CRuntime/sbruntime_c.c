@@ -214,8 +214,7 @@ const char* sb_last_error_description(void) { return sb_error_description; }
 
 Cell make_cell(Value value)
 {
-    Cell cell;
-    cell.value = value;
+    Cell cell = { value, 0, 0 };
     return cell;
 }
 
@@ -378,16 +377,27 @@ Cell* lookup_dynamic_cell(const char* name)
     return NULL;
 }
 
+/* A float as an integer: SuperBASIC rounds to the nearest, and halves upwards (2.5 is 3, -2.5 is -2). */
+static double round_to_integer(double value) { return floor(value + 0.5); }
+
 int as_int(Value value)
 {
     int parsed;
     switch (value.type)
     {
         case TYPE_INT: return value.int_value;
-        case TYPE_FLOAT: return (int)llround(value.float_value);
+        case TYPE_FLOAT: return (int)round_to_integer(value.float_value);
         case TYPE_STRING: return (value.string_value && try_parse_int_strict(value.string_value, &parsed)) ? parsed : 0;
         default: return 0;
     }
+}
+
+/* A value as a 16-bit integer. One that does not fit is SuperBASIC's overflow error. */
+int as_integer(Value value)
+{
+    double number = value.type == TYPE_FLOAT ? round_to_integer(value.float_value) : (double)as_int(value);
+    if (number < -32768.0 || number > 32767.0) sb_raise_error(-18, "ERR_OV", "Overflow");
+    return (int)number;
 }
 
 double as_double(Value value)
@@ -402,6 +412,40 @@ double as_double(Value value)
     }
 }
 
+/* A number as SuperBASIC writes it, which is how the QL ROM's CN.FTOD writes a float: rounded to
+   7 significant digits; from .1 to 999999.9 in fixed form with no leading or trailing zeros (.5,
+   -2.25, 123456.7), otherwise in E form (1E6, 1.234568E7, 5E-2). Integers fit 16 bits on the QL,
+   where they come out the same either way. */
+static void format_ql_number(double value, char* buffer, size_t size)
+{
+    char scientific[32];
+    char digits[8];
+    const char* sign = value < 0 ? "-" : "";
+    int exponent;
+    int kept;
+    if (value == 0.0) { snprintf(buffer, size, "0"); return; }
+    if (value != value || value - value != 0.0) { snprintf(buffer, size, "%g", value); return; }
+    /* d.dddddde+xx: the 7 digits, rounded, and the exponent of the first. */
+    snprintf(scientific, sizeof scientific, "%.6e", fabs(value));
+    digits[0] = scientific[0];
+    memcpy(digits + 1, scientific + 2, 6);
+    digits[7] = '\0';
+    exponent = atoi(strchr(scientific, 'e') + 1);
+    for (kept = 7; kept > 1 && digits[kept - 1] == '0'; kept--) {}
+    if (exponent >= -1 && exponent <= 5)
+    {
+        int whole = exponent + 1;
+        if (kept > whole)
+            snprintf(buffer, size, "%s%.*s.%.*s", sign, whole, digits, kept - whole, digits + whole);
+        else
+            snprintf(buffer, size, "%s%.*s", sign, whole, digits);
+    }
+    else if (kept > 1)
+        snprintf(buffer, size, "%s%c.%.*sE%d", sign, digits[0], kept - 1, digits + 1, exponent);
+    else
+        snprintf(buffer, size, "%s%cE%d", sign, digits[0], exponent);
+}
+
 const char* as_string(Value value)
 {
     static char buffers[16][256];
@@ -410,8 +454,8 @@ const char* as_string(Value value)
     switch (value.type)
     {
         case TYPE_STRING: return value.string_value ? value.string_value : "";
-        case TYPE_INT: snprintf(buffer, 256, "%d", value.int_value); return buffer;
-        case TYPE_FLOAT: snprintf(buffer, 256, "%.17g", value.float_value); return buffer;
+        case TYPE_INT: format_ql_number((double)value.int_value, buffer, 256); return buffer;
+        case TYPE_FLOAT: format_ql_number(value.float_value, buffer, 256); return buffer;
         case TYPE_NULL: return "";
         default: return "<array>";
     }
@@ -421,7 +465,7 @@ Value coerce_assignment_value(ValueType target_type, Value value)
 {
     switch (target_type)
     {
-        case TYPE_INT: return make_int(as_int(value));
+        case TYPE_INT: return make_int(as_integer(value));
         case TYPE_FLOAT: return make_float(as_double(value));
         case TYPE_STRING: return make_string(as_string(value));
         default: return value;
@@ -436,7 +480,19 @@ int is_true(Value value)
 }
 
 Value negate_value(Value value) { return make_float(-as_double(value)); }
-Value bitwise_not_value(Value value) { return make_int(~as_int(value)); }
+/* NOT, AND, OR and XOR are logical: any number but 0 is true, and the result is 1 or 0. */
+Value logical_not_value(Value value) { return make_int(as_double(value) == 0.0); }
+Value logical_and_value(Value left, Value right) { return make_int(as_double(left) != 0.0 && as_double(right) != 0.0); }
+Value logical_or_value(Value left, Value right) { return make_int(as_double(left) != 0.0 || as_double(right) != 0.0); }
+Value logical_xor_value(Value left, Value right) { return make_int((as_double(left) != 0.0) != (as_double(right) != 0.0)); }
+Value bitwise_not_value(Value value) { return make_int(~as_integer(value)); }
+
+/* Division by zero, SQRT(-1) and the like are overflow errors. */
+static Value finite_value(double value)
+{
+    if (value - value != 0.0) sb_raise_error(-18, "ERR_OV", "Overflow");
+    return make_float(value);
+}
 
 Value concat_value(Value left, Value right)
 {
@@ -452,18 +508,112 @@ Value concat_value(Value left, Value right)
 }
 
 /* + adds numbers, converting a string operand as SuperBASIC does: "2026"+1 is 2027. & concatenates. */
-Value add_value(Value left, Value right) { return make_float(as_double(left) + as_double(right)); }
-Value subtract_value(Value left, Value right) { return make_float(as_double(left) - as_double(right)); }
-Value multiply_value(Value left, Value right) { return make_float(as_double(left) * as_double(right)); }
-Value divide_value(Value left, Value right) { return make_float(as_double(left) / as_double(right)); }
-Value power_value(Value left, Value right) { return make_float(pow(as_double(left), as_double(right))); }
-/* DIV or MOD by zero is SuperBASIC's overflow error, which WHEN ERROR can trap. */
-Value integer_divide_value(Value left, Value right) { int divisor = as_int(right); if (divisor == 0) sb_raise_error(-18, "ERR_OV", "Overflow"); return make_int(as_int(left) / divisor); }
-Value modulo_value(Value left, Value right) { int divisor = as_int(right); if (divisor == 0) sb_raise_error(-18, "ERR_OV", "Overflow"); return make_int(as_int(left) % divisor); }
-Value bitwise_and_value(Value left, Value right) { return make_int(as_int(left) & as_int(right)); }
-Value bitwise_or_value(Value left, Value right) { return make_int(as_int(left) | as_int(right)); }
-Value bitwise_xor_value(Value left, Value right) { return make_int(as_int(left) ^ as_int(right)); }
-Value compare_equal(Value left, Value right) { return make_int((left.type == TYPE_STRING || right.type == TYPE_STRING) ? strcmp(as_string(left), as_string(right)) == 0 : fabs(as_double(left) - as_double(right)) < 0.0000001); }
+Value add_value(Value left, Value right) { return finite_value(as_double(left) + as_double(right)); }
+Value subtract_value(Value left, Value right) { return finite_value(as_double(left) - as_double(right)); }
+Value multiply_value(Value left, Value right) { return finite_value(as_double(left) * as_double(right)); }
+Value divide_value(Value left, Value right) { return finite_value(as_double(left) / as_double(right)); }
+Value power_value(Value left, Value right) { return finite_value(pow(as_double(left), as_double(right))); }
+/* DIV rounds down, and MOD has the divisor's sign. Dividing by zero is SuperBASIC's overflow error,
+   which WHEN ERROR can trap. */
+static int floor_divide(int left, int right)
+{
+    int quotient;
+    if (right == 0) sb_raise_error(-18, "ERR_OV", "Overflow");
+    quotient = left / right;
+    return left % right != 0 && (left < 0) != (right < 0) ? quotient - 1 : quotient;
+}
+Value integer_divide_value(Value left, Value right) { return make_int(floor_divide(as_integer(left), as_integer(right))); }
+Value modulo_value(Value left, Value right) { int dividend = as_integer(left); int divisor = as_integer(right); return make_int(dividend - divisor * floor_divide(dividend, divisor)); }
+Value bitwise_and_value(Value left, Value right) { return make_int(as_integer(left) & as_integer(right)); }
+Value bitwise_or_value(Value left, Value right) { return make_int(as_integer(left) | as_integer(right)); }
+Value bitwise_xor_value(Value left, Value right) { return make_int(as_integer(left) ^ as_integer(right)); }
+
+/* Where a character sorts in the QL ROM: codes from 128, then the full stop, digits, letters
+   (AaBb...), the underscore, and the other characters in code order. */
+static int character_rank(int character)
+{
+    if (character >= 128) return character - 65536;
+    if (character == '.') return 0;
+    if (character >= '0' && character <= '9') return 1 + character - '0';
+    if (character >= 'A' && character <= 'Z') return 11 + 2 * (character - 'A');
+    if (character >= 'a' && character <= 'z') return 12 + 2 * (character - 'a');
+    return character == '_' ? 63 : 64 + character;
+}
+
+static int is_digit(char character) { return character >= '0' && character <= '9'; }
+
+/* A number inside a string: its whole digits without leading zeros, and its fraction without
+   trailing ones. */
+typedef struct NumberText { const char* whole; int whole_length; const char* fraction; int fraction_length; } NumberText;
+
+static int starts_number(const char* text) { return is_digit(text[0]) || (text[0] == '.' && is_digit(text[1])); }
+
+static const char* read_number(const char* text, NumberText* number)
+{
+    while (*text == '0') text++;
+    number->whole = text;
+    while (is_digit(*text)) text++;
+    number->whole_length = (int)(text - number->whole);
+    number->fraction = text;
+    number->fraction_length = 0;
+    if (*text == '.')
+    {
+        number->fraction = ++text;
+        while (is_digit(*text)) text++;
+        number->fraction_length = (int)(text - number->fraction);
+        while (number->fraction_length > 0 && number->fraction[number->fraction_length - 1] == '0') number->fraction_length--;
+    }
+    return text;
+}
+
+static int compare_numbers(const NumberText* left, const NumberText* right)
+{
+    int shorter = left->fraction_length < right->fraction_length ? left->fraction_length : right->fraction_length;
+    int order = left->whole_length - right->whole_length;
+    if (order == 0) order = memcmp(left->whole, right->whole, (size_t)left->whole_length);
+    if (order == 0) order = memcmp(left->fraction, right->fraction, (size_t)shorter);
+    return order != 0 ? order : left->fraction_length - right->fraction_length;
+}
+
+/* Compares strings as the QL ROM does (UT.CSTR): negative, zero or positive. Numbers inside the
+   strings compare by value, so "a9" comes before "a10" and "1" equals "01". '==' ignores case;
+   '=', '<' and the others do not. */
+static int compare_strings(int ignore_case, const char* left, const char* right)
+{
+    while (*left && *right)
+    {
+        int order;
+        if (starts_number(left) && starts_number(right))
+        {
+            NumberText left_number;
+            NumberText right_number;
+            left = read_number(left, &left_number);
+            right = read_number(right, &right_number);
+            order = compare_numbers(&left_number, &right_number);
+        }
+        else
+        {
+            int a = (unsigned char)*left++;
+            int b = (unsigned char)*right++;
+            if (ignore_case && a < 128) a = toupper(a);
+            if (ignore_case && b < 128) b = toupper(b);
+            order = character_rank(a) - character_rank(b);
+        }
+        if (order != 0) return order;
+    }
+    return (*left != 0) - (*right != 0);
+}
+
+static int compare_values(Value left, Value right)
+{
+    if (left.type == TYPE_STRING || right.type == TYPE_STRING) return compare_strings(0, as_string(left), as_string(right));
+    {
+        double l = as_double(left);
+        double r = as_double(right);
+        return (l > r) - (l < r);
+    }
+}
+Value compare_equal(Value left, Value right) { return make_int(compare_values(left, right) == 0); }
 /* SuperBASIC '==': strings equal ignoring case (QDOS comparison type 3); floats equal to within
    127 units of a QL float's 31-bit mantissa at the larger operand's exponent, about 1 part in
    10^7 (Turbo's mosteq_float); integers exactly. */
@@ -471,10 +621,7 @@ Value compare_almost_equal(Value left, Value right)
 {
     if (left.type == TYPE_STRING || right.type == TYPE_STRING)
     {
-        const char* a = as_string(left);
-        const char* b = as_string(right);
-        while (*a && *b && tolower((unsigned char)*a) == tolower((unsigned char)*b)) { a++; b++; }
-        return make_int(tolower((unsigned char)*a) == tolower((unsigned char)*b));
+        return make_int(compare_strings(1, as_string(left), as_string(right)) == 0);
     }
     if (left.type == TYPE_INT && right.type == TYPE_INT) return make_int(left.int_value == right.int_value);
     {
@@ -487,220 +634,326 @@ Value compare_almost_equal(Value left, Value right)
         return make_int(fabs(l - r) <= ldexp(127.0, exponent - 31));
     }
 }
-Value compare_not_equal(Value left, Value right) { return make_int(as_int(compare_equal(left, right)) == 0); }
-Value compare_less_than(Value left, Value right) { return make_int((left.type == TYPE_STRING || right.type == TYPE_STRING) ? strcmp(as_string(left), as_string(right)) < 0 : as_double(left) < as_double(right)); }
-Value compare_less_than_or_equal(Value left, Value right) { return make_int((left.type == TYPE_STRING || right.type == TYPE_STRING) ? strcmp(as_string(left), as_string(right)) <= 0 : as_double(left) <= as_double(right)); }
-Value compare_greater_than(Value left, Value right) { return make_int((left.type == TYPE_STRING || right.type == TYPE_STRING) ? strcmp(as_string(left), as_string(right)) > 0 : as_double(left) > as_double(right)); }
-Value compare_greater_than_or_equal(Value left, Value right) { return make_int((left.type == TYPE_STRING || right.type == TYPE_STRING) ? strcmp(as_string(left), as_string(right)) >= 0 : as_double(left) >= as_double(right)); }
-/* a$ INSTR b$ is where a$ is found in b$, as in the interpreter and the C# runtime. */
-Value instr_value(Value left, Value right) { const char* source = as_string(right); const char* found = strstr(source, as_string(left)); return make_int(found ? (int)(found - source) + 1 : 0); }
+Value compare_not_equal(Value left, Value right) { return make_int(compare_values(left, right) != 0); }
+Value compare_less_than(Value left, Value right) { return make_int(compare_values(left, right) < 0); }
+Value compare_less_than_or_equal(Value left, Value right) { return make_int(compare_values(left, right) <= 0); }
+Value compare_greater_than(Value left, Value right) { return make_int(compare_values(left, right) > 0); }
+Value compare_greater_than_or_equal(Value left, Value right) { return make_int(compare_values(left, right) >= 0); }
+
+/* a$ INSTR b$ is where a$ is found in b$, counting from 1, or 0. It ignores case. */
+Value instr_value(Value left, Value right)
+{
+    const char* sought = as_string(left);
+    const char* text = as_string(right);
+    size_t length = strlen(sought);
+    size_t start;
+    size_t i;
+    for (start = 0; start + length <= strlen(text); start++)
+    {
+        for (i = 0; i < length && toupper((unsigned char)sought[i]) == toupper((unsigned char)text[start + i]); i++) {}
+        if (i == length) return make_int((int)start + 1);
+    }
+    return make_int(0);
+}
 Value slice_range_value(Value left, Value right) { (void)left; return right; }
 Value unsupported_unary(const char* name, Value value) { runtime_not_supported(name); return value; }
 Value unsupported_binary(const char* name, Value left, Value right) { runtime_not_supported(name); return left; }
 
+/* Character 0 of a DIMmed string is its length, and those past its text read as spaces. */
 Value get_string_char_value(Cell* source, int one_based_index)
 {
-    static char buffers[16][2];
-    static int next_buffer = 0;
-    char* buffer = buffers[next_buffer++ % 16];
     const char* text = as_string(source->value);
-    size_t length = strlen(text);
+    int length = (int)strlen(text);
+    char character[2] = { ' ', '\0' };
 
-    if (one_based_index < 1 || (size_t)one_based_index > length)
-    {
-        buffer[0] = '\0';
-        buffer[1] = '\0';
-        return make_string(buffer);
-    }
-
-    buffer[0] = text[one_based_index - 1];
-    buffer[1] = '\0';
-    return make_string(buffer);
+    if (one_based_index >= 1 && one_based_index <= length) character[0] = text[one_based_index - 1];
+    else if (!source->has_max_length) return make_string("");
+    else if (one_based_index == 0) return make_int(length);
+    else if (one_based_index < 0 || one_based_index > source->max_length) sb_raise_error(-4, "ERR_OR", "Out of range");
+    return make_string(duplicate_string(character));
 }
 
+/* Changes a character of the text. Room that DIM made past the text can be written to, but the
+   string's length stays as it is. */
 void set_string_char_value(Cell* target, int one_based_index, Value replacement)
 {
     const char* existing = as_string(target->value);
     const char* replacement_text = as_string(replacement);
-    size_t existing_length = strlen(existing);
 
-    if (one_based_index < 1)
+    if (one_based_index >= 1 && one_based_index <= (int)strlen(existing))
     {
-        return;
+        char* buffer = duplicate_string(existing);
+        buffer[one_based_index - 1] = replacement_text[0] ? replacement_text[0] : ' ';
+        target->value = make_string(buffer);
     }
-
-    size_t zero_based_index = (size_t)(one_based_index - 1);
-    size_t new_length = existing_length > zero_based_index ? existing_length : (zero_based_index + 1);
-    char* buffer = (char*)malloc(new_length + 1);
-    if (!buffer) exit(1);
-
-    memset(buffer, ' ', new_length);
-    if (existing_length > 0)
+    else if (one_based_index < 1 || !target->has_max_length || one_based_index > target->max_length)
     {
-        memcpy(buffer, existing, existing_length);
+        sb_raise_error(-4, "ERR_OR", "Out of range");
     }
-
-    buffer[zero_based_index] = replacement_text[0] ? replacement_text[0] : ' ';
-    buffer[new_length] = '\0';
-
-    target->value.type = TYPE_STRING;
-    target->value.int_value = 0;
-    target->value.float_value = 0.0;
-    target->value.string_value = buffer;
-    target->value.array_value = NULL;
 }
 
-static char* build_array_key(int count, va_list args)
+/* a$(start TO finish) = value. A null start is the first character, and a null finish the end. Only
+   characters of the text change, a short value being filled out with spaces. */
+void set_string_slice(Cell* target, Value start, Value finish, Value replacement)
 {
-    static char buffer[256];
+    char* text = duplicate_string(as_string(target->value));
+    const char* source = as_string(replacement);
+    int length = (int)strlen(text);
+    int first = start.type == TYPE_NULL ? 1 : as_int(start);
+    int last = finish.type != TYPE_NULL ? as_int(finish) : target->has_max_length ? target->max_length : length;
+    int in_range = target->has_max_length ? first <= last && last <= target->max_length : first <= length && first <= last + 1;
     int i;
-    buffer[0] = '\0';
-    for (i = 0; i < count; i++)
+    if (first < 1 || !in_range) sb_raise_error(-4, "ERR_OR", "Out of range");
+    for (i = first; i <= last && i <= length; i++) text[i - 1] = *source ? *source++ : ' ';
+    target->value = make_string(text);
+}
+
+/* Stores a string, cut to the length DIM gave the variable. */
+void store_string(Cell* cell, Value value)
+{
+    char* text = duplicate_string(as_string(value));
+    if (cell->has_max_length && strlen(text) > (size_t)cell->max_length) text[cell->max_length] = '\0';
+    cell->value = make_string(text);
+}
+
+#define SB_MAX_SUBSCRIPTS 16
+
+static int read_subscripts(int count, va_list args, int* indexes)
+{
+    int i;
+    if (count > SB_MAX_SUBSCRIPTS) sb_raise_error(-15, "ERR_BP", "Bad parameter");
+    for (i = 0; i < count; i++) indexes[i] = as_int(va_arg(args, Value));
+    return count;
+}
+
+static ArrayEntry* find_entry(ArrayEntry* entry, const char* key)
+{
+    while (entry && strcmp(entry->key, key) != 0) entry = entry->next;
+    return entry;
+}
+
+static ArrayEntry* add_entry(Cell* array_cell, const char* key)
+{
+    ArrayEntry* entry = (ArrayEntry*)calloc(1, sizeof(ArrayEntry));
+    if (!entry) exit(1);
+    entry->key = duplicate_string(key);
+    entry->cell = make_cell(make_null());
+    entry->next = array_cell->value.array_value;
+    array_cell->value.array_value = entry;
+    return entry;
+}
+
+/* Finds the element with these subscripts. The last bound of a string array is the length of its
+   elements, so with DIM a$(2,3), a$(1) is a string and a$(1,2) its second character: then character
+   is set to its position, and otherwise to -1. */
+static Cell* find_element(Cell* array_cell, const int* indexes, int count, int* character)
+{
+    char key[SB_MAX_SUBSCRIPTS * 13];
+    size_t length = 0;
+    ArrayEntry* bounds;
+    ArrayEntry* entry;
+    int bound_count;
+    int i;
+
+    if (array_cell->value.type != TYPE_ARRAY) array_cell->value = make_array();
+    bounds = find_entry(array_cell->value.array_value, sb_array_dimensions_key);
+    *character = -1;
+    if (bounds)
     {
-        Value value = va_arg(args, Value);
-        char part[32];
-        snprintf(part, sizeof(part), i == 0 ? "%d" : ",%d", as_int(value));
-        strncat(buffer, part, sizeof(buffer) - strlen(buffer) - 1);
+        bound_count = bounds->holds_strings ? bounds->dimension_count - 1 : bounds->dimension_count;
+        if (bounds->holds_strings && count == bounds->dimension_count) *character = indexes[--count];
+        for (i = 0; count == bound_count && i < count; i++)
+            if (indexes[i] < 0 || indexes[i] > bounds->dimensions[i]) sb_raise_error(-4, "ERR_OR", "Out of range");
     }
-    return buffer;
+    key[0] = '\0';
+    for (i = 0; i < count; i++)
+        length += (size_t)snprintf(key + length, sizeof key - length, i == 0 ? "%d" : ",%d", indexes[i]);
+    entry = find_entry(array_cell->value.array_value, key);
+    if (!entry)
+    {
+        entry = add_entry(array_cell, key);
+        if (bounds && bounds->holds_strings)
+        {
+            int size = bounds->dimensions[bounds->dimension_count - 1];
+            entry->cell.value = make_string("");
+            entry->cell.has_max_length = 1;
+            entry->cell.max_length = size + size % 2;
+        }
+        else if (bounds) entry->cell.value = make_int(0);
+    }
+    return &entry->cell;
 }
 
 Cell* get_array_cell(Cell* array_cell, int count, ...)
 {
     va_list args;
-    char* key;
+    int indexes[SB_MAX_SUBSCRIPTS];
+    int character;
     va_start(args, count);
-    key = build_array_key(count, args);
+    read_subscripts(count, args, indexes);
     va_end(args);
-    if (array_cell->value.type != TYPE_ARRAY) array_cell->value = make_array();
-    {
-        ArrayEntry* entry;
-        for (entry = array_cell->value.array_value; entry; entry = entry->next)
-            if (strcmp(entry->key, key) == 0) return &entry->cell;
-    }
-    {
-        ArrayEntry* entry = (ArrayEntry*)calloc(1, sizeof(ArrayEntry));
-        if (!entry) exit(1);
-        entry->key = duplicate_string(key);
-        entry->cell = make_cell(make_null());
-        entry->next = array_cell->value.array_value;
-        array_cell->value.array_value = entry;
-        return &entry->cell;
-    }
+    return find_element(array_cell, indexes, count, &character);
 }
 
 Value get_array_value(Cell* array_cell, int count, ...)
 {
     va_list args;
+    int indexes[SB_MAX_SUBSCRIPTS];
+    int character;
+    Cell* element;
     va_start(args, count);
-    {
-        char* key = build_array_key(count, args);
-        ArrayEntry* entry;
-        if (array_cell->value.type != TYPE_ARRAY) array_cell->value = make_array();
-        va_end(args);
-        for (entry = array_cell->value.array_value; entry; entry = entry->next)
-        {
-            if (strcmp(entry->key, key) == 0) return entry->cell.value;
-        }
-    }
-    return make_null();
+    read_subscripts(count, args, indexes);
+    va_end(args);
+    element = find_element(array_cell, indexes, count, &character);
+    return character < 0 ? element->value : get_string_char_value(element, character);
 }
 
 void set_array_value(Cell* array_cell, Value value, int count, ...)
 {
     va_list args;
-    char* key;
-    ArrayEntry* entry;
+    int indexes[SB_MAX_SUBSCRIPTS];
+    int character;
+    Cell* element;
     va_start(args, count);
-    key = build_array_key(count, args);
+    read_subscripts(count, args, indexes);
     va_end(args);
-    if (array_cell->value.type != TYPE_ARRAY) array_cell->value = make_array();
-    for (entry = array_cell->value.array_value; entry; entry = entry->next)
+    if (array_cell->value.type == TYPE_STRING && count == 1)
     {
-        if (strcmp(entry->key, key) == 0) { entry->cell.value = value; return; }
+        set_string_char_value(array_cell, indexes[0], value);
+        return;
     }
-    entry = (ArrayEntry*)calloc(1, sizeof(ArrayEntry));
-    if (!entry) exit(1);
-    entry->key = duplicate_string(key);
-    entry->cell = make_cell(value);
-    entry->next = array_cell->value.array_value;
-    array_cell->value.array_value = entry;
+    element = find_element(array_cell, indexes, count, &character);
+    if (character >= 0) set_string_char_value(element, character, value);
+    else if (value.type == TYPE_STRING) store_string(element, value);
+    else element->value = value;
 }
 
-void register_array_dimensions(Cell* array_cell, int count, ...)
+static void set_array_dimensions(Cell* array_cell, int holds_strings, int count, const int* dimensions)
+{
+    ArrayEntry* entry;
+    if (array_cell->value.type != TYPE_ARRAY) array_cell->value = make_array();
+    entry = find_entry(array_cell->value.array_value, sb_array_dimensions_key);
+    if (!entry) entry = add_entry(array_cell, sb_array_dimensions_key);
+    entry->dimensions = (int*)malloc((size_t)count * sizeof(int));
+    if (!entry->dimensions) exit(1);
+    memcpy(entry->dimensions, dimensions, (size_t)count * sizeof(int));
+    entry->dimension_count = count;
+    entry->holds_strings = holds_strings;
+}
+
+void register_array_dimensions(Cell* array_cell, int holds_strings, int count, ...)
 {
     va_list args;
+    int dimensions[SB_MAX_SUBSCRIPTS];
     int i;
-    ArrayEntry* entry;
-    size_t buffer_size;
-    char* buffer;
-    size_t offset = 0;
-
-    if (count <= 0) return;
-    if (array_cell->value.type != TYPE_ARRAY) array_cell->value = make_array();
-
-    for (entry = array_cell->value.array_value; entry; entry = entry->next)
-    {
-        if (strcmp(entry->key, sb_array_dimensions_key) == 0) break;
-    }
-
-    if (!entry)
-    {
-        entry = (ArrayEntry*)calloc(1, sizeof(ArrayEntry));
-        if (!entry) exit(1);
-        entry->key = duplicate_string(sb_array_dimensions_key);
-        entry->cell = make_cell(make_null());
-        entry->next = array_cell->value.array_value;
-        array_cell->value.array_value = entry;
-    }
-
-    buffer_size = (size_t)(count * 32 + 1);
-    buffer = (char*)malloc(buffer_size);
-    if (!buffer) exit(1);
-    buffer[0] = '\0';
-
+    if (count <= 0 || count > SB_MAX_SUBSCRIPTS) return;
     va_start(args, count);
-    for (i = 0; i < count; i++)
-    {
-        int dimension = va_arg(args, int);
-        offset += (size_t)snprintf(buffer + offset, buffer_size - offset, i == 0 ? "%d" : ",%d", dimension);
-    }
+    for (i = 0; i < count; i++) dimensions[i] = va_arg(args, int);
     va_end(args);
+    set_array_dimensions(array_cell, holds_strings, count, dimensions);
+}
 
-    entry->cell.value = make_string(buffer);
+static int dimension_size(Value value)
+{
+    int size = as_integer(value);
+    if (size < 0) sb_raise_error(-4, "ERR_OR", "Out of range");
+    return size;
+}
+
+/* DIM empties the array and gives it its size, every time it runs. */
+void dimension_array(Cell* array_cell, int holds_strings, int count, ...)
+{
+    va_list args;
+    int dimensions[SB_MAX_SUBSCRIPTS];
+    int i;
+    if (count > SB_MAX_SUBSCRIPTS) sb_raise_error(-15, "ERR_BP", "Bad parameter");
+    va_start(args, count);
+    for (i = 0; i < count; i++) dimensions[i] = dimension_size(va_arg(args, Value));
+    va_end(args);
+    array_cell->value = make_array();
+    set_array_dimensions(array_cell, holds_strings, count, dimensions);
+}
+
+void dimension_string(Cell* cell, Value length)
+{
+    int size = dimension_size(length);
+    cell->value = make_string("");
+    cell->has_max_length = 1;
+    cell->max_length = size + size % 2;
+}
+
+ForLoop make_for_loop(Cell* variable, int is_integer, const Value* values, const int* widths, int item_count)
+{
+    ForLoop loop;
+    memset(&loop, 0, sizeof loop);
+    loop.variable = variable;
+    loop.is_integer = is_integer;
+    loop.values = values;
+    loop.widths = widths;
+    loop.item_count = item_count;
+    return loop;
+}
+
+/* How far a FOR variable may be from the end and still count as there: 1/4096 of the power of two
+   within the step. */
+static double for_loop_tolerance(double step)
+{
+    int exponent;
+    frexp(step, &exponent); /* step = m * 2^exponent, 0.5 <= m < 1 */
+    return ldexp(1.0, exponent - 13);
+}
+
+/* Whether a FOR range has a pass for this value. A step of 0 gives one pass, and only when the start
+   is below the end. */
+static int for_loop_covers(double value, double end, double step)
+{
+    if (step == 0.0) return value < end;
+    return (step > 0.0 ? value - end : end - value) <= for_loop_tolerance(step);
+}
+
+static void set_for_variable(ForLoop* loop, double value)
+{
+    loop->variable->value = loop->is_integer ? make_int((int)round_to_integer(value)) : make_float(value);
+}
+
+/* Sets the variable for the next pass, or returns 0 when there is none. A range steps on from the
+   variable, which the body may have changed. As in the ROM, a value within the tolerance of the end
+   becomes the end, so 0 TO 1 STEP .1 ends at 1 exactly. After the last pass the variable keeps the
+   value it had there, and a range with no pass still sets it to its start. */
+int next_for_pass(ForLoop* loop)
+{
+    if (loop->in_range && loop->step != 0.0)
+    {
+        double value = as_double(loop->variable->value) + loop->step;
+        if (for_loop_covers(value, loop->end, loop->step))
+        {
+            set_for_variable(loop, fabs(value - loop->end) <= for_loop_tolerance(loop->step) ? loop->end : value);
+            return 1;
+        }
+    }
+    while (loop->item < loop->item_count)
+    {
+        const Value* item = loop->values;
+        double start = as_double(item[0]);
+        int width = loop->widths[loop->item++];
+        loop->values += width;
+        loop->in_range = width > 1;
+        set_for_variable(loop, start);
+        if (!loop->in_range) return 1;
+        loop->end = as_double(item[1]);
+        loop->step = as_double(item[2]);
+        if (for_loop_covers(start, loop->end, loop->step)) return 1;
+    }
+    loop->in_range = 0;
+    return 0;
 }
 
 int get_array_dimension(Value array_value, int one_based_dimension)
 {
     ArrayEntry* entry;
-    const char* text;
-    const char* segment_start;
-    int current_dimension = 1;
-
     if (array_value.type != TYPE_ARRAY || one_based_dimension < 1) return 0;
-
-    for (entry = array_value.array_value; entry; entry = entry->next)
-    {
-        if (strcmp(entry->key, sb_array_dimensions_key) == 0)
-        {
-            text = as_string(entry->cell.value);
-            segment_start = text;
-            while (1)
-            {
-                const char* separator = strchr(segment_start, ',');
-                if (current_dimension == one_based_dimension)
-                {
-                    return atoi(segment_start);
-                }
-                if (!separator) break;
-                current_dimension++;
-                segment_start = separator + 1;
-            }
-            break;
-        }
-    }
-
-    return 0;
+    entry = find_entry(array_value.array_value, sb_array_dimensions_key);
+    return entry && one_based_dimension <= entry->dimension_count ? entry->dimensions[one_based_dimension - 1] : 0;
 }
 
 static long current_ql_seconds(void)
@@ -1039,25 +1292,17 @@ static Value string_mid(Value source_value, int start, int count, int has_count)
     return make_string(duplicate_substring(source + zero_based, length));
 }
 
-static Value fill_string(Value text_value, int count)
+/* FILL$: the first two characters of the string, repeated to the given length. */
+static Value fill_string(Value text_value, int length)
 {
     const char* text = as_string(text_value);
-    size_t part_length = strlen(text);
-    size_t total_length;
     char* buffer;
-    char* current;
     int i;
-    if (count <= 0 || part_length == 0) return make_string("");
-    total_length = part_length * (size_t)count;
-    buffer = (char*)malloc(total_length + 1);
+    if (length < 0 || !text[0]) sb_raise_error(-15, "ERR_BP", "Bad parameter");
+    buffer = (char*)malloc((size_t)length + 1);
     if (!buffer) exit(1);
-    current = buffer;
-    for (i = 0; i < count; i++)
-    {
-        memcpy(current, text, part_length);
-        current += part_length;
-    }
-    buffer[total_length] = '\0';
+    for (i = 0; i < length; i++) buffer[i] = text[1] ? text[i % 2] : text[0];
+    buffer[length] = '\0';
     return make_string(buffer);
 }
 
@@ -1088,15 +1333,15 @@ Value invoke_builtin_function(const char* name, int arg_count, ...)
     va_start(args, arg_count);
 
     if (ci_compare(name, "ABS") == 0) { Value v = va_arg(args, Value); va_end(args); return make_float(fabs(as_double(v))); }
-    if (ci_compare(name, "ACOS") == 0) { Value v = va_arg(args, Value); va_end(args); return make_float(acos(as_double(v))); }
+    if (ci_compare(name, "ACOS") == 0) { Value v = va_arg(args, Value); va_end(args); return finite_value(acos(as_double(v))); }
     if (ci_compare(name, "ACOT") == 0) { Value v = va_arg(args, Value); double n = as_double(v); va_end(args); return make_float(n == 0.0 ? (M_PI / 2.0) : atan(1.0 / n)); }
     if (ci_compare(name, "ADATE") == 0) { Value v = va_arg(args, Value); va_end(args); return make_int((int)(current_ql_seconds() + as_int(v))); }
     if (ci_compare(name, "ASC") == 0 || ci_compare(name, "CODE") == 0) { Value v = va_arg(args, Value); const char* text = as_string(v); va_end(args); return make_int(text[0] ? (unsigned char)text[0] : 0); }
-    if (ci_compare(name, "ASIN") == 0) { Value v = va_arg(args, Value); va_end(args); return make_float(asin(as_double(v))); }
+    if (ci_compare(name, "ASIN") == 0) { Value v = va_arg(args, Value); va_end(args); return finite_value(asin(as_double(v))); }
     if (ci_compare(name, "ATAN") == 0) { Value v = va_arg(args, Value); va_end(args); return make_float(atan(as_double(v))); }
-    if (ci_compare(name, "CHR$") == 0) { Value v = va_arg(args, Value); static char text[2]; text[0] = (char)(as_int(v) & 255); text[1] = '\0'; va_end(args); return make_string(text); }
+    if (ci_compare(name, "CHR$") == 0) { Value v = va_arg(args, Value); char text[2]; text[0] = (char)(as_int(v) & 255); text[1] = '\0'; va_end(args); return make_string(duplicate_string(text)); }
     if (ci_compare(name, "COS") == 0) { Value v = va_arg(args, Value); va_end(args); return make_float(cos(as_double(v))); }
-    if (ci_compare(name, "COT") == 0) { Value v = va_arg(args, Value); va_end(args); return make_float(1.0 / tan(as_double(v))); }
+    if (ci_compare(name, "COT") == 0) { Value v = va_arg(args, Value); va_end(args); return finite_value(1.0 / tan(as_double(v))); }
     if (ci_compare(name, "DATE") == 0) { va_end(args); return make_int((int)SB_Date()); }
     if (ci_compare(name, "DATE$") == 0) { long seconds = (arg_count > 0) ? as_int(va_arg(args, Value)) : current_ql_seconds(); va_end(args); return make_formatted_time(seconds, "%Y %b %d %H:%M:%S"); }
     if (ci_compare(name, "DAY$") == 0) { long seconds = (arg_count > 0) ? as_int(va_arg(args, Value)) : current_ql_seconds(); va_end(args); return make_formatted_time(seconds, "%A"); }
@@ -1118,7 +1363,7 @@ Value invoke_builtin_function(const char* name, int arg_count, ...)
     if (ci_compare(name, "ERR_BN") == 0) { va_end(args); return make_int(ci_compare(sb_last_error_name(), "ERR_BN") == 0); }
     if (ci_compare(name, "ERR_TE") == 0) { va_end(args); return make_int(ci_compare(sb_last_error_name(), "ERR_TE") == 0); }
     if (ci_compare(name, "ERR_FF") == 0) { va_end(args); return make_int(ci_compare(sb_last_error_name(), "ERR_FF") == 0); }
-    if (ci_compare(name, "EXP") == 0) { Value v = va_arg(args, Value); va_end(args); return make_float(exp(as_double(v))); }
+    if (ci_compare(name, "EXP") == 0) { Value v = va_arg(args, Value); va_end(args); return finite_value(exp(as_double(v))); }
     if (ci_compare(name, "ERR_NI") == 0) { va_end(args); return make_int(ci_compare(sb_last_error_name(), "ERR_NI") == 0); }
     if (ci_compare(name, "ERR_BP") == 0) { va_end(args); return make_int(ci_compare(sb_last_error_name(), "ERR_BP") == 0); }
     if (ci_compare(name, "ERR_FE") == 0) { va_end(args); return make_int(ci_compare(sb_last_error_name(), "ERR_FE") == 0); }
@@ -1143,8 +1388,8 @@ Value invoke_builtin_function(const char* name, int arg_count, ...)
     if (ci_compare(name, "KEYROW") == 0) { va_end(args); return make_int(0); }
     if (ci_compare(name, "LEN") == 0) { Value v = va_arg(args, Value); va_end(args); return make_int((int)strlen(as_string(v))); }
     if (ci_compare(name, "LEFT$") == 0) { Value text = va_arg(args, Value); Value count = va_arg(args, Value); va_end(args); return string_left(text, as_int(count)); }
-    if (ci_compare(name, "LN") == 0) { Value v = va_arg(args, Value); va_end(args); return make_float(log(as_double(v))); }
-    if (ci_compare(name, "LOG") == 0 || ci_compare(name, "LOG10") == 0) { Value v = va_arg(args, Value); va_end(args); return make_float(log10(as_double(v))); }
+    if (ci_compare(name, "LN") == 0) { Value v = va_arg(args, Value); va_end(args); return finite_value(log(as_double(v))); }
+    if (ci_compare(name, "LOG") == 0 || ci_compare(name, "LOG10") == 0) { Value v = va_arg(args, Value); va_end(args); return finite_value(log10(as_double(v))); }
     if (ci_compare(name, "MID$") == 0)
     {
         Value text = va_arg(args, Value);
@@ -1191,12 +1436,12 @@ Value invoke_builtin_function(const char* name, int arg_count, ...)
         va_end(args);
         return repl_string(source, replacement, as_int(start), as_int(count), arg_count > 3);
     }
-    if (ci_compare(name, "ROUND") == 0) { Value v = va_arg(args, Value); va_end(args); return make_int((int)llround(as_double(v))); }
+    if (ci_compare(name, "ROUND") == 0) { Value v = va_arg(args, Value); va_end(args); return make_int((int)round_to_integer(as_double(v))); }
     if (ci_compare(name, "SGN") == 0) { Value v = va_arg(args, Value); double n = as_double(v); va_end(args); return make_int(n > 0.0 ? 1 : (n < 0.0 ? -1 : 0)); }
     if (ci_compare(name, "SIN") == 0) { Value v = va_arg(args, Value); va_end(args); return make_float(sin(as_double(v))); }
-    if (ci_compare(name, "SQRT") == 0) { Value v = va_arg(args, Value); va_end(args); return make_float(sqrt(as_double(v))); }
+    if (ci_compare(name, "SQRT") == 0) { Value v = va_arg(args, Value); va_end(args); return finite_value(sqrt(as_double(v))); }
     if (ci_compare(name, "STR$") == 0) { Value v = va_arg(args, Value); va_end(args); return make_string(as_string(v)); }
-    if (ci_compare(name, "TAN") == 0) { Value v = va_arg(args, Value); va_end(args); return make_float(tan(as_double(v))); }
+    if (ci_compare(name, "TAN") == 0) { Value v = va_arg(args, Value); va_end(args); return finite_value(tan(as_double(v))); }
     if (ci_compare(name, "TIME") == 0)
     {
         time_t now = time(NULL);
@@ -1231,7 +1476,7 @@ void execute_builtin_statement(const char* name, Value channel, int arg_count, .
         /* PRINT separators arrive as marker strings (U+E000 PRINT_... U+E000, as UTF-8): a comma
            moves to the next 8-column zone, '!' gives a space unless at the start of the line,
            'TO n' moves to column n (the next argument), and a trailing ';' or ',' keeps the
-           cursor on the line. Other items are separated by a space, as before. */
+           cursor on the line. Items that meet, after ';', are written one after the other. */
         static const char* print_comma = "\xEE\x80\x80" "PRINT_COMMA" "\xEE\x80\x80";
         static const char* print_continue = "\xEE\x80\x80" "PRINT_CONTINUE" "\xEE\x80\x80";
         static const char* print_pling = "\xEE\x80\x80" "PRINT_PLING" "\xEE\x80\x80";
@@ -1241,7 +1486,6 @@ void execute_builtin_statement(const char* name, Value channel, int arg_count, .
         int* channel_column = print_column(normalize_channel_id(channel, 1));
         int column = *channel_column;
         int newline = 1;
-        int separate = 0;
         for (i = 0; i < arg_count; i++)
         {
             Value value = va_arg(args, Value);
@@ -1250,14 +1494,12 @@ void execute_builtin_statement(const char* name, Value channel, int arg_count, .
             {
                 int next = (column / 8 + 1) * 8;
                 while (column < next) { fputc(' ', writer); column++; }
-                separate = 0;
                 continue;
             }
             if (strcmp(text, print_continue) == 0) { newline = 0; continue; }
             if (strcmp(text, print_pling) == 0)
             {
                 if (column > 0) { fputc(' ', writer); column++; }
-                separate = 0;
                 continue;
             }
             if (strcmp(text, print_to) == 0)
@@ -1268,13 +1510,10 @@ void execute_builtin_statement(const char* name, Value channel, int arg_count, .
                     i++;
                     while (column < target) { fputc(' ', writer); column++; }
                 }
-                separate = 0;
                 continue;
             }
-            if (separate) { fputc(' ', writer); column++; }
             fputs(text, writer);
             column = column_after_text(column, text);
-            separate = 1;
         }
         if (newline) fputc('\n', writer);
         *channel_column = newline ? 0 : column;
@@ -1590,10 +1829,9 @@ void execute_input(Value channel, int prompt_count, ...)
     int i;
     sb_runtime_init();
     int column = 0;
-    int separate = 0;
     va_start(args, prompt_count);
-    /* The prompts are laid out by the PRINT markers among them, as PRINT's items are; other
-       prompts that meet are separated by a space, as before. */
+    /* The prompts are laid out by the PRINT markers among them, as PRINT's items are; prompts that
+       meet, after ';', are written one after the other. */
     for (i = 0; i < prompt_count; i++)
     {
         Value prompt = va_arg(args, Value);
@@ -1603,20 +1841,17 @@ void execute_input(Value channel, int prompt_count, ...)
         {
             int next = (column / 8 + 1) * 8;
             while (column < next) { write_to_channel(channel, " "); column++; }
-            separate = 0;
             continue;
         }
         if (strcmp(text, "\xEE\x80\x80" "PRINT_PLING" "\xEE\x80\x80") == 0)
         {
             if (column > 0) { write_to_channel(channel, " "); column++; }
-            separate = 0;
             continue;
         }
         if (strcmp(text, "\xEE\x80\x80" "PRINT_NEWLINE" "\xEE\x80\x80") == 0)
         {
             write_to_channel(channel, "\n");
             column = 0;
-            separate = 0;
             continue;
         }
         if (strcmp(text, "\xEE\x80\x80" "PRINT_TO" "\xEE\x80\x80") == 0)
@@ -1627,13 +1862,10 @@ void execute_input(Value channel, int prompt_count, ...)
                 i++;
                 while (column < target) { write_to_channel(channel, " "); column++; }
             }
-            separate = 0;
             continue;
         }
-        if (separate) { write_to_channel(channel, " "); column++; }
         write_to_channel(channel, text);
         column += (int)strlen(text);
-        separate = 1;
     }
     va_end(args);
     if (!read_line_from_channel(channel, sb_input_buffer, sizeof(sb_input_buffer))) sb_input_buffer[0] = '\0';
@@ -1665,7 +1897,7 @@ Value read_data_value(ValueType target_type)
     {
         case TYPE_STRING: return make_string(as_string(value));
         case TYPE_FLOAT: return make_float(as_double(value));
-        default: return make_int(as_int(value));
+        default: return make_int(as_integer(value));
     }
 }
 
