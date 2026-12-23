@@ -186,7 +186,7 @@ Interpreter host/time/memory built-ins:
 - `[~] BEEP`
 - `[~] BEEPING`
 - `[~] FLUSH`
-- `[~] PAUSE`
+- `[x] PAUSE`
 - `[~] PEEK`
 - `[~] PEEK_W`
 - `[~] PEEK_L`
@@ -502,5 +502,7 @@ Language keywords handled by parser/lowering rather than callable built-ins:
 - Host/channel behavior is pragmatic and file-system based, not full QL device semantics.
 - Only the interpreter draws as the QL does. Generated C# and C do not share its screen: they do not produce the picture, and their `LINE` joins points that have no `TO` between them.
 - Generated C# has better parity than generated C, but neither generated backend should be treated as fully equivalent to the interpreter: both support fewer built-ins. Arithmetic, comparisons, loops, arrays and strings follow the QL ROM in all three.
+- `PAUSE` counts 50 units a second and ends with a key, as on the QL. Without a value, or with a negative one, it waits for a key as long as it takes. When the input comes from a file, generated C# and C end such a `PAUSE` when the file does, but the interpreter's console host has no keys then and goes on waiting.
+- `WAIT`, which is SB's own, counts milliseconds.
 - Generated C# and C programs stop at `RETRY_HERE` with a "not supported" error, and their `RETRY` always retries the statement that failed.
 - Low-level memory, machine-code, shell, editor, serial, network, and QL firmware features are intentionally unsupported unless a host-neutral abstraction is added later.

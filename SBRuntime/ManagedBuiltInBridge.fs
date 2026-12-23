@@ -59,6 +59,27 @@ type ManagedBuiltInBridge =
         | "VAL" -> true
         | _ -> false
 
+    static member private ReadKey(tryReadKey: Func<ManagedKeyInfo>) =
+        let keyInfo = tryReadKey.Invoke()
+        if isNull keyInfo then
+            None
+        else
+            let character =
+                if String.IsNullOrEmpty keyInfo.Character then None
+                else Some keyInfo.Character[0]
+
+            Some {
+                KeyCode = keyInfo.KeyCode
+                Character = character
+                Shift = false
+                Control = false
+            }
+
+    /// PAUSE: waits for a key or so many of the QL's frames.
+    static member Pause(frames: int, clock: Func<DateTime>, tryReadKey: Func<ManagedKeyInfo>, sleepMilliseconds: Action<int>) =
+        BuiltInFunctions.readKeyWithin (fun () -> ManagedBuiltInBridge.ReadKey tryReadKey) clock.Invoke sleepMilliseconds.Invoke frames
+        |> ignore
+
     static member InvokeGeneratedFunction
         (
             name: string,
@@ -82,21 +103,7 @@ type ManagedBuiltInBridge =
                 |> Array.toList
                 |> List.map ManagedBuiltInBridge.ToRuntimeValue
 
-        let readKey () =
-            let keyInfo = tryReadKey.Invoke()
-            if isNull keyInfo then
-                None
-            else
-                let character =
-                    if String.IsNullOrEmpty keyInfo.Character then None
-                    else Some keyInfo.Character[0]
-
-                Some {
-                    KeyCode = keyInfo.KeyCode
-                    Character = character
-                    Shift = false
-                    Control = false
-                }
+        let readKey () = ManagedBuiltInBridge.ReadKey tryReadKey
 
         let getEnvironment name =
             let value = getEnvironmentVariable.Invoke(name)

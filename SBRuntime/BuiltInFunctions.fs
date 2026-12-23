@@ -19,6 +19,29 @@ module BuiltInFunctions =
     let private fromQlSeconds (seconds: int64) =
         qlEpoch.AddSeconds(float seconds)
 
+    /// The QL counts waiting time in frames, 50 a second.
+    let private ticksPerFrame = TimeSpan.TicksPerSecond / 50L
+
+    /// Waits for a key, which it uses up, until so many of the QL's frames have begun. A negative
+    /// number waits for as long as it takes. The frames go by the clock, as a sleep lasts longer
+    /// than it is asked to.
+    let readKeyWithin (readKey: unit -> KeyInfo option) (clock: unit -> DateTime) (sleepMilliseconds: int -> unit) frames =
+        let now () = clock().ToUniversalTime().Ticks
+        let limit = (now () / ticksPerFrame + int64 frames) * ticksPerFrame
+
+        let rec wait () =
+            match readKey () with
+            | Some key -> Some key
+            | None ->
+                let remaining = if frames < 0 then ticksPerFrame else limit - now ()
+                if remaining <= 0L then
+                    None
+                else
+                    sleepMilliseconds (int (Math.Ceiling(TimeSpan.FromTicks(min remaining ticksPerFrame).TotalMilliseconds)))
+                    wait ()
+
+        wait ()
+
     let evaluate
         (name: string)
         (isFloat: bool)
@@ -45,32 +68,9 @@ module BuiltInFunctions =
             max 0 (min length (start - 1))
         let nullCharacterString = string (char 0)
         let readKeyWithTimeout timeoutFrames =
-            let tryRead () = readKey ()
-
-            let rec waitIndefinitely () =
-                match tryRead() with
-                | Some key -> Some key
-                | None ->
-                    sleepMilliseconds 20
-                    waitIndefinitely ()
-
-            let rec waitUntil deadline =
-                match tryRead() with
-                | Some key -> Some key
-                | None ->
-                    if clock().ToUniversalTime() >= deadline then
-                        None
-                    else
-                        sleepMilliseconds 20
-                        waitUntil deadline
-
-            match timeoutFrames with
-            | None -> tryRead ()
-            | Some frames when frames < 0 -> waitIndefinitely ()
-            | Some 0 -> tryRead ()
-            | Some frames ->
-                let deadline = clock().ToUniversalTime().AddMilliseconds(float frames * 20.0)
-                waitUntil deadline
+            timeoutFrames
+            |> Option.defaultValue 0
+            |> readKeyWithin readKey clock sleepMilliseconds
         let parseKeyboardArgs () =
             match args with
             | [] -> Result.Ok None

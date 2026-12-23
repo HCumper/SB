@@ -2047,7 +2047,29 @@ and private executeBuiltInCall state kind channel args targets pos =
                         | Result.Error hostError -> runtimeError UnsupportedChannelExecution (Some pos) (hostErrorText hostError)
                     | _ ->
                         runtimeError BuiltInArityMismatch (Some pos) $"Built-in statement '{name}' expects two arguments."))
-        | "PAUSE"
+        | "PAUSE" ->
+            unsupportedChannel ()
+            |> Result.bind (fun _ ->
+                evalExprList state args
+                |> Result.bind (fun (values, nextState) ->
+                    match values with
+                    | []
+                    | [ _ ] ->
+                        // Without a value it waits for a key as long as it takes, as with a negative one.
+                        let frames =
+                            match values with
+                            | [ value ] -> RuntimeValues.roundToInteger (normalizeNumber value) |> max -32768.0 |> min 32767.0 |> int
+                            | _ -> -1
+
+                        BuiltInFunctions.readKeyWithin
+                            nextState.Options.Host.Input.ReadKey
+                            nextState.Options.Clock
+                            nextState.Options.Sleeper
+                            frames
+                        |> ignore
+
+                        Result.Ok(Continue, nextState)
+                    | _ -> runtimeError BuiltInArityMismatch (Some pos) $"Built-in statement '{name}' expects one value at most."))
         | "WAIT" ->
             unsupportedChannel ()
             |> Result.bind (fun _ ->

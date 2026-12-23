@@ -1,5 +1,11 @@
 #include "sbruntime_c.h"
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <conio.h>
+#endif
+
 static int sb_runtime_initialized = 0;
 static const long sb_ql_epoch_offset = 283996800L;
 typedef struct DynamicFrame DynamicFrame;
@@ -1255,11 +1261,44 @@ static int channel_eof(int channel_id)
     return 0;
 }
 
-static void runtime_pause_ms(int milliseconds)
+/* Uses up a key pressed at the console, if there is one. */
+static int runtime_key_pressed(void)
 {
-    if (milliseconds <= 0) return;
-    clock_t end_time = clock() + (clock_t)((double)milliseconds * CLOCKS_PER_SEC / 1000.0);
-    while (clock() < end_time) { }
+#if defined(_WIN32)
+    if (_kbhit())
+    {
+        int key = _getch();
+        if (key == 0 || key == 0xE0) _getch();
+        return 1;
+    }
+#endif
+    return 0;
+}
+
+/* Waits for a key or for so many of the QL's 50 frames a second. A negative number waits for a key as
+   long as it takes. Where the console's keys cannot be read, that takes a line of input. */
+static void runtime_pause(int frames)
+{
+    clock_t ticks_per_frame = CLOCKS_PER_SEC / 50;
+    clock_t end_time = (clock() / ticks_per_frame + frames) * ticks_per_frame;
+#if defined(_WIN32)
+    DWORD console_mode;
+    int reads_keys = GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &console_mode) != 0;
+#else
+    int reads_keys = 0;
+#endif
+    if (frames < 0 && !reads_keys)
+    {
+        int character;
+        do character = getchar(); while (character != EOF && character != '\n');
+        return;
+    }
+    while (!(reads_keys && runtime_key_pressed()) && (frames < 0 || clock() < end_time))
+    {
+#if defined(_WIN32)
+        Sleep(10);
+#endif
+    }
 }
 
 static Value string_left(Value source_value, int length)
@@ -1531,7 +1570,13 @@ void execute_builtin_statement(const char* name, Value channel, int arg_count, .
         return;
     }
     if (ci_compare(name, "MODE") == 0) { SB_Mode(arg_count == 0 ? 4 : as_int(va_arg(args, Value))); va_end(args); return; }
-    if (ci_compare(name, "PAUSE") == 0) { runtime_pause_ms(arg_count == 0 ? 0 : as_int(va_arg(args, Value))); va_end(args); return; }
+    if (ci_compare(name, "PAUSE") == 0)
+    {
+        double frames = arg_count == 0 ? -1.0 : round_to_integer(as_double(va_arg(args, Value)));
+        va_end(args);
+        runtime_pause(frames < 0.0 ? -1 : frames > 32767.0 ? 32767 : (int)frames);
+        return;
+    }
     if (ci_compare(name, "FLUSH") == 0) { va_end(args); return; }
     if (ci_compare(name, "BEEP") == 0) { sb_beeping = 1; fputc('\a', stdout); fflush(stdout); va_end(args); return; }
     if (ci_compare(name, "POKE") == 0) { Value address = va_arg(args, Value); Value value = va_arg(args, Value); va_end(args); poke_memory(as_int(address), as_int(value), 1); return; }

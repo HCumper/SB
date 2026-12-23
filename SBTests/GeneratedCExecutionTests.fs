@@ -1129,3 +1129,11 @@ let ``generated c executable passes a slice to a procedure as a value`` () =
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
     Assert.That(stdout.Replace("\r\n", "\n").Trim(), Is.EqualTo("2027\nbcd\n21"))
+
+[<Test>]
+let ``generated c pause counts fifty units a second and ends without a value when input does`` () =
+    let exitCode, stdout, stderr =
+        generateCompileAndRun "10 t=TIME:PAUSE 0:PAUSE 125:PRINT TIME-t>1\n20 PAUSE\n30 PRINT \"ended\"\n" None
+
+    Assert.That(exitCode, Is.EqualTo(0), stderr)
+    Assert.That(stdout.Split([| '\r'; '\n' |], StringSplitOptions.RemoveEmptyEntries) |> String.concat " ", Is.EqualTo("1 ended"))

@@ -745,7 +745,7 @@ let ``interpreter sdate adjusts date family and time built ins`` () =
     Assert.That(String.concat "|" output, Is.EqualTo("1.988161E92024 Jan 02 03:04:05Tuesday11045"))
 
 [<Test>]
-let ``interpreter wait uses runtime sleeper like pause`` () =
+let ``interpreter wait counts milliseconds`` () =
     let waits = ResizeArray<int>()
     let hir =
         makeProgram

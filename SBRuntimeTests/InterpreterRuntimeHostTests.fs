@@ -1660,132 +1660,86 @@ let ``interpreter unsupported mode reports runtime error`` () =
     |> assertRuntimeError BuiltInStatementNotImplemented
     |> ignore
 
-[<Test>]
-let ``interpreter pause uses runtime sleeper`` () =
-    let pauses = ResizeArray<int>()
-    let hir =
-        makeProgram
-            Map.empty
-            []
-            [ H.BuiltInCall(H.NamedBuiltIn "PAUSE", None, [ H.Literal(H.ConstInt 50, H.HirType.Int, pos) ], pos)
-              H.BuiltInCall(H.NamedBuiltIn "PAUSE", None, [ H.Literal(H.ConstInt -3, H.HirType.Int, pos) ], pos) ]
+let private exactly (milliseconds: float) = milliseconds
 
-    let result =
-        interpretProgramWithOptions
-            { defaultRuntimeOptions with
-                Sleeper = fun milliseconds -> pauses.Add(milliseconds) }
-            hir
-
-    match result with
-    | Result.Ok _ ->
-        Assert.That(pauses |> Seq.toList, Is.EqualTo(box [ 20; 20; 10 ]))
-    | Result.Error err ->
-        Assert.Fail($"Expected interpretation to succeed, got %A{err}")
-
-[<Test>]
-let ``interpreter pause stops early when input becomes available`` () =
-    let pauses = ResizeArray<int>()
-    let mutable slept = 0
+/// Runs a program on a clock of its own, on which a sleep lasts as long as oversleep makes it, with
+/// keys typed at the given milliseconds. Returns the result, the time taken and the keys not used.
+let private runOnOwnClock oversleep keys source =
+    let start = DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+    let mutable elapsed = 0.0
+    let waiting = ResizeArray<float * char>(keys: (float * char) list)
+    let keyAvailable () = waiting.Count > 0 && fst waiting[0] <= elapsed
     let host =
         DefaultHost.create {
             ReadLine = fun () -> None
             ReadScreenLine = fun _ -> None
-            FlushInput = fun () -> ()
+            FlushInput = ignore
             ReadKey =
                 fun () ->
-                    if slept >= 20 then
-                        Some {
-                            KeyCode = int 'A'
-                            Character = Some 'A'
-                            Shift = false
-                            Control = false
-                        }
+                    if keyAvailable () then
+                        let key = snd waiting[0]
+                        waiting.RemoveAt 0
+                        Some { KeyCode = int key; Character = Some key; Shift = false; Control = false }
                     else
                         None
-            KeyAvailable = fun () -> slept >= 20
+            KeyAvailable = keyAvailable
             KeyRowState = fun _ -> 0
             WriteLine = ignore
         }
-    let hir =
-        makeProgram
-            Map.empty
-            []
-            [ H.BuiltInCall(H.NamedBuiltIn "PAUSE", None, [ H.Literal(H.ConstInt 100, H.HirType.Int, pos) ], pos) ]
-
     let result =
-        interpretProgramWithOptions
+        parseAstFromSource source
+        |> lowerProgram
+        |> interpretProgramWithOptions
             { defaultRuntimeOptions with
                 Host = host
-                Sleeper =
-                    fun milliseconds ->
-                        pauses.Add(milliseconds)
-                        slept <- slept + milliseconds }
-            hir
+                Clock = fun () -> start.AddMilliseconds elapsed
+                Sleeper = fun milliseconds -> elapsed <- elapsed + oversleep (float milliseconds) }
+    result, elapsed, waiting |> Seq.map snd |> String.Concat
 
-    match result with
-    | Result.Ok _ ->
-        Assert.That(pauses |> Seq.toList, Is.EqualTo(box [ 20 ]))
-    | Result.Error err ->
-        Assert.Fail($"Expected interpretation to succeed, got %A{err}")
+// The times are the JS ROM's, measured in Q-emuLator.
+[<TestCase("PAUSE 500", 10000.0)>]
+[<TestCase("PAUSE 1", 20.0)>]
+[<TestCase("PAUSE 0", 0.0)>]
+[<TestCase("PAUSE 149.5", 3000.0)>]
+[<TestCase("PAUSE '100'", 2000.0)>]
+[<TestCase("PAUSE 40000", 655340.0)>]
+let ``interpreter pause counts fifty units a second`` (statement: string, expected: float) =
+    match runOnOwnClock exactly [] $"10 {statement}\n" with
+    | Result.Ok _, elapsed, _ -> Assert.That(elapsed, Is.EqualTo expected)
+    | Result.Error err, _, _ -> Assert.Fail($"Expected interpretation to succeed, got %A{err}")
+
+[<TestCase("PAUSE")>]
+[<TestCase("PAUSE -1")>]
+[<TestCase("PAUSE -3")>]
+[<TestCase("PAUSE -40000")>]
+[<TestCase("PAUSE 1000")>]
+let ``interpreter pause ends with a key`` (statement: string) =
+    match runOnOwnClock exactly [ 5000.0, 'z' ] $"10 {statement}\n" with
+    | Result.Ok _, elapsed, unused ->
+        Assert.That(elapsed, Is.EqualTo 5000.0)
+        Assert.That(unused, Is.EqualTo "")
+    | Result.Error err, _, _ -> Assert.Fail($"Expected interpretation to succeed, got %A{err}")
 
 [<Test>]
-let ``interpreter pause ignores stale queued input present before pause starts`` () =
-    let pauses = ResizeArray<int>()
-    let mutable slept = 0
-    let mutable staleQueued = true
-    let mutable flushCount = 0
-    let host =
-        DefaultHost.create {
-            ReadLine = fun () -> None
-            ReadScreenLine = fun _ -> None
-            FlushInput =
-                fun () ->
-                    flushCount <- flushCount + 1
-                    staleQueued <- false
-            ReadKey =
-                fun () ->
-                    if staleQueued then
-                        Some {
-                            KeyCode = int 'S'
-                            Character = Some 'S'
-                            Shift = false
-                            Control = false
-                        }
-                    elif slept >= 20 then
-                        Some {
-                            KeyCode = int 'A'
-                            Character = Some 'A'
-                            Shift = false
-                            Control = false
-                        }
-                    else
-                        None
-            KeyAvailable = fun () -> staleQueued || slept >= 20
-            KeyRowState = fun _ -> 0
-            WriteLine = ignore
-        }
-    let hir =
-        makeProgram
-            Map.empty
-            []
-            [ H.BuiltInCall(H.NamedBuiltIn "PAUSE", None, [ H.Literal(H.ConstInt 100, H.HirType.Int, pos) ], pos) ]
+let ``interpreter pause uses up one key typed before it`` () =
+    match runOnOwnClock exactly [ 0.0, 'x'; 0.0, 'y' ] "10 PAUSE 500\n" with
+    | Result.Ok _, elapsed, unused ->
+        Assert.That(elapsed, Is.EqualTo 0.0)
+        Assert.That(unused, Is.EqualTo "y")
+    | Result.Error err, _, _ -> Assert.Fail($"Expected interpretation to succeed, got %A{err}")
 
-    let result =
-        interpretProgramWithOptions
-            { defaultRuntimeOptions with
-                Host = host
-                Sleeper =
-                    fun milliseconds ->
-                        pauses.Add(milliseconds)
-                        slept <- slept + milliseconds }
-            hir
+[<Test>]
+let ``interpreter pause keeps time when sleeps last too long`` () =
+    // Windows wakes a program only at every 15.6 ms.
+    let toNextTick milliseconds = Math.Ceiling(milliseconds / 15.625) * 15.625
+    match runOnOwnClock toNextTick [] "10 FOR i=1 TO 100:PAUSE 1\n" with
+    | Result.Ok _, elapsed, _ -> Assert.That(elapsed, Is.InRange(1980.0, 2040.0))
+    | Result.Error err, _, _ -> Assert.Fail($"Expected interpretation to succeed, got %A{err}")
 
-    match result with
-    | Result.Ok _ ->
-        Assert.That(flushCount, Is.EqualTo(1))
-        Assert.That(pauses |> Seq.toList, Is.EqualTo(box [ 20 ]))
-    | Result.Error err ->
-        Assert.Fail($"Expected interpretation to succeed, got %A{err}")
+[<Test>]
+let ``interpreter pause takes one value at most`` () =
+    let result, _, _ = runOnOwnClock exactly [] "10 PAUSE 100,50\n"
+    result |> assertRuntimeError BuiltInArityMismatch |> ignore
 
 [<Test>]
 let ``interpreter slug executes counted delay statement`` () =

@@ -1697,6 +1697,38 @@ public static class GeneratedRuntime
         return null;
     }
 
+    private static ManagedKeyInfo TryReadManagedKey()
+    {
+        var key = TryReadConsoleKey();
+        if (!key.HasValue)
+        {
+            return null!;
+        }
+
+        var keyChar = key.Value.KeyChar;
+        return new ManagedKeyInfo((int)keyChar, keyChar == '\0' ? string.Empty : keyChar.ToString());
+    }
+
+    // Waits for a key or for so many of the QL's 50 frames a second. A negative number, or no
+    // number, waits for a key as long as it takes.
+    private static void Pause(object?[] args)
+    {
+        if (args.Length > 1)
+        {
+            throw new NotSupportedException("Built-in statement 'PAUSE' expects one value at most.");
+        }
+
+        var frames = args.Length == 0 ? -1 : (int)Math.Clamp(RuntimeValues.roundToInteger(AsDouble(args[0])), -32768.0, 32767.0);
+        if (frames < 0 && Console.IsInputRedirected)
+        {
+            // Such input can end, and then no key would ever come.
+            Console.In.Read();
+            return;
+        }
+
+        ManagedBuiltInBridge.Pause(frames, CurrentUtcNow, TryReadManagedKey, System.Threading.Thread.Sleep);
+    }
+
     public static object? InvokeBuiltInFunction(string name, params object?[] args)
     {
         switch (name.ToUpperInvariant())
@@ -1767,18 +1799,8 @@ public static class GeneratedRuntime
                     new Func<DateTime>(CurrentUtcNow),
                     __random,
                     new Func<string, string>(name => Environment.GetEnvironmentVariable(name) ?? string.Empty),
-                    new Func<ManagedKeyInfo>(() =>
-                    {
-                        var key = TryReadConsoleKey();
-                        if (!key.HasValue)
-                        {
-                            return null!;
-                        }
-
-                        var keyChar = key.Value.KeyChar;
-                        return new ManagedKeyInfo((int)keyChar, keyChar == '\0' ? string.Empty : keyChar.ToString());
-                    }),
-                    new Action<int>(milliseconds => System.Threading.Thread.Sleep(milliseconds)),
+                    TryReadManagedKey,
+                    System.Threading.Thread.Sleep,
                     new Func<int, bool>(IsEndOfFile));
         }
     }
@@ -1812,7 +1834,7 @@ public static class GeneratedRuntime
                 __screenMode = AsInt(args.ElementAtOrDefault(0));
                 break;
             case "PAUSE":
-                System.Threading.Thread.Sleep(Math.Max(0, AsInt(args.ElementAtOrDefault(0))));
+                Pause(args);
                 break;
             case "WAIT":
             {
