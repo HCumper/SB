@@ -38,16 +38,21 @@ def program(items):
     return "".join(f"{100 + 10 * i} {line}\n" for i, line in enumerate(lines))
 
 
-def ask(items, work):
+def run(source, work):
+    """Runs a BASIC program on the ROM until it has written win1_done, and returns the folder that is win1_."""
     drive = work / "win1"
     drive.mkdir(parents=True, exist_ok=True)
-    for name in ("out", "done"):
-        (drive / name).unlink(missing_ok=True)
-    (drive / "BOOT").write_bytes(program(items).encode("ascii"))
+    for file in drive.iterdir():
+        # Only what an earlier run wrote: the folder may hold other files.
+        if re.fullmatch(r"out|done|p\d+", file.name):
+            file.unlink()
+    (drive / "BOOT").write_bytes(source.encode("ascii"))
     settings = {
         "Ram": "640K", "MainRom": EMULATOR / "QL ROMs" / "QL_ROM_JS", "BackRom": EMULATOR / "QL ROMs" / "TK2_rom",
         "BackRomActive": "Yes", "UseHardDiskName": "Yes", "HardDiskName": "WIN", "Subdirs": "Yes", "Speed": "Full",
         "FastStartup": "Yes", "AutoStartSession": "Yes", "FirstKey": "F1", "DisplayMode": "Window", "Sound": "Off",
+        # Q-emuLator's own drawing is not quite the ROM's: it draws a BLOCK that is 512 wide, for one.
+        "AcceleratedGraphics": "No", "ExpRomActive": "No",
         "TCP": "Off", "Slot1": drive}
     settings.update({f"Slot{n}": "Empty" for n in range(2, 9)})
     (work / "run.QCF").write_text("".join(f"{key}={value}\n" for key, value in settings.items()))
@@ -57,13 +62,17 @@ def ask(items, work):
         size = 0
         while not (drive / "done").exists() and time.time() < min(start + SECONDS, grown + QUIET_SECONDS):
             time.sleep(0.25)
-            output = drive / "out"
-            if output.exists() and output.stat().st_size != size:
-                size, grown = output.stat().st_size, time.time()
+            written = sum(file.stat().st_size for file in drive.iterdir())
+            if written != size:
+                size, grown = written, time.time()
     finally:
         emulator.kill()
         emulator.wait()
-    text = (drive / "out").read_bytes().decode("latin-1")
+    return drive
+
+
+def ask(items, work):
+    text = (run(program(items), work) / "out").read_bytes().decode("latin-1")
     found = re.findall(r"@(\d+)@(.*?)(?=\n@\d+@|\Z)", text, re.S)
     answers = {int(index): " ".join(answer.split()) for index, answer in found}
     if len(answers) != len(items):

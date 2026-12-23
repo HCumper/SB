@@ -36,7 +36,7 @@ The active pipeline is:
 7. Lower the AST to HIR.
 8. Interpret HIR or emit C#, C, a published `.NET` executable, Turbo IR or a QDOS executable.
 
-Supported areas include core parsing, semantic analysis, HIR lowering, many control-flow constructs, a growing built-in/runtime layer, and partial screen/file/channel behavior. Known gaps remain around broad built-in coverage, precise QL compatibility, graphics/sound fidelity, and some generated-backend parity.
+Supported areas include core parsing, semantic analysis, HIR lowering, many control-flow constructs, a growing built-in/runtime layer, and partial file/channel behavior. The interpreter draws text and graphics as the QL does in modes 4 and 8. Known gaps remain around broad built-in coverage, precise QL compatibility, sound, graphics in generated C# and C, and some generated-backend parity.
 
 ## Command Line
 
@@ -280,6 +280,12 @@ dotnet test .\SBRuntimeTests\SBRuntimeTests.fsproj
 
 ```powershell
 python .\Benchmarks\QemuLator\Record-RomAnswers.py "$env:TEMP\rom-answers"
+```
+
+`SBRuntimeTests/QlPictureTests.fs` does the same for what the interpreter draws. The pictures are in `SBRuntimeTests/Fixtures/ql-rom-pictures.txt`, which explains how to add one, and this script records them:
+
+```powershell
+python .\Benchmarks\QemuLator\Record-RomPictures.py "$env:TEMP\rom-pictures"
 ```
 
 You can also run all solution tests with:

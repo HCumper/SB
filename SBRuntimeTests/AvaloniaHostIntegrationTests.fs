@@ -144,14 +144,15 @@ let ``avalonia controller wraps long prompt pane input across rows before enter`
 
     Assert.That(waitForPaneText harness 0 "Prompt" 3000, Is.True, "Timed out waiting for channel #0 prompt.")
 
-    let longText = String.replicate 60 "X"
+    // A line of #0 has 85 characters: six pixels each, in a window 512 wide.
+    let longText = String.replicate 81 "X"
     sendText harness longText
 
     let paneAfterTyping = tryFindPane harness 0 |> Option.get
     let row0 = rowText paneAfterTyping 0
     let row1 = rowText paneAfterTyping 1
 
-    Assert.That(row0.TrimEnd(), Is.EqualTo("Prompt" + String.replicate 58 "X"), "First prompt row did not contain the expected wrapped text.")
+    Assert.That(row0.TrimEnd(), Is.EqualTo("Prompt" + String.replicate 79 "X"), "First prompt row did not contain the expected wrapped text.")
     Assert.That(row1.TrimEnd(), Is.EqualTo("XX"), "Second prompt row did not contain the wrapped tail before submit.")
     Assert.That(paneAfterTyping.Cursor, Is.EqualTo((2, 1)), "Cursor did not advance onto the wrapped prompt row.")
 
@@ -278,7 +279,8 @@ let ``avalonia controller edits wrapped prompt text across row boundaries`` () =
 
     Assert.That(waitForPaneText harness 0 "Prompt" 3000, Is.True, "Timed out waiting for wrapped channel #0 prompt.")
 
-    let longText = String.replicate 60 "X"
+    // A line of #0 has 85 characters: six pixels each, in a window 512 wide.
+    let longText = String.replicate 81 "X"
     sendText harness longText
     let paneAfterTyping = tryFindPane harness 0 |> Option.get
     Assert.That(paneAfterTyping.Cursor, Is.EqualTo((2, 1)), "Cursor did not advance onto the wrapped row before cross-row editing.")
@@ -287,25 +289,25 @@ let ``avalonia controller edits wrapped prompt text across row boundaries`` () =
     tapSpecialKey harness 28
     tapSpecialKey harness 28
     let paneAfterThreeLeft = tryFindPane harness 0 |> Option.get
-    Assert.That(paneAfterThreeLeft.Cursor, Is.EqualTo((63, 0)), "Cursor did not wrap back to the previous row on left-arrow navigation.")
+    Assert.That(paneAfterThreeLeft.Cursor, Is.EqualTo((84, 0)), "Cursor did not wrap back to the previous row on left-arrow navigation.")
 
     tapSpecialKey harness 127
     let paneAfterDelete = tryFindPane harness 0 |> Option.get
     let deleteRow0 = rowText paneAfterDelete 0
     let deleteRow1 = rowText paneAfterDelete 1
-    Assert.That(deleteRow0.TrimEnd(), Is.EqualTo("Prompt" + String.replicate 58 "X"), "Delete changed the wrapped first row unexpectedly.")
+    Assert.That(deleteRow0.TrimEnd(), Is.EqualTo("Prompt" + String.replicate 79 "X"), "Delete changed the wrapped first row unexpectedly.")
     Assert.That(deleteRow1.TrimEnd(), Is.EqualTo("X"), "Delete did not remove the expected wrapped-row character.")
-    Assert.That(paneAfterDelete.Cursor, Is.EqualTo((63, 0)), "Cursor moved unexpectedly after wrapped-row delete.")
+    Assert.That(paneAfterDelete.Cursor, Is.EqualTo((84, 0)), "Cursor moved unexpectedly after wrapped-row delete.")
 
     tapSpecialKey harness 29
     tapSpecialKey harness 8
     let paneAfterBackspace = tryFindPane harness 0 |> Option.get
     let backspaceRow0 = rowText paneAfterBackspace 0
     let backspaceRow1 = rowText paneAfterBackspace 1
-    Assert.That(backspaceRow0.TrimEnd(), Is.EqualTo("Prompt" + String.replicate 58 "X"), "Backspace did not pull the remaining wrapped character into the first row.")
+    Assert.That(backspaceRow0.TrimEnd(), Is.EqualTo("Prompt" + String.replicate 79 "X"), "Backspace did not pull the remaining wrapped character into the first row.")
     Assert.That(backspaceRow1.TrimEnd(), Is.EqualTo(String.Empty), "Backspace did not clear the wrapped tail character.")
-    Assert.That(paneAfterBackspace.Cursor, Is.EqualTo((63, 0)), "Cursor did not land at the expected wrapped-row position after backspace.")
+    Assert.That(paneAfterBackspace.Cursor, Is.EqualTo((84, 0)), "Cursor did not land at the expected wrapped-row position after backspace.")
 
     tapSpecialKey harness 13
 
-    assertCompleted worker getResult ("Prompt|" + String.replicate 58 "X") "after wrapped cross-row edit submission"
+    assertCompleted worker getResult ("Prompt|" + String.replicate 79 "X") "after wrapped cross-row edit submission"

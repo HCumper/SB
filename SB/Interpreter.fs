@@ -442,7 +442,7 @@ let private storeValue (cell: Cell) value =
 let private encodeCompositeColorSpec values =
     match values with
     | [] -> None
-    | [ mainColor ] -> Some(abs mainColor % 8)
+    | [ color ] -> Some(color &&& 0xFF)
     | [ mainColor; contrastColor ] ->
         let main = abs mainColor % 8
         let contrast = abs contrastColor % 8
@@ -473,33 +473,46 @@ let private printPlingSentinel = "\uE000PRINT_PLING\uE000"
 let private printToSentinel = "\uE000PRINT_TO\uE000"
 let private printNewlineSentinel = "\uE000PRINT_NEWLINE\uE000"
 
-let private formatScreenPrintValues values =
-    let buffer = Text.StringBuilder()
-    let mutable column = 0
+let private isPrintSeparator value =
+    match value with
+    | StringValue text -> text = printCommaSentinel || text = printPlingSentinel || text = printToSentinel
+    | _ -> false
 
-    let appendText (text: string) =
+/// PRINT's items as the QL lays them out in a window: from the column where the cursor is, with
+/// a new line where the window has too few columns left.
+let private formatScreenPrintValues column columns values =
+    let buffer = Text.StringBuilder()
+    let mutable column = column
+    // The columns left on the line at a '!' that waits for the next item.
+    let mutable pling = None
+
+    let append (text: string) =
         buffer.Append(text) |> ignore
-        column <- column + text.Length
+        let lastBreak = text.LastIndexOf '\n'
+        column <- (if lastBreak < 0 then column + text.Length else text.Length - lastBreak - 1) % columns
 
     let rec loop remaining =
         match remaining with
         | [] -> ()
         | StringValue sentinel :: rest when sentinel = printCommaSentinel ->
-            let nextTabStop = ((column / 8) + 1) * 8
-            let spaces = max 1 (nextTabStop - column)
-            appendText (System.String(' ', spaces))
+            pling <- None
+            let zone = (column / 8 + 1) * 8
+            append (if zone + 8 > columns then "\n" else String.replicate (zone - column) " ")
             loop rest
         | StringValue sentinel :: rest when sentinel = printPlingSentinel ->
-            // '!': a space, except at the start of a line.
-            if column > 0 then appendText " "
+            pling <- if column > 0 then Some(columns - column) else None
             loop rest
         | StringValue sentinel :: target :: rest when sentinel = printToSentinel ->
-            // 'TO n': move on to column n (0-based); nothing if the cursor is already past it.
-            let targetColumn = asInt target
-            if targetColumn > column then appendText (System.String(' ', targetColumn - column))
+            pling <- None
+            let target = asInt target
+            append (if target > columns then "\n" else String.replicate (max 1 (target - column)) " ")
             loop rest
         | value :: rest ->
-            appendText (asString value)
+            let text = asString value
+            match pling with
+            | Some left -> append ((if text.Length + 1 > left then "\n" else " ") + text)
+            | None -> append text
+            pling <- None
             loop rest
 
     loop values
@@ -772,6 +785,17 @@ let private isScreenLikeOutputChannel channelId state =
         | Result.Ok _ -> false
         | Result.Error _ -> false
 
+/// The cursor's column in a window, and the number of columns that the window has.
+let private printPosition channelId state =
+    let host = state.Options.Host
+    let position column (width, _, _, _) characterSize =
+        let advance, _ = TextCells.size (host.Screen.GetMode()) characterSize
+        column, max 1 (width / advance)
+    match channelId |> Option.map host.Channels.Get with
+    | Some(Result.Ok (:? IScreenChannel as channel)) ->
+        position (fst (channel.GetCursor())) (channel.GetWindow()) (channel.GetCharacterSize())
+    | _ -> position (fst (host.Screen.GetCursor())) (host.Screen.GetWindow()) (host.Screen.GetCharacterSize())
+
 let private advanceScreenLine channelId state pos =
     match channelId with
     | None ->
@@ -855,23 +879,6 @@ let private currentGraphicsScale channelId state =
         |> Option.defaultValue state.DefaultGraphicsScale
     | None -> state.DefaultGraphicsScale
 
-let private textCellSize (mode: ScreenModeInfo) (characterSize: int * int) =
-    let widthScale, heightScale = characterSize
-    mode.BaseTextCellWidth * max 1 (widthScale + 1),
-    mode.BaseTextCellHeight * max 1 (heightScale + 1)
-
-let private textCellAdvance (mode: ScreenModeInfo) (characterSize: int * int) =
-    let cellWidth, _ = textCellSize mode characterSize
-    if mode.IsQlCompatible && characterSize = (0, 0) then
-        cellWidth
-    else
-        max 1 (cellWidth - max 4 ((2 * cellWidth) / 3))
-
-let private pixelCursorToTextCursor (mode: ScreenModeInfo) (characterSize: int * int) x y =
-    let advance = textCellAdvance mode characterSize
-    let _, cellHeight = textCellSize mode characterSize
-    max 0 (x / advance), max 0 (y / cellHeight)
-
 let private currentDrawingWindow channelId state pos =
     match channelId with
     | None -> Result.Ok(state.Options.Host.Screen.GetWindow(), state.Options.Host.Screen.GetPan())
@@ -890,6 +897,7 @@ let private executeGraphicsOp channelId state pos (action: IGraphicsDevice -> un
         currentDrawingWindow channelId nextState pos
         |> Result.bind (fun (window, pan) ->
             let scale = currentGraphicsScale channelId nextState
+            nextState.Options.Host.Graphics.SelectChannel(channelId)
             nextState.Options.Host.Graphics.SetDrawingContext(window, pan, scale)
             action nextState.Options.Host.Graphics
             Result.Ok nextState)
@@ -1385,7 +1393,10 @@ and private executeBuiltInCall state kind channel args targets pos =
                     |> BuiltInStatements.formatPrintLine
                 let renderedLine =
                     if isScreenLikeOutputChannel resolvedChannel nextState then
-                        formatScreenPrintValues printableValues
+                        let column, columns =
+                            if List.exists isPrintSeparator printableValues then printPosition resolvedChannel nextState
+                            else 0, Int32.MaxValue
+                        formatScreenPrintValues column columns printableValues
                     else
                         capturedLine
                 writeRenderedOutputToChannel resolvedChannel renderedLine capturedLine nextState pos
@@ -1470,8 +1481,14 @@ and private executeBuiltInCall state kind channel args targets pos =
     | Reference -> Result.Ok(Continue, state)
     | NamedBuiltIn name ->
         let normalized = normalizeIdentifier name
+        let separatedArgs = args
         let args = withoutSeparators args
-        let args = if flattensRangeArguments normalized then flattenRangeArguments args else args
+        let args =
+            match normalized with
+            // These draw where TO stands before a point, and only move there otherwise.
+            | "LINE" | "LINE_R" | "ARC" | "ARC_R" -> args
+            | _ when flattensRangeArguments normalized -> flattenRangeArguments args
+            | _ -> args
         let unsupportedChannel () =
             match channel with
             | Some _ -> runtimeError UnsupportedChannelExecution (Some pos) $"Built-in '{name}' does not support channel execution in the interpreter yet."
@@ -1601,6 +1618,8 @@ and private executeBuiltInCall state kind channel args targets pos =
 
                     executeArcGroup resolvedChannel currentState true None None endXExpr y2Expr angleExpr
                     |> Result.bind (fun stateAfterGroup -> executeArcGroups resolvedChannel stateAfterGroup nextEndX rest)
+                | None, Binary(SliceRange, Missing _, endXExpr, _, _) :: rest ->
+                    executeArcGroups resolvedChannel currentState (Some endXExpr) rest
                 | None, x1Expr :: Binary(SliceRange, y1Expr, x2Expr, _, _) :: y2Expr :: angleOrContinuation :: rest ->
                     let angleExpr, nextEndX =
                         match trySplitRange angleOrContinuation with
@@ -1621,13 +1640,91 @@ and private executeBuiltInCall state kind channel args targets pos =
                     executeArcGroups resolvedChannel stateAfterChannel None args
                     |> Result.map (fun finalState -> Continue, finalState))
 
+        /// LINE and LINE_R: a point after TO is drawn to, from the last one; any other is only moved to.
+        let executeLineStatement relative =
+            let rec coordinates remaining =
+                match remaining with
+                | [] -> []
+                | Binary(SliceRange, Missing _, x, _, _) :: rest -> (x, true) :: coordinates rest
+                | Binary(SliceRange, y, x, _, _) :: rest -> (y, false) :: (x, true) :: coordinates rest
+                | coordinate :: rest -> (coordinate, false) :: coordinates rest
+
+            let rec drawPoints (graphics: IGraphicsDevice) points =
+                match points with
+                | (false, (x1, y1)) :: (true, (x2, y2)) :: rest when not relative ->
+                    graphics.Line(x1, y1, x2, y2)
+                    drawPoints graphics rest
+                | (isDrawnTo, (x, y)) :: rest ->
+                    match relative, isDrawnTo with
+                    | false, false -> graphics.MoveTo(x, y)
+                    | false, true -> graphics.Draw(x, y)
+                    | true, false -> graphics.MoveRelative(x, y)
+                    | true, true -> graphics.LineRelative([ x; y ])
+                    drawPoints graphics rest
+                | [] -> ()
+
+            executeOptionalGraphicsStatement (fun resolvedChannel stateAfterChannel ->
+                let coordinates = coordinates args
+                evalExprList stateAfterChannel (coordinates |> List.map fst)
+                |> Result.bind (fun (values, nextState) ->
+                    requireAtLeast 2 values.Length
+                    |> Result.bind (fun () ->
+                        if values.Length % 2 <> 0 then
+                            runtimeError BuiltInArityMismatch (Some pos) $"Built-in statement '{name}' expects an even number of coordinate arguments."
+                        else
+                            let points =
+                                List.zip coordinates (values |> List.map normalizeNumber)
+                                |> List.chunkBySize 2
+                                |> List.choose (function
+                                    | [ ((_, isDrawnTo), x); (_, y) ] -> Some(isDrawnTo, (x, y))
+                                    | _ -> None)
+                            executeGraphicsOp resolvedChannel nextState pos (fun graphics -> drawPoints graphics points)
+                            |> Result.map (fun finalState -> Continue, finalState))))
+
+        let executePointStatement relative =
+            executeGraphicsStatement (fun resolvedChannel stateAfterChannel ->
+                evalExprList stateAfterChannel args
+                |> Result.bind (fun (values, nextState) ->
+                    requireAtLeast 2 values.Length
+                    |> Result.bind (fun () ->
+                        if values.Length % 2 <> 0 then
+                            runtimeError BuiltInArityMismatch (Some pos) $"Built-in statement '{name}' expects an even number of coordinate arguments."
+                        else
+                            executeGraphicsOp resolvedChannel nextState pos (fun graphics ->
+                                for point in values |> List.map normalizeNumber |> List.chunkBySize 2 do
+                                    match point with
+                                    | [ x; y ] when relative -> graphics.PointRelative(x, y)
+                                    | [ x; y ] -> graphics.Point(x, y)
+                                    | _ -> ())
+                            |> Result.map (fun finalState -> Continue, finalState))))
+
+        /// CLS, SCROLL and PAN: the last argument chooses a part of the window, those of parts.
+        let windowPart parts part (action: unit -> Result<RuntimeState, RuntimeError>) =
+            if List.contains part parts then action ()
+            else runtimeError BuiltInUnsupportedArguments (Some pos) $"Built-in statement '{name}' does not take {part} as a part of the window."
+
+        /// The figures of a CIRCLE or ELLIPSE statement: a semicolon stands between them.
+        let circleGroups values =
+            let ends =
+                separatedArgs
+                |> List.indexed
+                |> List.choose (function
+                    | index, Unary(FollowedBy Semicolon, _, _, _) -> Some(index + 1)
+                    | _ -> None)
+            if ends.IsEmpty || separatedArgs.Length <> List.length values then
+                parseCircleGroups values
+            else
+                List.pairwise (0 :: ends @ [ values.Length ])
+                |> List.map (fun (first, last) -> parseCircleGroups values[first .. last - 1])
+                |> List.fold (Option.map2 (@)) (Some [])
+
         let executeCircleStatement relative =
             executeOptionalGraphicsStatement (fun resolvedChannel stateAfterChannel ->
                     evalExprList stateAfterChannel args
                     |> Result.bind (fun (values, nextState) ->
                         requireAtLeast 3 values.Length
                         |> Result.bind (fun () ->
-                            match parseCircleGroups values with
+                            match circleGroups values with
                             | None ->
                                 runtimeError BuiltInArityMismatch (Some pos) $"Built-in statement '{name}' expects arguments in groups of 3 or 5."
                             | Some groups ->
@@ -2031,8 +2128,14 @@ and private executeBuiltInCall state kind channel args targets pos =
                             Continue, nextState
                         | _ -> Continue, nextState)))
         | "CLS" ->
-            executeScreenOp 0 false (fun resolvedChannel nextState _ ->
-                executeChannelScreenOp resolvedChannel nextState pos (fun screenChannel -> screenChannel.Clear()) (fun screen -> screen.Clear()))
+            executeScreenOp 0 true (fun resolvedChannel nextState numericArgs ->
+                match numericArgs with
+                | []
+                | [ 0 ] ->
+                    executeChannelScreenOp resolvedChannel nextState pos (fun screenChannel -> screenChannel.Clear()) (fun screen -> screen.Clear())
+                | part :: _ ->
+                    windowPart [ 1 .. 4 ] part (fun () ->
+                        executeChannelScreenOp resolvedChannel nextState pos (fun screenChannel -> screenChannel.ClearPart(part)) (fun screen -> screen.ClearPart(part))))
         | "WINDOW" ->
             executeScreenOp 4 false (fun resolvedChannel nextState numericArgs ->
                 match numericArgs with
@@ -2049,23 +2152,7 @@ and private executeBuiltInCall state kind channel args targets pos =
             executeScreenOp 2 false (fun resolvedChannel nextState numericArgs ->
                 match numericArgs with
                 | [ x; y ] ->
-                    let mode = nextState.Options.Host.Screen.GetMode()
-                    match resolvedChannel with
-                    | None ->
-                        let cursorX, cursorY = pixelCursorToTextCursor mode (nextState.Options.Host.Screen.GetCharacterSize()) x y
-                        nextState.Options.Host.Screen.SetCursor(cursorX, cursorY)
-                        Result.Ok nextState
-                    | Some resolvedChannelId ->
-                        match nextState.Options.Host.Channels.Get resolvedChannelId with
-                        | Result.Ok (:? IScreenChannel as screenChannel) ->
-                            let cursorX, cursorY = pixelCursorToTextCursor mode (screenChannel.GetCharacterSize()) x y
-                            screenChannel.SetCursor(cursorX, cursorY)
-                            Result.Ok nextState
-                        | Result.Ok _ ->
-                            let (ChannelId id) = resolvedChannelId
-                            runtimeError UnsupportedChannelExecution (Some pos) $"Channel #{id} is not a screen channel."
-                        | Result.Error hostError ->
-                            runtimeError UnsupportedChannelExecution (Some pos) (hostErrorText hostError)
+                    executeChannelScreenOp resolvedChannel nextState pos (fun screenChannel -> screenChannel.SetCursorPosition(x, y)) (fun screen -> screen.SetCursorPosition(x, y))
                 | _ -> Result.Ok nextState)
         | "CSIZE" ->
             executeScreenOp 2 false (fun resolvedChannel nextState numericArgs ->
@@ -2090,15 +2177,10 @@ and private executeBuiltInCall state kind channel args targets pos =
                         executeGraphicsOp resolvedChannel stateAfterScreen pos (fun graphics -> graphics.SetInk(numericArgs))))
         | "PAPER" ->
             executeScreenOp 1 true (fun resolvedChannel nextState numericArgs ->
-                match numericArgs with
-                | first :: _ ->
-                    executeChannelScreenOp resolvedChannel nextState pos (fun screenChannel -> screenChannel.SetPaper(first)) (fun screen -> screen.SetPaper(first))
-                    |> Result.bind (fun stateAfterPaper ->
-                        if numericArgs.Length > 1 then
-                            executeChannelScreenOp resolvedChannel stateAfterPaper pos (fun screenChannel -> screenChannel.SetStrip(numericArgs)) (fun screen -> screen.SetStrip(numericArgs))
-                        else
-                            Result.Ok stateAfterPaper)
-                | _ -> Result.Ok nextState)
+                match encodeCompositeColorSpec numericArgs with
+                | Some color ->
+                    executeChannelScreenOp resolvedChannel nextState pos (fun screenChannel -> screenChannel.SetPaper(color)) (fun screen -> screen.SetPaper(color))
+                | None -> Result.Ok nextState)
         | "STRIP" ->
             executeScreenOp 1 true (fun resolvedChannel nextState numericArgs ->
                 match numericArgs with
@@ -2133,8 +2215,10 @@ and private executeBuiltInCall state kind channel args targets pos =
         | "SCROLL" ->
             executeScreenOp 1 true (fun resolvedChannel nextState numericArgs ->
                 match numericArgs with
-                | first :: _ ->
-                    executeChannelScreenOp resolvedChannel nextState pos (fun screenChannel -> screenChannel.SetScroll(first)) (fun screen -> screen.SetScroll(first))
+                | distance :: rest ->
+                    let part = rest |> List.tryHead |> Option.defaultValue 0
+                    windowPart [ 0; 1; 2 ] part (fun () ->
+                        executeChannelScreenOp resolvedChannel nextState pos (fun screenChannel -> screenChannel.SetScroll(distance, part)) (fun screen -> screen.SetScroll(distance, part)))
                 | _ -> Result.Ok nextState)
         | "WIDTH" ->
             executeScreenOp 1 true (fun resolvedChannel nextState numericArgs ->
@@ -2145,8 +2229,10 @@ and private executeBuiltInCall state kind channel args targets pos =
         | "PAN" ->
             executeScreenOp 1 true (fun resolvedChannel nextState numericArgs ->
                 match numericArgs with
-                | first :: _ ->
-                    executeChannelScreenOp resolvedChannel nextState pos (fun screenChannel -> screenChannel.SetPan(first)) (fun screen -> screen.SetPan(first))
+                | distance :: rest ->
+                    let part = rest |> List.tryHead |> Option.defaultValue 0
+                    windowPart [ 0; 3; 4 ] part (fun () ->
+                        executeChannelScreenOp resolvedChannel nextState pos (fun screenChannel -> screenChannel.SetPan(distance, part)) (fun screen -> screen.SetPan(distance, part)))
                 | _ -> Result.Ok nextState)
         | "RECOL" ->
             executeScreenOp 1 true (fun resolvedChannel nextState numericArgs ->
@@ -2172,27 +2258,9 @@ and private executeBuiltInCall state kind channel args targets pos =
                             |> Result.map (fun finalState -> Continue, finalState)
                         | _ -> Result.Ok(Continue, nextState))))
         | "POINT" ->
-            executeGraphicsStatement (fun resolvedChannel stateAfterChannel ->
-                evalExprList stateAfterChannel args
-                |> Result.bind (fun (values, nextState) ->
-                    requireArity 2 values.Length
-                    |> Result.bind (fun () ->
-                        match values with
-                        | [ x; y ] ->
-                            executeGraphicsOp resolvedChannel nextState pos (fun graphics -> graphics.Point(normalizeNumber x, normalizeNumber y))
-                            |> Result.map (fun finalState -> Continue, finalState)
-                        | _ -> Result.Ok(Continue, nextState))))
+            executePointStatement false
         | "POINT_R" ->
-            executeGraphicsStatement (fun resolvedChannel stateAfterChannel ->
-                evalExprList stateAfterChannel args
-                |> Result.bind (fun (values, nextState) ->
-                    requireArity 2 values.Length
-                    |> Result.bind (fun () ->
-                        match values with
-                        | [ dx; dy ] ->
-                            executeGraphicsOp resolvedChannel nextState pos (fun graphics -> graphics.PointRelative(normalizeNumber dx, normalizeNumber dy))
-                            |> Result.map (fun finalState -> Continue, finalState)
-                        | _ -> Result.Ok(Continue, nextState))))
+            executePointStatement true
         | "DRAW" ->
             executeGraphicsStatement (fun resolvedChannel stateAfterChannel ->
                 evalExprList stateAfterChannel args
@@ -2216,68 +2284,13 @@ and private executeBuiltInCall state kind channel args targets pos =
                                 executeGraphicsOp resolvedChannel nextState pos (fun graphics -> graphics.DLine(values |> List.map normalizeNumber))
                                 |> Result.map (fun finalState -> Continue, finalState))))
         | "LINE" ->
-            executeOptionalGraphicsStatement (fun resolvedChannel stateAfterChannel ->
-                    evalExprList stateAfterChannel args
-                    |> Result.bind (fun (values, nextState) ->
-                        requireAtLeast 4 values.Length
-                        |> Result.bind (fun () ->
-                            if values.Length % 2 <> 0 then
-                                runtimeError BuiltInArityMismatch (Some pos) $"Built-in statement '{name}' expects an even number of coordinate arguments."
-                            else
-                                let coordinates =
-                                    values
-                                    |> List.map normalizeNumber
-                                    |> List.chunkBySize 2
-                                    |> List.choose (function
-                                        | [ x; y ] -> Some(x, y)
-                                        | _ -> None)
-
-                                coordinates
-                                |> List.pairwise
-                                |> List.fold
-                                    (fun acc ((x1, y1), (x2, y2)) ->
-                                        acc
-                                        |> Result.bind (fun currentState ->
-                                            executeGraphicsOp resolvedChannel currentState pos (fun graphics -> graphics.Line(x1, y1, x2, y2))))
-                                    (Result.Ok nextState)
-                                |> Result.map (fun finalState -> Continue, finalState))))
+            executeLineStatement false
         | "LINE_R" ->
-            executeOptionalGraphicsStatement (fun resolvedChannel stateAfterChannel ->
-                    evalExprList stateAfterChannel args
-                    |> Result.bind (fun (values, nextState) ->
-                        requireAtLeast 2 values.Length
-                        |> Result.bind (fun () ->
-                            if values.Length % 2 <> 0 then
-                                runtimeError BuiltInArityMismatch (Some pos) $"Built-in statement '{name}' expects an even number of coordinate arguments."
-                            else
-                                executeGraphicsOp resolvedChannel nextState pos (fun graphics -> graphics.LineRelative(values |> List.map normalizeNumber))
-                                |> Result.map (fun finalState -> Continue, finalState))))
-        | "CIRCLE" ->
+            executeLineStatement true
+        | "CIRCLE" | "ELLIPSE" ->
             executeCircleStatement false
-        | "CIRCLE_R" ->
+        | "CIRCLE_R" | "ELLIPSE_R" ->
             executeCircleStatement true
-        | "ELLIPSE" ->
-            executeOptionalGraphicsStatement (fun resolvedChannel stateAfterChannel ->
-                    evalExprList stateAfterChannel args
-                    |> Result.bind (fun (values, nextState) ->
-                        requireArity 5 values.Length
-                        |> Result.bind (fun () ->
-                            match values with
-                            | [ x; y; radius; ratio; angle ] ->
-                                executeGraphicsOp resolvedChannel nextState pos (fun graphics -> graphics.Ellipse(normalizeNumber x, normalizeNumber y, normalizeNumber radius, normalizeNumber ratio, normalizeNumber angle))
-                                |> Result.map (fun finalState -> Continue, finalState)
-                            | _ -> Result.Ok(Continue, nextState))))
-        | "ELLIPSE_R" ->
-            executeOptionalGraphicsStatement (fun resolvedChannel stateAfterChannel ->
-                    evalExprList stateAfterChannel args
-                    |> Result.bind (fun (values, nextState) ->
-                        requireArity 5 values.Length
-                        |> Result.bind (fun () ->
-                            match values with
-                            | [ dx; dy; radius; ratio; angle ] ->
-                                executeGraphicsOp resolvedChannel nextState pos (fun graphics -> graphics.EllipseRelative(normalizeNumber dx, normalizeNumber dy, normalizeNumber radius, normalizeNumber ratio, normalizeNumber angle))
-                                |> Result.map (fun finalState -> Continue, finalState)
-                            | _ -> Result.Ok(Continue, nextState))))
         | "ARC" ->
             executeArcStatement false
         | "ARC_R" ->
@@ -2286,13 +2299,12 @@ and private executeBuiltInCall state kind channel args targets pos =
             executeOptionalGraphicsStatement (fun resolvedChannel stateAfterChannel ->
                     evalExprList stateAfterChannel args
                     |> Result.bind (fun (values, nextState) ->
-                        requireArity 5 values.Length
-                        |> Result.bind (fun () ->
-                            match values with
-                            | [ width; height; x; y; color ] ->
-                                executeGraphicsOp resolvedChannel nextState pos (fun graphics -> graphics.Block(normalizeNumber width, normalizeNumber height, normalizeNumber x, normalizeNumber y, asInt color))
-                                |> Result.map (fun finalState -> Continue, finalState)
-                            | _ -> Result.Ok(Continue, nextState))))
+                        match values with
+                        | width :: height :: x :: y :: color when color.Length >= 1 && color.Length <= 3 ->
+                            let color = color |> List.map asInt |> encodeCompositeColorSpec |> Option.defaultValue 0
+                            executeGraphicsOp resolvedChannel nextState pos (fun graphics -> graphics.Block(normalizeNumber width, normalizeNumber height, normalizeNumber x, normalizeNumber y, color))
+                            |> Result.map (fun finalState -> Continue, finalState)
+                        | _ -> runtimeError BuiltInArityMismatch (Some pos) $"Built-in statement '{name}' expects 5 to 7 arguments."))
         | "FILL" ->
             executeOptionalGraphicsStatement (fun resolvedChannel stateAfterChannel ->
                     evalExprList stateAfterChannel args

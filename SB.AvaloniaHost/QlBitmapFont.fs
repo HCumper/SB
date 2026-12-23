@@ -184,6 +184,15 @@ module internal QlBitmapFont =
         ]
         |> Map.ofList
 
+    let private codesOfCharacters =
+        Map.ofList [ for KeyValue(code, glyph) in qlGlyphs do match glyph with Unicode character -> character, code | Custom _ -> () ]
+
+    /// The QL's code for a character. Characters 32 to 191 are taken to be the QL's codes already.
+    let qlCode (character: char) =
+        let code = int character
+        if qlGlyphs.ContainsKey code then code
+        else Map.tryFind code codesOfCharacters |> Option.defaultValue code
+
     let private questionMark = unicodeGlyphs[0x003F]
     let private space = unicodeGlyphs[0x0020]
 

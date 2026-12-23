@@ -23,6 +23,8 @@ Status markers:
 
 The interpreter has the broadest built-in coverage. The reference for what a program should print is the QL ROM's own SuperBASIC, not the interpreter: `SBTests/SuperBasicConformanceTests.fs` runs the snippets in `SBTests/Fixtures/ql-rom-answers.txt` through every backend and compares the results with answers recorded on a JS ROM.
 
+What the interpreter draws is checked in the same way. `SBRuntimeTests/QlPictureTests.fs` draws the pictures in `SBRuntimeTests/Fixtures/ql-rom-pictures.txt` and compares all 32 KiB of screen memory with what the JS ROM drew. In modes 4 and 8 the two are equal to the last pixel, except for the shapes of the letters: SB has its own, of the same size and in the same places.
+
 Generated C# has meaningful runtime support and delegates a growing subset to `SBRuntime.ManagedBuiltInBridge`, but it still uses its own generated runtime for storage, channels, screen state, graphics projection, and error control.
 
 Generated C has a smaller runtime surface. It supports core output, some file/channel operations, and a subset of screen/graphics calls, but many higher-level or host-specific operations remain unsupported.
@@ -129,21 +131,21 @@ Interpreter screen/window/control built-ins:
 - `[~] BORDER`
 - `[~] CHAR_USE`
 - `[~] CLEAR`
-- `[~] CLS`
+- `[x] CLS`
 - `[~] CSIZE`
 - `[~] CURSOR`
 - `[~] FLASH`
-- `[~] INK`
+- `[x] INK`
 - `[~] MODE`
-- `[~] OVER`
+- `[x] OVER`
 - `[~] PALETTE`
-- `[~] PAN`
-- `[~] PAPER`
-- `[~] RECOL`
+- `[x] PAN`
+- `[x] PAPER`
+- `[x] RECOL`
 - `[~] S_FONT`
-- `[~] SCROLL`
-- `[~] STRIP`
-- `[~] UNDER`
+- `[x] SCROLL`
+- `[x] STRIP`
+- `[x] UNDER`
 - `[~] WIDTH`
 - `[~] WINDOW`
 
@@ -152,23 +154,32 @@ Interpreter graphics built-ins:
 - `[~] ARC`
 - `[~] ARC_R`
 - `[~] BLOCK`
-- `[~] CIRCLE`
-- `[~] CIRCLE_R`
+- `[x] CIRCLE`
+- `[x] CIRCLE_R`
 - `[~] DLINE`
 - `[~] DRAW`
-- `[~] ELLIPSE`
-- `[~] ELLIPSE_R`
-- `[~] FILL`
-- `[~] LINE`
-- `[~] LINE_R`
+- `[x] ELLIPSE`
+- `[x] ELLIPSE_R`
+- `[x] FILL`
+- `[x] LINE`
+- `[x] LINE_R`
 - `[~] PENDOWN`
 - `[~] PENUP`
 - `[~] PLOT`
-- `[~] POINT`
-- `[~] POINT_R`
-- `[~] SCALE`
+- `[x] POINT`
+- `[x] POINT_R`
+- `[x] SCALE`
 - `[~] TURN`
 - `[~] TURNTO`
+
+Where the interpreter differs from the QL in these:
+
+- A window, border, block or cursor place that does not fit is cut off or moved inside. The QL stops with "out of range".
+- `ARC` with an angle of 2π or more is an error. The QL draws nothing.
+- `CURSOR` takes two values, not four.
+- `CHAR_USE` and `S_FONT` are accepted, but do not change the letters.
+- `PENDOWN`, `PENUP`, `TURN` and `TURNTO` are accepted, but draw nothing.
+- The screen starts with SB's own windows: #1 across the whole width, #0 below it, and #2 over the left half of #1. #2 is not shown until a program uses it.
 
 Interpreter host/time/memory built-ins:
 
@@ -489,8 +500,7 @@ Language keywords handled by parser/lowering rather than callable built-ins:
 ## Important Gaps
 
 - Host/channel behavior is pragmatic and file-system based, not full QL device semantics.
-- Screen/window behavior is partial and host-specific; console, Avalonia, generated C#, and generated C do not yet share one complete virtual screen implementation.
-- Graphics operations are modeled well enough for many tests, but clipping, transforms, backing buffers, and display projection are still incomplete.
+- Only the interpreter draws as the QL does. Generated C# and C do not share its screen: they do not produce the picture, and their `LINE` joins points that have no `TO` between them.
 - Generated C# has better parity than generated C, but neither generated backend should be treated as fully equivalent to the interpreter: both support fewer built-ins. Arithmetic, comparisons, loops, arrays and strings follow the QL ROM in all three.
 - Generated C# and C programs stop at `RETRY_HERE` with a "not supported" error, and their `RETRY` always retries the statement that failed.
 - Low-level memory, machine-code, shell, editor, serial, network, and QL firmware features are intentionally unsupported unless a host-neutral abstraction is added later.

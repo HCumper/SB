@@ -39,9 +39,6 @@ module private ScreenDefaults =
         | 2 -> leftWidth, topHeight, 0, 0
         | _ -> mode.Width, mode.Height, 0, 0
 
-    let defaultWindowForMode (mode: ScreenModeInfo) =
-        defaultWindowForChannel mode 0
-
     let defaultCharacterSizeForMode (mode: ScreenModeInfo) =
         mode.DefaultCharacterSize
 
@@ -52,7 +49,7 @@ module private ScreenDefaults =
             Colors = Some 4
             Name = "QL Mode 4"
             IsQlCompatible = true
-            BaseTextCellWidth = 8
+            BaseTextCellWidth = 6
             BaseTextCellHeight = 10
             DefaultCharacterSize = 0, 0 }
           { Mode = QlMode8
@@ -61,7 +58,7 @@ module private ScreenDefaults =
             Colors = Some 8
             Name = "QL Mode 8"
             IsQlCompatible = true
-            BaseTextCellWidth = 8
+            BaseTextCellWidth = 12
             BaseTextCellHeight = 10
             DefaultCharacterSize = 0, 0 }
           { Mode = ExtendedMode 256
@@ -83,52 +80,41 @@ module private ScreenDefaults =
             BaseTextCellHeight = 8
             DefaultCharacterSize = 0, 0 } ]
 
-    let paneMode (mode: ScreenModeInfo) width height =
-        { mode with
-            Width = max 1 width
-            Height = max 1 height }
-
 module private TextLayout =
-    let cellSize (mode: ScreenModeInfo) (characterSize: int * int) =
-        let widthScale, heightScale = characterSize
-        mode.BaseTextCellWidth * max 1 (widthScale + 1),
-        mode.BaseTextCellHeight * max 1 (heightScale + 1)
+    /// The columns and rows of characters that a window has.
+    let gridSize (mode: ScreenModeInfo) width height characterSize =
+        let advance, cellHeight = TextCells.size mode characterSize
+        // The QL writes no character that does not fit in the window as a whole.
+        let count length size = max 1 (if mode.IsQlCompatible then length / size else (length + size - 1) / size)
+        count width advance, count height cellHeight
 
-    let visualAdvance cellWidth =
-        max 1 (cellWidth - max 4 ((2 * cellWidth) / 3))
-
-    let cellAdvance (mode: ScreenModeInfo) (characterSize: int * int) =
-        let cellWidth, _ = cellSize mode characterSize
-        if mode.IsQlCompatible && characterSize = (0, 0) then
-            cellWidth
-        else
-            visualAdvance cellWidth
-
-    let visibleCellSize (mode: ScreenModeInfo) width height characterSize =
-        let _, cellHeight = cellSize mode characterSize
-        let advance = cellAdvance mode characterSize
-        max 1 ((width + advance - 1) / advance),
-        max 1 ((height + cellHeight - 1) / cellHeight)
-
-    let textOrigin (mode: ScreenModeInfo) x y characterSize =
-        let _, cellHeight = cellSize mode characterSize
-        max 0 (x / cellAdvance mode characterSize),
-        max 0 (y / cellHeight)
-
+/// Colours as the QL codes them: the main colour in bits 0 to 2, main XOR contrast in bits 3 to 5,
+/// and the stipple in bits 6 and 7.
 module private CompositeColor =
+    /// Set in a pixel, or in a colour to draw with, that flashes.
+    let flashBit = 0x01000000
+
     let encode values fallback =
+        let encoded main contrast stipple =
+            let main, contrast = abs main % 8, abs contrast % 8
+            main ||| ((main ^^^ contrast) <<< 3) ||| ((stipple &&& 3) <<< 6)
         match values with
         | [] -> fallback
-        | [ mainColor ] -> abs mainColor % 8
-        | [ mainColor; contrastColor ] ->
-            let main = abs mainColor % 8
-            let contrast = abs contrastColor % 8
-            main ||| ((main ^^^ contrast) <<< 3) ||| (3 <<< 6)
-        | mainColor :: contrastColor :: stipple :: _ ->
-            let main = abs mainColor % 8
-            let contrast = abs contrastColor % 8
-            let pattern = abs stipple % 4
-            main ||| ((main ^^^ contrast) <<< 3) ||| (pattern <<< 6)
+        | [ color ] -> color &&& 0xFF
+        | [ main; contrast ] -> encoded main contrast 3
+        | main :: contrast :: stipple :: _ -> encoded main contrast stipple
+
+    /// The colour, 0 to 7, that a coded colour has at a pixel of the screen.
+    let at isMode8 column row color =
+        let main = color &&& 7
+        let column = if isMode8 then column >>> 1 else column
+        let isContrast =
+            match (color >>> 6) &&& 3 with
+            | 0 -> row &&& 1 = 0 && column &&& 1 = 1
+            | 1 -> row &&& 1 = 1
+            | 2 -> column &&& 1 = 1
+            | _ -> (row + column) &&& 1 = 1
+        (if isContrast then main ^^^ ((color >>> 3) &&& 7) else main) ||| (color &&& flashBit)
 
 module private DevicePaths =
     let private unsupportedFileDevices =
@@ -246,291 +232,100 @@ module private DevicePaths =
                 with
                 | ex -> Result.Error(DeviceOpenFailed ex.Message)
 
-type private TextCell = {
-    mutable Character: char
-    mutable CodePoint: int
-    mutable Ink: int
-    mutable Paper: int
-    mutable Strip: int
-    mutable HasBackground: bool
-}
+/// The characters of a window by line and column, for hosts and tests that read a window's text.
+/// They follow a scroll or pan as nearly as whole cells allow; the picture itself is exact.
+type private TextGrid(columns: int, rows: int, paper: int) =
+    let blank paper =
+        { Character = ' '; CodePoint = int ' '; Ink = 7; Paper = paper; Strip = paper; HasBackground = false }
+    let cells: ScreenTextCell[,] = Array2D.create (max 1 rows) (max 1 columns) (blank paper)
 
-type private ScreenBuffer(mode: ScreenModeInfo, ?textWidth: int, ?textHeight: int) =
-    let textWidth = defaultArg textWidth mode.Width
-    let textHeight = defaultArg textHeight mode.Height
+    member _.Snapshot() = Array2D.copy cells
+    member _.Write(column, row, cell: ScreenTextCell) =
+        if row >= 0 && row < Array2D.length1 cells && column >= 0 && column < Array2D.length2 cells then
+            cells[row, column] <- cell
+    /// Moves the cells of an area right and down, and blanks those left behind.
+    member _.Move(column, row, width, height, right, down, paper) =
+        let before = Array2D.copy cells
+        for y in max 0 row .. min (Array2D.length1 cells) (row + height) - 1 do
+            for x in max 0 column .. min (Array2D.length2 cells) (column + width) - 1 do
+                let fromX, fromY = x - right, y - down
+                let isInside =
+                    fromX >= max 0 column && fromX < min (Array2D.length2 cells) (column + width)
+                    && fromY >= max 0 row && fromY < min (Array2D.length1 cells) (row + height)
+                cells[y, x] <- if isInside then before[fromY, fromX] else blank paper
+    member _.Clear(column, row, width, height, paper) =
+        for y in max 0 row .. min (Array2D.length1 cells) (row + height) - 1 do
+            for x in max 0 column .. min (Array2D.length2 cells) (column + width) - 1 do
+                cells[y, x] <- blank paper
 
-    let colorMask = 0x00FFFFFF
-    let flashBit = 0x01000000
+/// The one picture that all windows draw in, as on the QL. Its pixels are QL colours, 0 to 7,
+/// with flashBit set in those that flash; a stipple is worked out as it is drawn.
+type private ScreenBuffer(initialMode: ScreenModeInfo) =
+    let mutable mode = initialMode
+    let mutable pixels = Array2D.create initialMode.Height initialMode.Width 0
 
-    let createText width height =
-        Array2D.init height width (fun _ _ -> { Character = ' '; CodePoint = int ' '; Ink = 7; Paper = 0; Strip = 0; HasBackground = false } : TextCell)
-
-    let mutable currentMode = mode
-    let mutable currentTextWidth = max 1 textWidth
-    let mutable currentTextHeight = max 1 textHeight
-    let mutable text = createText currentTextWidth currentTextHeight
-    let mutable pixels = Array2D.create mode.Height mode.Width 0
-
-    let resolvePixelColor row col value =
-        let flash = value &&& flashBit
-        let baseValue = value &&& ~~~flashBit
-        let logicalCol =
-            if currentMode.Mode = QlMode8 then
-                col / 2
-            else
-                col
-
-        if baseValue >= 0 && baseValue < 8 then
-            value
-        elif baseValue >= 8 then
-            let main = baseValue &&& 0x7
-            let contrast = main ^^^ ((baseValue >>> 3) &&& 0x7)
-            let pattern = (baseValue >>> 6) &&& 0x3
-            let useMain =
-                match pattern with
-                | 0 -> true
-                | 1 -> (row &&& 1) = 0
-                | 2 -> (logicalCol &&& 1) = 0
-                | _ -> ((row + logicalCol) &&& 1) = 0
-
-            (if useMain then main else contrast) ||| flash
-        else
-            value
-
-    let composeSurface (targetMode: ScreenModeInfo) (characterSize: int * int) (textSnapshot: ScreenTextCell[,]) (pixelSnapshot: int[,]) =
-        let surfaceHeight = Array2D.length1 pixelSnapshot
-        let surfaceWidth = Array2D.length2 pixelSnapshot
-        let surface = Array2D.init surfaceHeight surfaceWidth (fun row col -> pixelSnapshot[row, col])
-        let _, cellHeight = TextLayout.cellSize targetMode characterSize
-        let cellAdvance = TextLayout.cellAdvance targetMode characterSize
-        let textRows = Array2D.length1 textSnapshot
-        let textCols = Array2D.length2 textSnapshot
-
-        let paintPixel row col color =
-            if row >= 0 && row < surfaceHeight && col >= 0 && col < surfaceWidth then
-                surface[row, col] <- color
-
-        for textRow = 0 to textRows - 1 do
-            for textCol = 0 to textCols - 1 do
-                let cell = textSnapshot[textRow, textCol]
-                let glyphOriginX = textCol * cellAdvance
-                let originY = textRow * cellHeight
-
-                if cell.HasBackground then
-                    for row = originY to min (surfaceHeight - 1) (originY + cellHeight - 1) do
-                        for col = glyphOriginX to min (surfaceWidth - 1) (glyphOriginX + cellAdvance - 1) do
-                            paintPixel row col cell.Strip
-
-                if cell.Character <> ' ' then
-                    let glyph = QlBitmapFont.glyphForCharacter cell.CodePoint cell.Character
-                    let glyphRows = min 8 glyph.Length
-                    let renderWidth = min cellAdvance 8
-                    let renderHeight = min cellHeight glyphRows
-                    let verticalInset = max 0 ((cellHeight - renderHeight) / 2)
-
-                    for glyphRow = 0 to glyphRows - 1 do
-                        let pattern = int glyph[glyphRow]
-                        for targetCol = 0 to renderWidth - 1 do
-                            let glyphCol =
-                                min 7 (int (float targetCol * 8.0 / float renderWidth))
-                            if (pattern >>> glyphCol) &&& 1 = 1 then
-                                let startX = glyphOriginX + targetCol
-                                let startY = originY + verticalInset + glyphRow
-                                let endX = min (surfaceWidth - 1) startX
-                                let endY = min (surfaceHeight - 1) startY
-
-                                for row = startY to endY do
-                                    for col = startX to endX do
-                                        paintPixel row col cell.Ink
-
-        surface
-
-    member _.Mode = currentMode
-    member _.Text = text
-    member _.Pixels = pixels
-    member _.TextWidth = currentTextWidth
-    member _.TextHeight = currentTextHeight
-    member _.Snapshot() =
-        let textSnapshot: ScreenTextCell[,] =
-            Array2D.init currentTextHeight currentTextWidth (fun row col ->
-                let cell = text[row, col]
-                { Character = cell.Character
-                  CodePoint = cell.CodePoint
-                  Ink = cell.Ink
-                  Paper = cell.Paper
-                  Strip = cell.Strip
-                  HasBackground = cell.HasBackground })
-
-        let pixelSnapshot =
-            Array2D.init currentMode.Height currentMode.Width (fun row col -> resolvePixelColor row col pixels[row, col])
-        let surfaceSnapshot = composeSurface currentMode (0, 0) textSnapshot pixelSnapshot
-
-        { Mode = currentMode
-          Panes =
-            [ { ChannelId = None
-                Title = "screen"
-                Kind = ScreenChannel
-                Window = 0, 0, 0, 0
-                OuterWindow = 0, 0, 0, 0
-                Cursor = 0, 0
-                CursorVisible = false
-                CharacterSize = 0, 0
-                Ink = 7
-                Paper = 0
-                Strip = 0
-                BorderSize = 0
-                BorderColor = None
-                Recolor = None
-                Palette = None
-                Text = textSnapshot
-                Pixels = pixelSnapshot
-                Surface = surfaceSnapshot } ] }
-    member _.Resize(newMode: ScreenModeInfo, ?newTextWidth: int, ?newTextHeight: int) =
-        currentMode <- newMode
-        currentTextWidth <- max 1 (defaultArg newTextWidth currentTextWidth)
-        currentTextHeight <- max 1 (defaultArg newTextHeight currentTextHeight)
-        text <- createText currentTextWidth currentTextHeight
+    member _.Mode = mode
+    member _.Resize(newMode: ScreenModeInfo) =
+        mode <- newMode
         pixels <- Array2D.create newMode.Height newMode.Width 0
-    member _.SetTextCell(col: int, row: int, ink: int, paper: int, strip: int, hasBackground: bool, ch: char) =
-        if row >= 0 && row < currentTextHeight && col >= 0 && col < currentTextWidth then
-            text[row, col] <- { Character = ch; CodePoint = int ch; Ink = ink; Paper = paper; Strip = strip; HasBackground = hasBackground }
-    member _.CopyTextFrom(snapshot: ScreenTextCell[,]) =
-        let sourceHeight = Array2D.length1 snapshot
-        let sourceWidth = Array2D.length2 snapshot
-        for row in 0 .. min (currentTextHeight - 1) (sourceHeight - 1) do
-            for col in 0 .. min (currentTextWidth - 1) (sourceWidth - 1) do
-                let cell = snapshot[row, col]
-                text[row, col] <- { Character = cell.Character; CodePoint = cell.CodePoint; Ink = cell.Ink; Paper = cell.Paper; Strip = cell.Strip; HasBackground = cell.HasBackground }
-    member _.ClearWindow(width: int, height: int, x: int, y: int, paper: int) =
-        let maxTextX = min currentTextWidth (x + max 0 width)
-        let maxTextY = min currentTextHeight (y + max 0 height)
-        for row in max 0 y .. max 0 (maxTextY - 1) do
-            for col in max 0 x .. max 0 (maxTextX - 1) do
-                if row >= 0 && row < currentTextHeight && col >= 0 && col < currentTextWidth then
-                    text[row, col] <- { Character = ' '; CodePoint = int ' '; Ink = 7; Paper = paper; Strip = paper; HasBackground = false }
-        let maxX = min currentMode.Width (x + max 0 width)
-        let maxY = min currentMode.Height (y + max 0 height)
-        for row in max 0 y .. max 0 (maxY - 1) do
-            for col in max 0 x .. max 0 (maxX - 1) do
-                pixels[row, col] <- paper
-    member _.ClearTextWindow(width: int, height: int, x: int, y: int, paper: int) =
-        let maxX = min currentTextWidth (x + max 0 width)
-        let maxY = min currentTextHeight (y + max 0 height)
-        for row in max 0 y .. max 0 (maxY - 1) do
-            for col in max 0 x .. max 0 (maxX - 1) do
-                if row >= 0 && row < currentTextHeight && col >= 0 && col < currentTextWidth then
-                    text[row, col] <- { Character = ' '; CodePoint = int ' '; Ink = 7; Paper = paper; Strip = paper; HasBackground = false }
-    member _.ScrollTextWindow(width: int, height: int, x: int, y: int, paper: int) =
-        let maxX = min currentTextWidth (x + max 0 width)
-        let maxY = min currentTextHeight (y + max 0 height)
-        let startX = max 0 x
-        let startY = max 0 y
-
-        if maxX > startX && maxY > startY then
-            for row in startY .. maxY - 2 do
-                for col in startX .. maxX - 1 do
-                    if row + 1 < currentTextHeight && col < currentTextWidth then
-                        let nextCell = text[row + 1, col]
-                        text[row, col] <- { Character = nextCell.Character; CodePoint = nextCell.CodePoint; Ink = nextCell.Ink; Paper = nextCell.Paper; Strip = nextCell.Strip; HasBackground = nextCell.HasBackground }
-                    if row + 1 < currentMode.Height && col < currentMode.Width then
-                        pixels[row, col] <- pixels[row + 1, col]
-
-            for col in startX .. maxX - 1 do
-                if maxY - 1 >= 0 && maxY - 1 < currentTextHeight && col < currentTextWidth then
-                    text[maxY - 1, col] <- { Character = ' '; CodePoint = int ' '; Ink = 7; Paper = paper; Strip = paper; HasBackground = false }
-                if maxY - 1 >= 0 && maxY - 1 < currentMode.Height && col < currentMode.Width then
-                    pixels[maxY - 1, col] <- paper
-    member _.SetPixel(x: int, y: int, color: int) =
-        if x >= 0 && x < currentMode.Width && y >= 0 && y < currentMode.Height then
-            pixels[y, x] <- color
     member _.GetPixel(x: int, y: int) =
-        if x >= 0 && x < currentMode.Width && y >= 0 && y < currentMode.Height then
-            resolvePixelColor y x pixels[y, x]
-        else
-            0
-    member _.ApplyPixel(x: int, y: int, color: int, overMode: int, underMode: int, flashMode: int, backgroundColor: int) =
-        let applyOne targetX =
-            if targetX >= 0 && targetX < currentMode.Width && y >= 0 && y < currentMode.Height then
-                let existing = resolvePixelColor y targetX pixels[y, targetX]
-                let existingColor = existing &&& colorMask
-                let canDraw =
-                    if underMode <> 0 then
-                        existingColor = backgroundColor
-                    else
-                        true
+        if x >= 0 && x < mode.Width && y >= 0 && y < mode.Height then pixels[y, x] else 0
+    member _.SetPixel(x: int, y: int, color: int) =
+        if x >= 0 && x < mode.Width && y >= 0 && y < mode.Height then pixels[y, x] <- color
+    /// Draws a rectangle in a colour, or combines the colour with what is there (OVER -1).
+    /// A stipple is taken from the pixel stippleRight columns and stippleDown rows away.
+    member _.Paint(x: int, y: int, width: int, height: int, color: int, isExclusive: bool, stippleRight: int, stippleDown: int) =
+        for row in max 0 y .. min mode.Height (y + height) - 1 do
+            for column in max 0 x .. min mode.Width (x + width) - 1 do
+                let drawn = CompositeColor.at (mode.Mode = QlMode8) (column + stippleRight) (row + stippleDown) color
+                pixels[row, column] <- if isExclusive then pixels[row, column] ^^^ drawn else drawn
+    /// Moves an area's picture right and down, and fills what is left behind.
+    member this.Move(x: int, y: int, width: int, height: int, right: int, down: int, color: int) =
+        let left, top = max 0 x, max 0 y
+        let width, height = min mode.Width (x + width) - left, min mode.Height (y + height) - top
+        if width > 0 && height > 0 then
+            let before = pixels[top .. top + height - 1, left .. left + width - 1]
+            this.Paint(left, top, width, height, color, false, 0, 0)
+            // The QL pans by words of 16 columns. In a word that also takes some of the picture,
+            // the stipple left behind has moved with it.
+            if right > 0 then
+                let first = max left ((left / 16 + right / 16) * 16)
+                this.Paint(first, top, left + width - first, height, color, false, -right, 0)
+            elif right < 0 then
+                let last = min (left + width) (((left + width - 1) / 16 + right / 16 + 1) * 16)
+                this.Paint(left, top, last - left, height, color, false, -right, 0)
+            for row in max 0 down .. min height (height + down) - 1 do
+                for column in max 0 right .. min width (width + right) - 1 do
+                    pixels[top + row, left + column] <- before[row - down, column - right]
+    /// Gives each pixel of an area the colour that the list has for its present one.
+    member _.Recolor(x: int, y: int, width: int, height: int, colors: int list) =
+        // Mode 4 has no blue: white is 6 to the QL.
+        let bits = if mode.Mode = QlMode4 then 6 else 7
+        for row in max 0 y .. min mode.Height (y + height) - 1 do
+            for column in max 0 x .. min mode.Width (x + width) - 1 do
+                let color = List.tryItem (pixels[row, column] &&& bits) colors
+                pixels[row, column] <- color |> Option.map ((&&&) 7) |> Option.defaultValue pixels[row, column]
+    member _.Snapshot() = Array2D.copy pixels
 
-                if canDraw then
-                    let encodedColor = (resolvePixelColor y targetX color) &&& colorMask
-                    let finalColor =
-                        if overMode = -1 then
-                            existingColor ^^^ encodedColor
-                        else
-                            color &&& colorMask
-
-                    let flash =
-                        ((existing &&& flashBit) <> 0 && overMode = -1) || flashMode <> 0
-
-                    pixels[y, targetX] <- finalColor ||| (if flash then flashBit else 0)
-
-        if currentMode.Mode = QlMode8 then
-            let pairStart = max 0 (min (currentMode.Width - 2) (x &&& ~~~1))
-            applyOne pairStart
-            applyOne (pairStart + 1)
-        else
-            applyOne x
-    member this.DrawLine(x1: int, y1: int, x2: int, y2: int, color: int) =
-        this.DrawLineStyled(x1, y1, x2, y2, color, 0, 0, 0, 0)
-    member this.DrawLineStyled(x1: int, y1: int, x2: int, y2: int, color: int, overMode: int, underMode: int, flashMode: int, backgroundColor: int) =
-        let dx = abs (x2 - x1)
-        let sx = if x1 < x2 then 1 else -1
-        let dy = -abs (y2 - y1)
-        let sy = if y1 < y2 then 1 else -1
-        let rec loop x y err =
-            this.ApplyPixel(x, y, color, overMode, underMode, flashMode, backgroundColor)
-            if x <> x2 || y <> y2 then
-                let e2 = 2 * err
-                let nextX, nextErr =
-                    if e2 >= dy then x + sx, err + dy else x, err
-                let nextY, finalErr =
-                    if e2 <= dx then y + sy, nextErr + dx else y, nextErr
-                loop nextX nextY finalErr
-        loop x1 y1 (dx + dy)
-    member this.FillPolygon(points: (int * int) list, color: int, overMode: int, underMode: int, flashMode: int, backgroundColor: int) =
-        match points with
-        | []
-        | [ _ ]
-        | [ _; _ ] -> ()
-        | _ ->
-            let minY = points |> List.minBy snd |> snd
-            let maxY = points |> List.maxBy snd |> snd
-
-            for scanY = minY to maxY do
-                let intersections =
-                    points
-                    |> List.pairwise
-                    |> List.append [ List.last points, List.head points ]
-                    |> List.choose (fun ((x1, y1), (x2, y2)) ->
-                        if y1 = y2 then
-                            None
-                        else
-                            let minEdgeY = min y1 y2
-                            let maxEdgeY = max y1 y2
-                            if scanY < minEdgeY || scanY >= maxEdgeY then
-                                None
-                            else
-                                let t = float (scanY - y1) / float (y2 - y1)
-                                Some(int (Math.Round(float x1 + (float (x2 - x1) * t)))))
-                    |> List.sort
-
-                intersections
-                |> List.chunkBySize 2
-                |> List.iter (function
-                    | [ startX; endX ] ->
-                        for x = min startX endX to max startX endX do
-                            this.ApplyPixel(x, scanY, color, overMode, underMode, flashMode, backgroundColor)
-                    | _ -> ())
-    member _.ComposeSurface(mode: ScreenModeInfo, characterSize: int * int, textSnapshot: ScreenTextCell[,], pixelSnapshot: int[,]) =
-        composeSurface mode characterSize textSnapshot pixelSnapshot
+/// What a window keeps for its drawing, beside its text settings: OVER, UNDER, FLASH, and the
+/// ink, FILL and position of its graphics.
+type private WindowDrawing() =
+    member val Ink = 7 with get, set
+    member val Over = 0 with get, set
+    member val Under = false with get, set
+    member val Flash = false with get, set
+    member val X = QlNumber.zero with get, set
+    member val Y = QlNumber.zero with get, set
+    /// While FILL is on, the last column drawn on each row, rows counted from the bottom.
+    member val FillColumns: Dictionary<int, int> option = None with get, set
+    member this.Reset() =
+        this.Ink <- 7
+        this.Over <- 0
+        this.Under <- false
+        this.Flash <- false
+        this.X <- QlNumber.zero
+        this.Y <- QlNumber.zero
+        this.FillColumns <- None
 
 type private ScreenChannelConfig = {
     Window: (int * int * int * int) option
@@ -636,244 +431,262 @@ type private DefaultPrinterChannel(id: ChannelId, writer: string -> unit) =
 /// sends its NewLine too, for a terminal (DefaultHost.createConsole).
 type private DefaultScreenChannel(id: ChannelId, kind: ChannelKind, screenReader: ChannelId -> string option, writer: string -> unit, mirrorToWriter: bool, lineBreaksToWriter: bool, initialMode: ScreenModeInfo, config: ScreenChannelConfig option, buffer: ScreenBuffer, gate: obj) =
     let (ChannelId channelNumber) = id
+    let drawing = WindowDrawing()
     let mutable outerWindow = 0, 0, 0, 0
     let mutable window = 0, 0, 0, 0
-    let mutable scroll = 0
     let mutable width = None
-    let mutable pan = 0
     let mutable recolor: int list option = None
     let mutable palette = None
+    /// In pixels from the window's top left corner.
     let mutable cursor = 0, 0
+    // A new line starts when the next character is written, so that a line printed at the
+    // bottom of the window stays there until then, as on the QL.
+    let mutable newLineIsPending = false
     let mutable cursorVisible = false
     let mutable characterSize = 0, 0
     let mutable characterFonts = 0, 0
-    let mutable ink = [ 7 ]
+    let mutable ink = 7
     let mutable paper = 0
-    let mutable strip = [ 0 ]
+    let mutable strip = 0
     let mutable borderSize = 0
     let mutable borderColor: int option = None
     let mutable mode = initialMode
-    let mutable paneBuffer = ScreenBuffer(ScreenDefaults.paneMode initialMode 1 1)
+    let mutable text = TextGrid(1, 1, 0)
+    let mutable hasOwnPlace = config |> Option.bind _.Window |> Option.isSome
 
-    let sideBorderWidth size =
-        if size <= 0 then 0
-        else
-            let widened = if size % 2 <> 0 then size + 1 else size
-            max 2 widened
-
-    let applyBorder size color =
-        borderSize <- max 0 size
-        borderColor <- if borderSize = 0 then None else color
-        let outerWidth, outerHeight, outerX, outerY = outerWindow
-        let verticalInset = borderSize
-        let cellAdvance = TextLayout.cellAdvance mode characterSize
-        let rawHorizontalInset = sideBorderWidth borderSize
-        let horizontalInset =
-            if rawHorizontalInset <= 0 then 0
-            else ((rawHorizontalInset + cellAdvance - 1) / cellAdvance) * cellAdvance
-        if borderSize <= 0 then
-            window <- outerWindow
-        else
-            let contentWidth = max 1 (outerWidth - (2 * horizontalInset))
-            let contentHeight = max 1 (outerHeight - (2 * verticalInset))
-            window <- contentWidth, contentHeight, outerX + horizontalInset, outerY + verticalInset
+    let characterCell() = TextCells.size mode characterSize
 
     let textMetrics() =
         let width, height, _, _ = window
-        TextLayout.visibleCellSize mode width height characterSize
+        TextLayout.gridSize mode width height characterSize
 
-    let textOrigin() =
-        let _, _, x, y = window
-        TextLayout.textOrigin mode x y characterSize
-
-    let clampCursorPosition (x: int, y: int) =
-        let cols, rows = textMetrics()
-        max 0 (min (cols - 1) x), max 0 (min (rows - 1) y)
-
-    let rebuildPaneBuffer preserveContents =
-        let width, height, _, _ = window
-        let cols, rows = textMetrics()
-        let background = strip |> List.tryHead |> Option.defaultValue paper
-        let existingText =
-            if preserveContents then Some(paneBuffer.Snapshot().Panes.Head.Text) else None
-        let nextBuffer = ScreenBuffer(ScreenDefaults.paneMode mode width height, textWidth = cols, textHeight = rows)
-        nextBuffer.ClearWindow(width, height, 0, 0, background)
-        existingText |> Option.iter nextBuffer.CopyTextFrom
-        paneBuffer <- nextBuffer
-        cursor <- clampCursorPosition cursor
-
-    let clearTextBuffers() =
-        let width, height, x, y = window
-        let cols, rows = textMetrics()
-        let textX, textY = textOrigin()
-        let background = strip |> List.tryHead |> Option.defaultValue paper
-        buffer.ClearWindow(width, height, x, y, background)
-        buffer.ClearTextWindow(cols, rows, textX, textY, paper)
-        paneBuffer.ClearWindow(width, height, 0, 0, background)
-        paneBuffer.ClearTextWindow(cols, rows, 0, 0, paper)
-
-    let shiftPixelWindow delta =
-        let width, height, x, y = window
-        let shiftPixels (pixels: int[,]) sourceX sourceY sourceWidth sourceHeight =
-            let snapshot = Array2D.copy pixels
-            let tryRepeatOffset () =
-                let topRow = sourceY
-                let bottomRow = sourceY + sourceHeight - 1
-                let litColumns =
-                    [ for col in 0 .. max 0 (sourceWidth - 1) do
-                        let absoluteCol = sourceX + col
-                        let topLit = snapshot[topRow, absoluteCol] <> paper
-                        let bottomLit = snapshot[bottomRow, absoluteCol] <> paper
-                        if topLit || bottomLit then
-                            yield col ]
-                    |> List.distinct
-
-                match List.rev litColumns with
-                | last :: previous :: _ ->
-                    let gap = last - previous
-                    if gap > 0 then Some gap else None
-                | _ -> None
-
-            let repeatOffset = tryRepeatOffset ()
-            for row = 0 to max 0 (sourceHeight - 1) do
-                for col = 0 to max 0 (sourceWidth - 1) do
-                    let fromCol = col - delta
-                    let targetRow = sourceY + row
-                    let targetCol = sourceX + col
-                    let sourceCol = sourceX + fromCol
-                    if fromCol >= 0 && fromCol < sourceWidth then
-                        pixels[targetRow, targetCol] <- snapshot[targetRow, sourceCol]
-                    else
-                        let repeatedSourceCol =
-                            match repeatOffset with
-                            | Some offset when delta < 0 ->
-                                let candidate = col - offset
-                                if candidate >= 0 && candidate < sourceWidth then Some(sourceX + candidate) else None
-                            | Some offset when delta > 0 ->
-                                let candidate = col + offset
-                                if candidate >= 0 && candidate < sourceWidth then Some(sourceX + candidate) else None
-                            | _ -> None
-
-                        pixels[targetRow, targetCol] <-
-                            match repeatedSourceCol with
-                            | Some candidate -> snapshot[targetRow, candidate]
-                            | None -> paper
-
-        if delta <> 0 && width > 0 && height > 0 then
-            shiftPixels buffer.Pixels x y width height
-            shiftPixels paneBuffer.Pixels 0 0 width height
-
-    let newline() =
-        let cols, rows = textMetrics()
-        let textX, textY = textOrigin()
-        let _, cursorY = cursor
-        if cursorY + 1 >= rows then
-            buffer.ScrollTextWindow(cols, rows, textX, textY, paper)
-            paneBuffer.ScrollTextWindow(cols, rows, 0, 0, paper)
-            cursor <- 0, max 0 (rows - 1)
+    /// The furthest place, in pixels, where a character can still be written.
+    let lastPosition() =
+        let advance, cellHeight = characterCell()
+        if mode.IsQlCompatible then
+            let width, height, _, _ = window
+            width - advance, height - cellHeight
         else
-            cursor <- 0, cursorY + 1
+            let columns, rows = textMetrics()
+            (columns - 1) * advance, (rows - 1) * cellHeight
+
+    /// Puts the cursor at a place in the window, in pixels.
+    let setCursor (x, y) =
+        let lastX, lastY = lastPosition()
+        let x = if mode.Mode = QlMode8 then x &&& ~~~1 else x
+        cursor <- max 0 (min lastX x), max 0 (min lastY y)
+        newLineIsPending <- false
+
+    let setCursorCell (column, row) =
+        let columns, rows = textMetrics()
+        let advance, cellHeight = characterCell()
+        setCursor (max 0 (min (columns - 1) column) * advance, max 0 (min (rows - 1) row) * cellHeight)
+
+    /// The column and row that a place in the window, in pixels, belongs to.
+    let cellAt (x, y) =
+        let columns, rows = textMetrics()
+        let advance, cellHeight = characterCell()
+        min (columns - 1) (x / advance), min (rows - 1) (y / cellHeight)
+
+    let resetText() =
+        let columns, rows = textMetrics()
+        text <- TextGrid(columns, rows, paper)
+
+    /// The border lies inside the outer window, twice as wide at the sides as at top and bottom.
+    /// Without a colour it is not drawn.
+    let applyBorder size color =
+        let size = max 0 size
+        let outerWidth, outerHeight, x, y = outerWindow
+        window <- max 1 (outerWidth - 4 * size), max 1 (outerHeight - 2 * size), x + 2 * size, y + size
+        if size <> borderSize then
+            setCursor (0, 0)
+            resetText()
+        borderSize <- size
+        borderColor <- if size = 0 then None else color
+        match borderColor with
+        | Some color ->
+            let paint x y width height = buffer.Paint(x, y, width, height, color, false, 0, 0)
+            paint x y outerWidth size
+            paint x (y + outerHeight - size) outerWidth size
+            paint x (y + size) (2 * size) (outerHeight - 2 * size)
+            paint (x + outerWidth - 2 * size) (y + size) (2 * size) (outerHeight - 2 * size)
+        | None -> ()
+
+    /// The areas that CLS, SCROLL and PAN take, in cells: 0 the whole window, 1 and 2 the lines
+    /// above and below the cursor's, 3 that line, and 4 the part of it from the cursor on.
+    let textArea part =
+        let columns, rows = textMetrics()
+        let column, row = cellAt cursor
+        match part with
+        | 1 -> 0, 0, columns, row
+        | 2 -> 0, row + 1, columns, rows - row - 1
+        | 3 -> 0, row, columns, 1
+        | 4 -> column, row, columns - column, 1
+        | _ -> 0, 0, columns, rows
+
+    /// The same areas in pixels of the screen. The cursor's line is as high as a character even in a
+    /// window that is not.
+    let pixelArea part =
+        let width, height, x, y = window
+        let _, cellHeight = characterCell()
+        let left, top = cursor
+        match part with
+        | 1 -> x, y, width, top
+        | 2 -> x, y + top + cellHeight, width, height - top - cellHeight
+        | 3 -> x, y + top, width, cellHeight
+        | 4 -> x + left, y + top, width - left, cellHeight
+        | _ -> x, y, width, height
+
+    let move part right down =
+        let x, y, width, height = pixelArea part
+        buffer.Move(x, y, width, height, right, down, paper)
+        let advance, cellHeight = characterCell()
+        let cells distance size = int (Math.Round(float distance / float size))
+        let column, row, columns, rows = textArea part
+        text.Move(column, row, columns, rows, cells right advance, cells down cellHeight, paper)
+
+    let clear part =
+        if part = 0 then setCursor (0, 0)
+        let x, y, width, height = pixelArea part
+        buffer.Paint(x, y, width, height, paper, false, 0, 0)
+        let column, row, columns, rows = textArea part
+        text.Clear(column, row, columns, rows, paper)
+
+    let startNewLine() =
+        let _, cellHeight = characterCell()
+        let _, y = cursor
+        if y + cellHeight > snd (lastPosition()) then
+            move 0 0 -cellHeight
+            cursor <- 0, y
+        else
+            cursor <- 0, y + cellHeight
+        newLineIsPending <- false
+
+    let lineIsFull() = fst cursor > fst (lastPosition())
+
+    let startPendingLine() =
+        if newLineIsPending || lineIsFull() then startNewLine()
+
+    /// The QL's way with a change of size: the cursor keeps its place, unless a character no longer fits there.
+    let setCharacterSize size =
+        startPendingLine()
+        characterSize <- size
+        if lineIsFull() then startNewLine()
+        let x, y = cursor
+        if y > snd (lastPosition()) then
+            move 0 0 -10
+            cursor <- x, max 0 (y - 10)
+        resetText()
+
+    let newLine() =
+        if newLineIsPending then startNewLine()
+        newLineIsPending <- true
+
+    let writeCharacter character =
+        startPendingLine()
+        let left, top = cursor
+        let isTransparent = drawing.Over <> 0
+        let isExclusive = drawing.Over = -1
+        let windowWidth, windowHeight, windowX, windowY = window
+        let advance, cellHeight = characterCell()
+        let x, y = windowX + left, windowY + top
+        let paint left top width height color exclusive =
+            let width = min width (windowX + windowWidth - left)
+            let height = min height (windowY + windowHeight - top)
+            buffer.Paint(left, top, width, height, color, exclusive, 0, 0)
+
+        if not isTransparent then paint x y advance cellHeight strip false
+
+        let ink = if drawing.Flash && mode.Mode = QlMode8 then ink ||| CompositeColor.flashBit else ink
+        // UNDER replaces the ninth of a character's ten rows.
+        let underline = if drawing.Under then 8 else -1
+        if mode.IsQlCompatible then
+            // Ten rows, the first of them empty. The wide sizes have pixels twice as wide, the tall ones twice as high.
+            let letter = QlFont.rowsOf (QlBitmapFont.qlCode character)
+            let pixelWidth, pixelHeight = (if advance >= 12 then 2 else 1), cellHeight / 10
+            for row in 0 .. 9 do
+                let rowTop = y + row * pixelHeight
+                if row = underline then
+                    paint x rowTop advance pixelHeight ink isExclusive
+                elif row > 0 then
+                    for column in 0 .. 4 do
+                        if (letter[row - 1] >>> (4 - column)) &&& 1 = 1 then
+                            paint (x + (column + 1) * pixelWidth) rowTop pixelWidth pixelHeight ink isExclusive
+        else
+            let glyph = QlBitmapFont.glyphForCharacter (int character) character
+            let glyphRows = min 8 glyph.Length
+            let glyphWidth = min advance 8
+            let glyphTop = max 0 ((cellHeight - min cellHeight glyphRows) / 2)
+            for pixelRow in 0 .. cellHeight - 1 do
+                if drawing.Under && pixelRow = cellHeight * 8 / 10 then
+                    paint x (y + pixelRow) advance 1 ink isExclusive
+                elif character <> ' ' && pixelRow >= glyphTop && pixelRow < glyphTop + glyphRows then
+                    for pixelColumn in 0 .. glyphWidth - 1 do
+                        if (int glyph[pixelRow - glyphTop] >>> (pixelColumn * 8 / glyphWidth)) &&& 1 = 1 then
+                            paint (x + pixelColumn) (y + pixelRow) 1 1 ink isExclusive
+
+        let column, row = cellAt cursor
+        text.Write(column, row, { Character = character; CodePoint = int character; Ink = ink; Paper = paper; Strip = strip; HasBackground = not isTransparent })
+        cursor <- left + advance, top
 
     let writeText content =
-        let cols, rows = textMetrics()
-        let textX, textY = textOrigin()
-        let _, _, windowX, windowY = window
-        let foreground = ink |> List.tryHead |> Option.defaultValue 7
-        let background = strip |> List.tryHead |> Option.defaultValue paper
-        let mutable cursorX, cursorY = clampCursorPosition cursor
-        let _, cellHeight = TextLayout.cellSize mode characterSize
-        let cellAdvance = TextLayout.cellAdvance mode characterSize
-
-        let rasterizeCharToSharedPixels col row inkColor stripColor hasBackground ch =
-            let originX = windowX + (col * cellAdvance)
-            let originY = windowY + (row * cellHeight)
-
-            if hasBackground then
-                for py = originY to min (buffer.Mode.Height - 1) (originY + cellHeight - 1) do
-                    for px = originX to min (buffer.Mode.Width - 1) (originX + cellAdvance - 1) do
-                        buffer.SetPixel(px, py, stripColor)
-
-            if ch <> ' ' then
-                let glyph = QlBitmapFont.glyphForCharacter (int ch) ch
-                let glyphRows = min 8 glyph.Length
-                let renderWidth = min cellAdvance 8
-                let renderHeight = min cellHeight glyphRows
-                let verticalInset = max 0 ((cellHeight - renderHeight) / 2)
-
-                for glyphRow = 0 to glyphRows - 1 do
-                    let pattern = int glyph[glyphRow]
-                    for targetCol = 0 to renderWidth - 1 do
-                        let glyphCol =
-                            min 7 (int (float targetCol * 8.0 / float renderWidth))
-                        if (pattern >>> glyphCol) &&& 1 = 1 then
-                            let px = originX + targetCol
-                            let py = originY + verticalInset + glyphRow
-                            if px >= 0 && px < buffer.Mode.Width && py >= 0 && py < buffer.Mode.Height then
-                                buffer.SetPixel(px, py, inkColor)
-
-        let writeChar ch =
-            buffer.SetTextCell(textX + cursorX, textY + cursorY, foreground, paper, background, true, ch)
-            if channelNumber <= 1 || (channelNumber > 2 && borderSize = 0) then
-                rasterizeCharToSharedPixels cursorX cursorY foreground background true ch
-            paneBuffer.SetTextCell(cursorX, cursorY, foreground, paper, background, true, ch)
-            cursorX <- cursorX + 1
-
-        for ch in content do
-            match ch with
+        for character in content do
+            match character with
             | '\r' -> ()
-            | '\n' ->
-                cursor <- cursorX, cursorY
-                newline()
-                let nextX, nextY = cursor
-                cursorX <- nextX
-                cursorY <- nextY
-            | _ ->
-                if cursorX >= cols then
-                    cursor <- cursorX, cursorY
-                    newline()
-                    let nextX, nextY = cursor
-                    cursorX <- nextX
-                    cursorY <- nextY
-                if rows > 0 && cols > 0 then
-                    writeChar ch
-
-        cursor <- clampCursorPosition (cursorX, cursorY)
+            | '\n' -> newLine()
+            | _ -> writeCharacter character
 
     let resetForMode (selectedMode: ScreenModeInfo) =
         mode <- selectedMode
         outerWindow <- ScreenDefaults.defaultWindowForChannel selectedMode channelNumber
-        window <- outerWindow
-        scroll <- 0
         width <- None
-        pan <- 0
         recolor <- None
         palette <- None
-        cursor <- 0, 0
         cursorVisible <- false
         characterSize <- ScreenDefaults.defaultCharacterSizeForMode selectedMode
         characterFonts <- 0, 0
-        ink <- [ 7 ]
+        ink <- 7
         paper <- ScreenDefaults.defaultPaperForChannel channelNumber
-        strip <- [ paper ]
-        borderSize <- 0
-        borderColor <- None
-        match config with
-        | Some channelConfig ->
-            match channelConfig.Window with
-            | Some(width, height, x, y) ->
-                outerWindow <- width, height, x, y
-                window <- outerWindow
-            | None -> ()
-            match channelConfig.Border with
-            | Some configuredBorder -> applyBorder configuredBorder None
-            | None -> ()
-        | None -> ()
-        rebuildPaneBuffer false
+        strip <- paper
+        drawing.Reset()
+        config |> Option.bind _.Window |> Option.iter (fun configured -> outerWindow <- configured)
+        window <- outerWindow
+        applyBorder (config |> Option.bind _.Border |> Option.defaultValue 0) None
+        setCursor (0, 0)
+        resetText()
+
+    /// Clears the window and draws its border again.
+    let redraw() =
+        // SB's own place for #2 is on top of #1, where the QL has it beside or under it, so #2 is
+        // left out until a program gives it a place.
+        if channelNumber <> 2 || hasOwnPlace then
+            let size, color = borderSize, borderColor
+            applyBorder 0 None
+            clear 0
+            applyBorder size color
+        setCursor (0, 0)
+        resetText()
+
+    /// Between the QL's modes a window keeps its place, border and colours, as on the QL.
+    let changeMode (selectedMode: ScreenModeInfo) =
+        if mode.IsQlCompatible && selectedMode.IsQlCompatible then
+            mode <- selectedMode
+            recolor <- None
+            palette <- None
+            characterSize <- ScreenDefaults.defaultCharacterSizeForMode selectedMode
+            drawing.Over <- 0
+            drawing.Under <- false
+            drawing.Flash <- false
+        else
+            resetForMode selectedMode
+        redraw()
 
     do
         resetForMode initialMode
 
     let synchronized action = lock gate action
+
+    member _.Drawing = drawing
 
     interface IScreenChannel with
         member _.Id = id
@@ -887,47 +700,56 @@ type private DefaultScreenChannel(id: ChannelId, kind: ChannelKind, screenReader
         member _.IsEndOfFile() = false
         member _.Flush() = ()
         member _.Close() = ()
-        member _.Clear() =
-            synchronized (fun () ->
-                clearTextBuffers()
-                cursor <- 0, 0)
+        member _.Clear() = synchronized (fun () -> clear 0)
+        member _.ClearPart(part) = synchronized (fun () -> clear part)
         member _.NewLine() =
             synchronized (fun () ->
-                newline()
+                newLine()
                 if mirrorToWriter && lineBreaksToWriter then
                     writer "\n")
         member _.SetWindow(width, height, x, y) =
             synchronized (fun () ->
-                outerWindow <- width, height, x, y
-                applyBorder borderSize borderColor
-                cursor <- 0, 0
-                rebuildPaneBuffer false)
+                // The QL makes the column and width even, and takes the border away.
+                let even value = if mode.IsQlCompatible then value &&& ~~~1 else value
+                outerWindow <- even width, height, even x, y
+                hasOwnPlace <- true
+                applyBorder 0 None
+                setCursor (0, 0)
+                resetText())
         member _.GetWindow() = synchronized (fun () -> window)
-        member _.SetScroll(value) = synchronized (fun () -> scroll <- value)
-        member _.GetScroll() = synchronized (fun () -> scroll)
+        member _.SetScroll(distance, part) = synchronized (fun () -> move part 0 distance)
+        member _.GetScroll() = 0
         member _.SetWidth(value) = synchronized (fun () -> width <- Some value)
         member _.GetWidth() = synchronized (fun () -> width)
-        member _.SetPan(value) =
+        member _.SetPan(distance, part) =
             synchronized (fun () ->
-                if channelNumber > 2 && borderSize = 0 then
-                    shiftPixelWindow value
-                    pan <- 0
-                else
-                    pan <- pan + value)
-        member _.GetPan() = synchronized (fun () -> pan)
-        member _.SetRecolor(values) = synchronized (fun () -> recolor <- Some values)
+                move part (if mode.Mode = QlMode8 then distance &&& ~~~1 else distance) 0)
+        member _.GetPan() = 0
+        member _.SetRecolor(values) =
+            synchronized (fun () ->
+                let width, height, x, y = window
+                buffer.Recolor(x, y, width, height, values)
+                recolor <- Some values)
         member _.GetRecolor() = synchronized (fun () -> recolor)
         member _.SetPalette(values) = synchronized (fun () -> palette <- Some values)
         member _.GetPalette() = synchronized (fun () -> palette)
-        member _.SetCursor(x, y) = synchronized (fun () -> cursor <- clampCursorPosition (x, y))
-        member _.GetCursor() = synchronized (fun () -> cursor)
-        member _.SetCursorVisible(value) = synchronized (fun () -> cursorVisible <- value)
+        member _.SetCursor(column, row) = synchronized (fun () -> setCursorCell (column, row))
+        member _.GetCursor() =
+            synchronized (fun () ->
+                startPendingLine()
+                cellAt cursor)
+        member _.SetCursorPosition(x, y) = synchronized (fun () -> setCursor (x, y))
+        member _.GetCursorPosition() =
+            synchronized (fun () ->
+                startPendingLine()
+                cursor)
+        member _.SetCursorVisible(value) =
+            synchronized (fun () ->
+                if value then startPendingLine()
+                cursorVisible <- value)
         member _.GetCursorVisible() = synchronized (fun () -> cursorVisible)
         member _.SetCharacterSize(width, height) =
-            synchronized (fun () ->
-                characterSize <- width, height
-                applyBorder borderSize borderColor
-                rebuildPaneBuffer false)
+            synchronized (fun () -> setCharacterSize (width, height))
         member _.GetCharacterSize() = synchronized (fun () -> characterSize)
         member _.SetCharacterFonts(font1, font2) =
             synchronized (fun () ->
@@ -936,115 +758,47 @@ type private DefaultScreenChannel(id: ChannelId, kind: ChannelKind, screenReader
                     (if font1 = -1 then currentFont1 else font1),
                     (if font2 = -1 then currentFont2 else font2))
         member _.GetCharacterFonts() = synchronized (fun () -> characterFonts)
-        member _.SetInk(values: int list) = synchronized (fun () -> ink <- values)
+        member _.SetInk(values: int list) = synchronized (fun () -> ink <- CompositeColor.encode values 7)
         member _.SetPaper(value: int) =
             synchronized (fun () ->
                 paper <- value
-                strip <- [ value ])
-        member _.SetStrip(values: int list) =
-            synchronized (fun () ->
-                strip <- [ CompositeColor.encode values paper ])
+                strip <- value)
+        member _.SetStrip(values: int list) = synchronized (fun () -> strip <- CompositeColor.encode values paper)
         member _.SetBorder(size, color) =
-            synchronized (fun () ->
-                applyBorder size color
-                cursor <- 0, 0
-                rebuildPaneBuffer false)
-    member this.ApplyMode(mode: ScreenModeInfo) =
-        synchronized (fun () -> resetForMode mode)
+            synchronized (fun () -> applyBorder size color)
+    member _.ApplyMode(mode: ScreenModeInfo) =
+        synchronized (fun () -> changeMode mode)
+    /// Clears the window, as the QL's are when it starts.
+    member _.Redraw() = synchronized redraw
     member _.Snapshot() =
         synchronized (fun () ->
             let width, height, x, y = window
-            let safeWidth = max 1 width
-            let safeHeight = max 1 height
-            let paneSnapshot = paneBuffer.Snapshot().Panes.Head
-            let textSnapshot = paneSnapshot.Text
-            let textRows = Array2D.length1 textSnapshot
-            let textCols = Array2D.length2 textSnapshot
-            let hasLocalText =
-                seq {
-                    for row = 0 to textRows - 1 do
-                        for col = 0 to textCols - 1 do
-                            let cell = textSnapshot[row, col]
-                            yield cell.Character <> ' ' || (cell.HasBackground && cell.Strip <> paper)
-                }
-                |> Seq.exists (fun value -> value)
-            let hasLocalPixelContent =
-                seq {
-                    for row = 0 to Array2D.length1 paneSnapshot.Pixels - 1 do
-                        for col = 0 to Array2D.length2 paneSnapshot.Pixels - 1 do
-                            yield paneSnapshot.Pixels[row, col] <> paper
-                }
-                |> Seq.exists (fun value -> value)
-            let useSharedPixels =
-                channelNumber = 0
-                || channelNumber = 1
-                || (channelNumber > 2 && borderSize = 0)
-                || (channelNumber > 2 && not hasLocalText && not hasLocalPixelContent)
-            let useOverlayText = false
-            let pixelSnapshot =
-                if useSharedPixels then
-                    Array2D.init safeHeight safeWidth (fun row col ->
-                        let sourceY = y + row
-                        let sourceX = x + col - pan
-                        if sourceY >= 0 && sourceY < buffer.Mode.Height && sourceX >= 0 && sourceX < buffer.Mode.Width then
-                            buffer.GetPixel(sourceX, sourceY)
-                        else
-                            paper)
-                else
-                    Array2D.init safeHeight safeWidth (fun row col ->
-                        if row < Array2D.length1 paneSnapshot.Pixels && col < Array2D.length2 paneSnapshot.Pixels then
-                            paneSnapshot.Pixels[row, col]
-                        else
-                            paper)
-            let cellWidth, cellHeight = TextLayout.cellSize mode characterSize
-            let cellAdvance = TextLayout.cellAdvance mode characterSize
-
-            if useOverlayText && useSharedPixels then
-                for row = 0 to textRows - 1 do
-                    for col = 0 to textCols - 1 do
-                        let cell = textSnapshot[row, col]
-                        if cell.HasBackground || cell.Character <> ' ' then
-                            let startX = col * cellAdvance
-                            let startY = row * cellHeight
-                            let scrubColor = if cell.HasBackground then cell.Strip else paper
-                            for py = startY to min (safeHeight - 1) (startY + cellHeight - 1) do
-                                for px = startX to min (safeWidth - 1) (startX + cellWidth - 1) do
-                                    pixelSnapshot[py, px] <- scrubColor
-
-            let surfaceTextSnapshot: ScreenTextCell[,] =
-                if useOverlayText then
-                    Array2D.init textRows textCols (fun row col -> textSnapshot[row, col])
-                elif useSharedPixels && (channelNumber = 1 || channelNumber > 2) then
-                    Array2D.init textRows textCols (fun _ _ ->
-                        { Character = ' '
-                          CodePoint = int ' '
-                          Ink = 7
-                          Paper = paper
-                          Strip = paper
-                          HasBackground = false } : ScreenTextCell)
-                else
-                    Array2D.init textRows textCols (fun row col -> textSnapshot[row, col])
-
-            let surfaceSnapshot = buffer.ComposeSurface(mode, characterSize, surfaceTextSnapshot, pixelSnapshot)
+            let picture = Array2D.init (max 1 height) (max 1 width) (fun row column -> buffer.GetPixel(x + column, y + row))
+            // Where the next character goes, apart from the scroll that it may start.
+            let position =
+                let _, y = cursor
+                if newLineIsPending || lineIsFull() then 0, max y (min (snd (lastPosition())) (y + snd (characterCell())))
+                else cursor
 
             { ChannelId = Some channelNumber
               Title = $"#{channelNumber}"
               Kind = kind
               Window = window
               OuterWindow = outerWindow
-              Cursor = cursor
+              Cursor = cellAt position
+              CursorPosition = position
               CursorVisible = cursorVisible
               CharacterSize = characterSize
-              Ink = ink |> List.tryHead |> Option.defaultValue 7
+              Ink = ink
               Paper = paper
-              Strip = strip |> List.tryHead |> Option.defaultValue paper
+              Strip = strip
               BorderSize = borderSize
               BorderColor = borderColor
               Recolor = recolor
               Palette = palette
-              Text = textSnapshot
-              Pixels = pixelSnapshot
-              Surface = surfaceSnapshot })
+              Text = text.Snapshot()
+              Pixels = picture
+              Surface = picture })
 
 type private DefaultFileChannel(id: ChannelId, path: string, mode: FileOpenMode) =
     let sharedStream, reader, writer =
@@ -1166,6 +920,12 @@ type private DefaultChannelManager(defaultChannels: IChannel list, screenReader:
             for pair in screenChannels do
                 pair.Value.ApplyMode(mode))
 
+    /// The graphics state of a window, if the channel is one.
+    member _.TryFindDrawing(channelId: ChannelId) =
+        match screenChannels.TryGetValue channelId with
+        | true, channel -> Some channel.Drawing
+        | false, _ -> None
+
     member _.ScreenPanes() =
         lock gate (fun () ->
             screenChannels.Values
@@ -1226,558 +986,156 @@ type private DefaultChannelManager(defaultChannels: IChannel list, screenReader:
                         Result.Ok()
                 | false, _ -> Result.Error(ChannelNotFound channelId))
 
-type private DefaultScreenDevice(writer: string -> unit, buffer: ScreenBuffer) =
-    let mutable window = 0, 0, 0, 0
-    let mutable scroll = 0
-    let mutable width = None
-    let mutable pan = 0
-    let mutable recolor: int list option = None
-    let mutable palette = None
-    let mutable cursor = 0, 0
-    let mutable cursorVisible = false
-    let mutable characterSize = 0, 0
-    let mutable characterFonts = 0, 0
-    let mutable ink = [ 7 ]
-    let mutable paper = 0
-    let mutable strip = [ 0 ]
-    let mutable mode = ScreenDefaults.supportedModes[0]
-    let mutable paneBuffer = ScreenBuffer(ScreenDefaults.paneMode ScreenDefaults.supportedModes[0] 1 1)
-
-    let textMetrics() =
-        let width, height, _, _ = window
-        TextLayout.visibleCellSize mode width height characterSize
-
-    let textOrigin() =
-        let _, _, x, y = window
-        TextLayout.textOrigin mode x y characterSize
-
-    let clampCursorPosition (x: int, y: int) =
-        let cols, rows = textMetrics()
-        max 0 (min (cols - 1) x), max 0 (min (rows - 1) y)
-
-    let rebuildPaneBuffer preserveContents =
-        let width, height, _, _ = window
-        let cols, rows = textMetrics()
-        let background = strip |> List.tryHead |> Option.defaultValue paper
-        let existingText =
-            if preserveContents then Some(paneBuffer.Snapshot().Panes.Head.Text) else None
-        let nextBuffer = ScreenBuffer(ScreenDefaults.paneMode mode width height, textWidth = cols, textHeight = rows)
-        nextBuffer.ClearWindow(width, height, 0, 0, background)
-        existingText |> Option.iter nextBuffer.CopyTextFrom
-        paneBuffer <- nextBuffer
-        cursor <- clampCursorPosition cursor
-
-    let clearTextBuffers() =
-        let width, height, x, y = window
-        let cols, rows = textMetrics()
-        let textX, textY = textOrigin()
-        let background = strip |> List.tryHead |> Option.defaultValue paper
-        buffer.ClearWindow(width, height, x, y, background)
-        buffer.ClearTextWindow(cols, rows, textX, textY, paper)
-        paneBuffer.ClearWindow(width, height, 0, 0, background)
-        paneBuffer.ClearTextWindow(cols, rows, 0, 0, paper)
-
-    let newline() =
-        let cols, rows = textMetrics()
-        let textX, textY = textOrigin()
-        let _, cursorY = cursor
-        if cursorY + 1 >= rows then
-            buffer.ScrollTextWindow(cols, rows, textX, textY, paper)
-            paneBuffer.ScrollTextWindow(cols, rows, 0, 0, paper)
-            cursor <- 0, max 0 (rows - 1)
-        else
-            cursor <- 0, cursorY + 1
-
-    let writeText content =
-        let cols, rows = textMetrics()
-        let textX, textY = textOrigin()
-        let foreground = ink |> List.tryHead |> Option.defaultValue 7
-        let background = strip |> List.tryHead |> Option.defaultValue paper
-        let mutable cursorX, cursorY = clampCursorPosition cursor
-
-        let writeChar ch =
-            buffer.SetTextCell(textX + cursorX, textY + cursorY, foreground, paper, background, true, ch)
-            paneBuffer.SetTextCell(cursorX, cursorY, foreground, paper, background, true, ch)
-            cursorX <- cursorX + 1
-
-        for ch in content do
-            match ch with
-            | '\r' -> ()
-            | '\n' ->
-                cursor <- cursorX, cursorY
-                newline()
-                let nextX, nextY = cursor
-                cursorX <- nextX
-                cursorY <- nextY
-            | _ ->
-                if cursorX >= cols then
-                    cursor <- cursorX, cursorY
-                    newline()
-                    let nextX, nextY = cursor
-                    cursorX <- nextX
-                    cursorY <- nextY
-                if rows > 0 && cols > 0 then
-                    writeChar ch
-
-        cursor <- clampCursorPosition (cursorX, cursorY)
-
-    let resetForMode selectedMode =
-        window <- ScreenDefaults.defaultWindowForMode selectedMode
-        scroll <- 0
-        width <- None
-        pan <- 0
-        recolor <- None
-        palette <- None
-        cursor <- 0, 0
-        cursorVisible <- false
-        characterSize <- ScreenDefaults.defaultCharacterSizeForMode selectedMode
-        characterFonts <- 0, 0
-        ink <- [ 7 ]
-        paper <- 0
-        strip <- [ paper ]
-        rebuildPaneBuffer false
-
-    do
-        resetForMode mode
-
-    interface IScreenDevice with
-        member _.Clear() =
-            clearTextBuffers()
-            cursor <- 0, 0
-        member _.NewLine() = newline()
-        member _.SetWindow(width, height, x, y) =
-            window <- width, height, x, y
-            cursor <- 0, 0
-            rebuildPaneBuffer false
-        member _.GetWindow() = window
-        member _.SetScroll(value) = scroll <- value
-        member _.GetScroll() = scroll
-        member _.SetWidth(value) = width <- Some value
-        member _.GetWidth() = width
-        member _.SetPan(value) = pan <- value
-        member _.GetPan() = pan
-        member _.SetRecolor(values) = recolor <- Some values
-        member _.GetRecolor() = recolor
-        member _.SetPalette(values) = palette <- Some values
-        member _.GetPalette() = palette
-        member _.SetCursor(x, y) = cursor <- clampCursorPosition (x, y)
-        member _.GetCursor() = cursor
-        member _.SetCursorVisible(value) = cursorVisible <- value
-        member _.GetCursorVisible() = cursorVisible
-        member _.SetCharacterSize(width, height) =
-            characterSize <- width, height
-            rebuildPaneBuffer false
-        member _.GetCharacterSize() = characterSize
-        member _.SetCharacterFonts(font1, font2) =
-            let currentFont1, currentFont2 = characterFonts
-            characterFonts <-
-                (if font1 = -1 then currentFont1 else font1),
-                (if font2 = -1 then currentFont2 else font2)
-        member _.GetCharacterFonts() = characterFonts
-        member _.WriteText text =
-            writeText text
-            writer text
-        member _.SetInk(values: int list) = ink <- values
-        member _.SetPaper(value: int) =
-            paper <- value
-            strip <- [ value ]
-        member _.SetStrip(values: int list) =
-            strip <- [ CompositeColor.encode values paper ]
-        member _.SetBorder(_size: int, _color: int option) = ()
-        member _.GetSupportedModes() = ScreenDefaults.supportedModes
-        member _.GetMode() = mode
-        member _.SetMode requestedMode =
-            match ScreenDefaults.supportedModes |> List.tryFind (fun candidate -> candidate.Mode = requestedMode) with
-            | Some selected ->
-                mode <- selected
-                resetForMode selected
-                buffer.Resize(selected)
-                Result.Ok()
-            | None ->
-                Result.Error(UnsupportedHostOperation $"Screen mode '{requestedMode}' is not supported by DefaultHost.")
-    member _.Snapshot() =
-        let paneSnapshot = paneBuffer.Snapshot().Panes.Head
-        let surfaceSnapshot = buffer.ComposeSurface(mode, characterSize, paneSnapshot.Text, paneSnapshot.Pixels)
-        { paneSnapshot with
-            ChannelId = Some 0
-            Title = "#0"
-            Kind = ConsoleChannel
-            Window = window
-            OuterWindow = window
-            Cursor = cursor
-            CursorVisible = cursorVisible
-            CharacterSize = characterSize
-            Ink = ink |> List.tryHead |> Option.defaultValue 7
-            Paper = paper
-            Strip = strip |> List.tryHead |> Option.defaultValue paper
-            BorderSize = 0
-            BorderColor = None
-            Recolor = recolor
-            Palette = palette
-            Surface = surfaceSnapshot }
-
-type private DefaultGraphicsDevice(buffer: ScreenBuffer, gate: obj) =
-    let twoPi = Math.PI * 2.0
-    let mutable cursor = 0.0, 0.0
-    let mutable ink = [ 7 ]
-    let mutable fillMode = 0
-    let mutable scale = 0.0, 0.0, 0.0
-    let mutable drawingWindow = 512, 256, 0, 0
-    let mutable drawingPan = 0
-    let mutable drawingScale = 100.0, 0.0, 0.0
-    let mutable overMode = 0
-    let mutable underMode = 0
-    let mutable flashMode = 0
-    let mutable penDown = true
-    let mutable heading = 0.0
-    let mutable drawingBackgroundColor = 0
+/// Draws as the QL's ROM does (QlDrawing), each window with its own ink, FILL, OVER and position.
+type private DefaultGraphicsDevice(buffer: ScreenBuffer, gate: obj, defaultDrawing: WindowDrawing, tryFindDrawing: ChannelId -> WindowDrawing option) =
+    let mutable window = 512, 256, 0, 0
+    let mutable scale = 100.0, 0.0, 0.0
+    let mutable drawing = defaultDrawing
     let synchronized action = lock gate action
+    let number = QlNumber.ofFloat
 
-    let scaleFactors () =
-        let verticalScaleUnits, _, _ = drawingScale
-        let verticalUnits = if verticalScaleUnits = 0.0 then 100.0 else abs verticalScaleUnits
-        let _, height, _, _ = drawingWindow
-        let factorY = float height / max 1.0 verticalUnits
-        let factorX =
-            if buffer.Mode.IsQlCompatible then
-                factorY * (4.0 / 3.0)
-            else
-                factorY
-        factorX, factorY
+    let scaledWindow () : QlDrawing.Window =
+        let _, height, _, _ = window
+        let size, originX, originY = scale
+        { Height = height
+          Scale = number size
+          OriginX = number originX
+          OriginY = number originY
+          Aspect = if buffer.Mode.IsQlCompatible then QlDrawing.qlAspect else QlNumber.one
+          PixelWidth = if buffer.Mode.Mode = QlMode8 then 2 else 1 }
 
-    let clampToWindow x y =
-        let width, height, originX, originY = drawingWindow
-        let maxX = originX + max 0 (width - 1)
-        let maxY = originY + max 0 (height - 1)
-        let clampedX = Math.Min(float maxX, Math.Max(float originX, x))
-        let clampedY = Math.Min(float maxY, Math.Max(float originY, y))
-        clampedX, clampedY
+    /// Draws a figure. While FILL is on, a pixel only marks its row, and each later one fills the
+    /// row from the last to itself, so that figures drawn after one another fill what lies between.
+    let draw figure =
+        let width, height, left, top = window
+        let target = scaledWindow ()
+        let paint column row columns stippleDown =
+            buffer.Paint(left + column, top + row, columns, 1, drawing.Ink, (drawing.Over = -1), 0, stippleDown)
+        figure target (fun column rowFromBottom ->
+            if rowFromBottom >= 0 && rowFromBottom < height then
+                let row = height - 1 - rowFromBottom
+                match drawing.FillColumns with
+                | Some columns ->
+                    match columns.TryGetValue rowFromBottom with
+                    | true, previous ->
+                        let first, last = max 0 (min previous column), min width (max previous column)
+                        paint first row (last - first) 0
+                    | false, _ -> ()
+                    columns[rowFromBottom] <- column
+                | None when column >= 0 && column < width ->
+                    // The ROM takes the stipple of single pixels from the row below.
+                    paint column row target.PixelWidth 1
+                | None -> ())
 
-    let transformAbsoluteRaw x y =
-        let factorX, factorY = scaleFactors ()
-        let height, graphicsOriginX, graphicsOriginY =
-            let _, h, _, _ = drawingWindow
-            let _, gx, gy = drawingScale
-            h, gx, gy
-        let _, _, originX, originY = drawingWindow
-        let transformedX = float originX + ((x - graphicsOriginX) * factorX)
-        let transformedY = float originY + float (height - 1) - ((y - graphicsOriginY) * factorY)
-        transformedX, transformedY
+    let moveTo x y =
+        drawing.X <- x
+        drawing.Y <- y
 
-    let transformAbsolute x y =
-        let transformedX, transformedY = transformAbsoluteRaw x y
-        clampToWindow transformedX transformedY
+    let absolute (x, y) = number x, number y
+    let relative (dx, dy) = QlNumber.add drawing.X (number dx), QlNumber.add drawing.Y (number dy)
 
-    let transformDelta dx dy =
-        let factorX, factorY = scaleFactors ()
-        dx * factorX, -dy * factorY
+    let pointAt (x, y) =
+        moveTo x y
+        draw (fun target plot -> QlDrawing.point target x y plot)
 
-    let currentInk() =
-        CompositeColor.encode ink 7
+    let lineTo (x, y) =
+        let startX, startY = drawing.X, drawing.Y
+        moveTo x y
+        draw (fun target plot -> QlDrawing.line target startX startY x y plot)
 
-    let drawPixel (x: float) (y: float) =
-        buffer.ApplyPixel(int (Math.Round x), int (Math.Round y), currentInk (), overMode, underMode, flashMode, drawingBackgroundColor)
+    let ellipseAt (x, y) radius eccentricity angle =
+        moveTo x y
+        draw (fun target plot -> QlDrawing.ellipse target x y (number radius) (number eccentricity) (number angle) plot)
 
-    let drawLine (x1: float) (y1: float) (x2: float) (y2: float) =
-        buffer.DrawLineStyled(int (Math.Round x1), int (Math.Round y1), int (Math.Round x2), int (Math.Round y2), currentInk (), overMode, underMode, flashMode, drawingBackgroundColor)
+    let arcTo (x, y) angle =
+        let startX, startY = drawing.X, drawing.Y
+        moveTo x y
+        draw (fun target plot -> QlDrawing.arc target startX startY x y (number angle) plot)
 
-    let scaledRadius radius =
-        let factorX, factorY = scaleFactors ()
-        max 1.0 (abs radius * factorX), max 1.0 (abs radius * factorY)
-
-    let sampledCurve closeShape shouldFill points =
-        match points with
-        | [] -> ()
-        | [ point ] ->
-            let x, y = point
-            drawPixel x y
-        | _ ->
-            points
-            |> List.pairwise
-            |> List.iter (fun ((x1, y1), (x2, y2)) -> drawLine x1 y1 x2 y2)
-
-            if closeShape then
-                let startX, startY = List.head points
-                let endX, endY = List.last points
-                drawLine endX endY startX startY
-
-            if shouldFill && fillMode <> 0 then
-                let polygon =
-                    if closeShape then points else points @ [ List.head points ]
-                    |> List.map (fun (x: float, y: float) -> int (Math.Round x), int (Math.Round y))
-                buffer.FillPolygon(polygon, currentInk (), overMode, underMode, flashMode, drawingBackgroundColor)
-
-    let fillEllipse centerX centerY radiusX radiusY angleDegrees =
-        let normalizedRadiusX = max 1.0 (abs radiusX)
-        let normalizedRadiusY = max 1.0 (abs radiusY)
-        let rotation = angleDegrees * Math.PI / 180.0
-        let cosAngle = Math.Cos(rotation)
-        let sinAngle = Math.Sin(rotation)
-        let minX = int (Math.Floor(centerX - normalizedRadiusX - 1.0))
-        let maxX = int (Math.Ceiling(centerX + normalizedRadiusX + 1.0))
-        let minY = int (Math.Floor(centerY - normalizedRadiusY - 1.0))
-        let maxY = int (Math.Ceiling(centerY + normalizedRadiusY + 1.0))
-
-        for py = minY to maxY do
-            for px = minX to maxX do
-                let localX = float px - centerX
-                let localY = float py - centerY
-                let rotatedX = (localX * cosAngle) + (localY * sinAngle)
-                let rotatedY = (-localX * sinAngle) + (localY * cosAngle)
-                let norm =
-                    ((rotatedX * rotatedX) / (normalizedRadiusX * normalizedRadiusX))
-                    + ((rotatedY * rotatedY) / (normalizedRadiusY * normalizedRadiusY))
-
-                if norm <= 1.0 then
-                    buffer.ApplyPixel(px, py, currentInk (), overMode, underMode, flashMode, drawingBackgroundColor)
-
-    let sampleEllipse centerX centerY radiusX radiusY angleDegrees startAngle endAngle closeShape shouldFill =
-        let normalizedRadiusX = max 1.0 (abs radiusX)
-        let normalizedRadiusY = max 1.0 (abs radiusY)
-        let rotation = angleDegrees * Math.PI / 180.0
-        let startRadians = startAngle * Math.PI / 180.0
-        let endRadians = endAngle * Math.PI / 180.0
-        let delta =
-            if closeShape then
-                twoPi
-            elif endRadians >= startRadians then
-                endRadians - startRadians
-            else
-                (twoPi - startRadians) + endRadians
-        let span = max 0.001 delta
-        let steps = max 24 (int (Math.Ceiling(max normalizedRadiusX normalizedRadiusY * span / 3.0)))
-        [ for step = 0 to steps do
-              let t = startRadians + (span * float step / float steps)
-              let localX = normalizedRadiusX * Math.Cos(t)
-              let localY = normalizedRadiusY * Math.Sin(t)
-              let rotatedX = (localX * Math.Cos(rotation)) - (localY * Math.Sin(rotation))
-              let rotatedY = (localX * Math.Sin(rotation)) + (localY * Math.Cos(rotation))
-              yield clampToWindow (centerX + rotatedX) (centerY + rotatedY) ]
-        |> sampledCurve closeShape shouldFill
-
-        if shouldFill && fillMode <> 0 && closeShape && abs (span - twoPi) < 0.01 then
-            fillEllipse centerX centerY normalizedRadiusX normalizedRadiusY angleDegrees
-
-    let sampleCircle centerX centerY radiusX radiusY shouldFill =
-        sampleEllipse centerX centerY radiusX radiusY 0.0 0.0 360.0 true shouldFill
-
-    let sampleArcByPoints startX startY endX endY angleRadians =
-        let deltaX = endX - startX
-        let deltaY = endY - startY
-        let chord = Math.Sqrt((deltaX * deltaX) + (deltaY * deltaY))
-
-        if chord < 0.001 || abs angleRadians < 0.001 then
-            drawLine startX startY endX endY
-        else
-            let halfAngle = angleRadians / 2.0
-            let sinHalf = Math.Sin halfAngle
-            let tanHalf = Math.Tan halfAngle
-
-            if abs sinHalf < 0.000001 || abs tanHalf < 0.000001 then
-                drawLine startX startY endX endY
-            else
-                let radius = chord / (2.0 * abs sinHalf)
-                let midpointX = (startX + endX) / 2.0
-                let midpointY = (startY + endY) / 2.0
-                let perpendicularX = -deltaY / chord
-                let perpendicularY = deltaX / chord
-                let offset = chord / (2.0 * tanHalf)
-                let centerX = midpointX + (perpendicularX * offset)
-                let centerY = midpointY + (perpendicularY * offset)
-                let startAngle = Math.Atan2(startY - centerY, startX - centerX)
-                let steps = max 24 (int (Math.Ceiling(radius * abs angleRadians / 3.0)))
-
-                [ for step = 0 to steps do
-                      let t = startAngle + (angleRadians * float step / float steps)
-                      yield clampToWindow (centerX + (radius * Math.Cos(t))) (centerY + (radius * Math.Sin(t))) ]
-                |> sampledCurve false false
+    let pairs values =
+        values
+        |> List.chunkBySize 2
+        |> List.choose (function
+            | [ x; y ] -> Some(x, y)
+            | _ -> None)
 
     interface IGraphicsDevice with
-        member _.SetDrawingContext(window, pan, scaleContext) =
+        member _.SelectChannel(channelId) =
             synchronized (fun () ->
-                drawingWindow <- window
-                drawingPan <- pan
-                drawingScale <- scaleContext
-                let _, height, originX, originY = window
-                drawingBackgroundColor <- buffer.GetPixel(originX, originY + max 0 (height - 1)) &&& 0x00FFFFFF)
-        member _.Plot(x, y) =
+                drawing <- channelId |> Option.bind tryFindDrawing |> Option.defaultValue defaultDrawing)
+        member _.SetDrawingContext(drawingWindow, _pan, scaleContext) =
             synchronized (fun () ->
-                let tx, ty = transformAbsolute x y
-                cursor <- tx, ty
-                drawPixel tx ty)
-        member _.Point(x, y) =
-            synchronized (fun () ->
-                let tx, ty = transformAbsolute x y
-                cursor <- tx, ty
-                drawPixel tx ty)
-        member _.PointRelative(dx, dy) =
-            synchronized (fun () ->
-                let x, y = cursor
-                let tx, ty = transformDelta dx dy
-                cursor <- clampToWindow (x + tx) (y + ty)
-                let cx, cy = cursor
-                drawPixel cx cy)
-        member _.Draw(x, y) =
-            synchronized (fun () ->
-                let startX, startY = cursor
-                let tx, ty = transformAbsolute x y
-                drawLine startX startY tx ty
-                cursor <- tx, ty)
-        member _.LineRelative(values) =
-            synchronized (fun () ->
-                let pairs =
-                    values
-                    |> List.chunkBySize 2
-                    |> List.choose (function
-                        | [ x; y ] -> Some(x, y)
-                        | _ -> None)
-
-                let mutable currentX, currentY = cursor
-                for dx, dy in pairs do
-                    let tx, ty = transformDelta dx dy
-                    let endX, endY = clampToWindow (currentX + tx) (currentY + ty)
-                    drawLine currentX currentY endX endY
-                    currentX <- endX
-                    currentY <- endY
-                cursor <- currentX, currentY)
-        member _.DLine(values) =
-            synchronized (fun () ->
-                let coordinates =
-                    values
-                    |> List.chunkBySize 2
-                    |> List.choose (function
-                        | [ x; y ] -> Some(x, y)
-                        | _ -> None)
-
-                let transformed = coordinates |> List.map (fun (x, y) -> transformAbsolute x y)
-                match transformed with
-                | [] -> ()
-                | [ x, y ] ->
-                    cursor <- x, y
-                    drawPixel x y
-                | _ ->
-                    transformed
-                    |> List.pairwise
-                    |> List.iter (fun ((x1, y1), (x2, y2)) -> drawLine x1 y1 x2 y2)
-                    cursor <- List.last transformed)
+                window <- drawingWindow
+                scale <- scaleContext)
+        member _.Plot(x, y) = synchronized (fun () -> pointAt (absolute (x, y)))
+        member _.Point(x, y) = synchronized (fun () -> pointAt (absolute (x, y)))
+        member _.PointRelative(dx, dy) = synchronized (fun () -> pointAt (relative (dx, dy)))
+        member _.MoveTo(x, y) = synchronized (fun () -> absolute (x, y) ||> moveTo)
+        member _.MoveRelative(dx, dy) = synchronized (fun () -> relative (dx, dy) ||> moveTo)
+        member _.Draw(x, y) = synchronized (fun () -> lineTo (absolute (x, y)))
         member _.Line(x1, y1, x2, y2) =
             synchronized (fun () ->
-                let rawX1, rawY1 = transformAbsoluteRaw x1 y1
-                let rawX2, rawY2 = transformAbsoluteRaw x2 y2
-                let tx1, ty1 = clampToWindow rawX1 rawY1
-                let tx2, ty2 = clampToWindow rawX2 rawY2
-                let verticalScaleUnits, _, graphicsOriginY = drawingScale
-                let verticalUnits = if verticalScaleUnits = 0.0 then 100.0 else abs verticalScaleUnits
-                let graphicsTop = min graphicsOriginY (graphicsOriginY + verticalUnits)
-                let graphicsBottom = max graphicsOriginY (graphicsOriginY + verticalUnits)
-                let isFullScaleVerticalTick =
-                    Math.Abs(x1 - x2) < 0.0001
-                    && min y1 y2 <= graphicsTop + 0.0001
-                    && max y1 y2 >= graphicsBottom - 0.0001
-
-                if isFullScaleVerticalTick then
-                    let tickLength = max 2.0 (min 6.0 (snd (scaleFactors ()) * 0.18))
-                    let topY = min ty1 ty2
-                    let bottomY = max ty1 ty2
-                    drawLine tx1 topY tx1 (min bottomY (topY + tickLength))
-                    drawLine tx1 (max topY (bottomY - tickLength)) tx1 bottomY
-                elif Math.Abs(x1 - x2) < 0.0001 then
-                    let minRawX = min rawX1 rawX2
-                    let maxRawX = max rawX1 rawX2
-                    let startCol = int (Math.Floor(minRawX - 0.5))
-                    let endCol = int (Math.Ceiling(maxRawX + 0.5))
-                    let topY = min ty1 ty2
-                    let bottomY = max ty1 ty2
-
-                    for col = startCol to endCol do
-                        let clampedCol, _ = clampToWindow (float col) topY
-                        drawLine clampedCol topY clampedCol bottomY
-                else
-                    drawLine tx1 ty1 tx2 ty2
-                cursor <- tx2, ty2)
-        member _.Circle(x, y, radius) =
+                absolute (x1, y1) ||> moveTo
+                lineTo (absolute (x2, y2)))
+        member _.LineRelative(values) =
             synchronized (fun () ->
-                let tx, ty = transformAbsolute x y
-                let radiusX, radiusY = scaledRadius radius
-                cursor <- tx, ty
-                sampleCircle tx ty radiusX radiusY true)
-        member _.CircleRelative(dx, dy, radius) =
+                for step in pairs values do
+                    lineTo (relative step))
+        member _.DLine(values) =
             synchronized (fun () ->
-                let x, y = cursor
-                let tx, ty = transformDelta dx dy
-                let endX, endY = clampToWindow (x + tx) (y + ty)
-                cursor <- endX, endY
-                let radiusX, radiusY = scaledRadius radius
-                sampleCircle endX endY radiusX radiusY true)
+                match pairs values with
+                | [ point ] -> pointAt (absolute point)
+                | first :: rest ->
+                    absolute first ||> moveTo
+                    for point in rest do
+                        lineTo (absolute point)
+                | [] -> ())
+        member _.Circle(x, y, radius) = synchronized (fun () -> ellipseAt (absolute (x, y)) radius 1.0 0.0)
+        member _.CircleRelative(dx, dy, radius) = synchronized (fun () -> ellipseAt (relative (dx, dy)) radius 1.0 0.0)
         member _.Ellipse(x, y, radius, ratio, angle) =
-            synchronized (fun () ->
-                let tx, ty = transformAbsolute x y
-                let radiusX, radiusY = scaledRadius radius
-                let ratioScale = max 0.05 (abs ratio)
-                let ellipseRadiusX = max 1.0 (radiusX * ratioScale)
-                cursor <- tx, ty
-                sampleEllipse tx ty ellipseRadiusX radiusY (-angle) 0.0 360.0 true true)
+            synchronized (fun () -> ellipseAt (absolute (x, y)) radius ratio angle)
         member _.EllipseRelative(dx, dy, radius, ratio, angle) =
-            synchronized (fun () ->
-                let x, y = cursor
-                let tx, ty = transformDelta dx dy
-                let endX, endY = clampToWindow (x + tx) (y + ty)
-                cursor <- endX, endY
-                let radiusX, radiusY = scaledRadius radius
-                let ratioScale = max 0.05 (abs ratio)
-                let ellipseRadiusX = max 1.0 (radiusX * ratioScale)
-                sampleEllipse endX endY ellipseRadiusX radiusY (-angle) 0.0 360.0 true true)
+            synchronized (fun () -> ellipseAt (relative (dx, dy)) radius ratio angle)
         member _.Arc(x1, y1, x2, y2, angle) =
             synchronized (fun () ->
-                let startX, startY =
-                    if Double.IsNaN x1 || Double.IsNaN y1 then
-                        cursor
-                    else
-                        transformAbsolute x1 y1
-
-                let endX, endY = transformAbsolute x2 y2
-                sampleArcByPoints startX startY endX endY (-angle)
-                cursor <- endX, endY)
+                if not (Double.IsNaN x1 || Double.IsNaN y1) then absolute (x1, y1) ||> moveTo
+                arcTo (absolute (x2, y2)) angle)
         member _.ArcRelative(dx1, dy1, dx2, dy2, angle) =
             synchronized (fun () ->
-                let originX, originY = cursor
-                let startX, startY =
-                    if Double.IsNaN dx1 || Double.IsNaN dy1 then
-                        originX, originY
-                    else
-                        let tx1, ty1 = transformDelta dx1 dy1
-                        clampToWindow (originX + tx1) (originY + ty1)
-
-                let tx2, ty2 = transformDelta dx2 dy2
-                let endX, endY = clampToWindow (originX + tx2) (originY + ty2)
-                sampleArcByPoints startX startY endX endY (-angle)
-                cursor <- endX, endY)
+                if not (Double.IsNaN dx1 || Double.IsNaN dy1) then relative (dx1, dy1) ||> moveTo
+                arcTo (relative (dx2, dy2)) angle)
         member _.Block(width, height, x, y, color) =
             synchronized (fun () ->
-                let windowWidth, windowHeight, originX, originY = drawingWindow
-                let rawStartX = originX + int (Math.Round x)
-                let rawStartY = originY + int (Math.Round y)
-                let startX = max originX rawStartX
-                let startY = max originY rawStartY
-                let endX = min (originX + max 0 windowWidth) (rawStartX + max 0 (int (Math.Round width)))
-                let endY = min (originY + max 0 windowHeight) (rawStartY + max 0 (int (Math.Round height)))
-                cursor <- float startX, float startY
-                for row = startY to endY - 1 do
-                    for col = startX to endX - 1 do
-                        buffer.ApplyPixel(col, row, color, overMode, underMode, flashMode, drawingBackgroundColor))
-        member _.SetInk(values: int list) = synchronized (fun () -> ink <- values)
-        member _.SetFill(value: int) = synchronized (fun () -> fillMode <- value)
-        member _.SetScale(x, y, z) = synchronized (fun () -> scale <- x, y, z)
-        member _.SetOver(value: int) = synchronized (fun () -> overMode <- value)
-        member _.SetUnder(value: int) = synchronized (fun () -> underMode <- value)
-        member _.SetFlash(value: int) = synchronized (fun () -> flashMode <- value)
-        member _.SetPenDown(value: bool) = synchronized (fun () -> penDown <- value)
-        member _.Turn(angle) = synchronized (fun () -> heading <- heading + angle)
-        member _.TurnTo(angle) = synchronized (fun () -> heading <- angle)
+                let windowWidth, windowHeight, left, top = window
+                let nearest (value: float) = int (Math.Floor(value + 0.5))
+                let column value = if buffer.Mode.Mode = QlMode8 then nearest value &&& ~~~1 else nearest value
+                // The QL keeps nine bits of a size, so that a block 512 wide draws nothing.
+                let size value = if buffer.Mode.IsQlCompatible && value > 0 then value &&& 0x1FF else value
+                let x, y, width, height = column x, nearest y, size (column width), size (nearest height)
+                let firstColumn, firstRow = max 0 x, max 0 y
+                buffer.Paint(
+                    left + firstColumn,
+                    top + firstRow,
+                    min windowWidth (x + width) - firstColumn,
+                    min windowHeight (y + height) - firstRow,
+                    color,
+                    (drawing.Over = -1),
+                    0,
+                    0))
+        member _.SetInk(values: int list) = synchronized (fun () -> drawing.Ink <- CompositeColor.encode values 7)
+        member _.SetFill(value: int) =
+            synchronized (fun () -> drawing.FillColumns <- if value = 0 then None else Some(Dictionary()))
+        member _.SetScale(size, originX, originY) = synchronized (fun () -> scale <- size, originX, originY)
+        member _.SetOver(value: int) = synchronized (fun () -> drawing.Over <- value)
+        member _.SetUnder(value: int) = synchronized (fun () -> drawing.Under <- value <> 0)
+        member _.SetFlash(value: int) = synchronized (fun () -> drawing.Flash <- value <> 0)
+        member _.SetPenDown(_value: bool) = ()
+        member _.Turn(_angle) = ()
+        member _.TurnTo(_angle) = ()
         member _.Clear() =
             synchronized (fun () ->
-                let width, height, x, y = drawingWindow
-                buffer.ClearWindow(width, height, x, y, 0))
+                let width, height, x, y = window
+                buffer.Paint(x, y, width, height, 0, false, 0, 0))
 
 type private DefaultInputDevice(reader: unit -> string option, readKey: unit -> KeyInfo option, keyAvailable: unit -> bool, keyRowState: int -> int, flushInput: unit -> unit) =
     interface IInputDevice with
@@ -1830,7 +1188,6 @@ type private DefaultRuntimeHost(options: DefaultHostOptions, consoleWriter: (str
     let qlScreenRowBytes = 128
     let qlScreenHeight = 256
     let qlScreenSize = qlScreenRowBytes * qlScreenHeight
-    let qlMode8LogicalWidth = 256
     let screenReader channelId = options.ReadScreenLine channelId
     let screenWriter, mirrorScreens =
         match consoleWriter with
@@ -1844,107 +1201,58 @@ type private DefaultRuntimeHost(options: DefaultHostOptions, consoleWriter: (str
           channel1 :> IChannel
           channel2 :> IChannel ]
         |> fun defaults -> DefaultChannelManager(defaults, screenReader, screenWriter, mirrorScreens, (fun () -> currentMode), screenBuffer, screenGate)
-    let graphics = DefaultGraphicsDevice(screenBuffer, screenGate) :> IGraphicsDevice
+    do for channel in [ channel0; channel1; channel2 ] do channel.Redraw()
+
+    let graphics = DefaultGraphicsDevice(screenBuffer, screenGate, channel1.Drawing, channelManager.TryFindDrawing) :> IGraphicsDevice
     let input = DefaultInputDevice(options.ReadLine, options.ReadKey, options.KeyAvailable, options.KeyRowState, options.FlushInput) :> IInputDevice
     let sound = NullSoundDevice() :> ISoundDevice
-    let tryMapQlMode8Address address =
-        if currentMode.Mode = QlMode8 then
-            let offset = address - qlScreenBaseAddress
-            if offset >= 0 && offset < qlScreenSize then
-                let row = offset / qlScreenRowBytes
-                let byteInRow = offset % qlScreenRowBytes
-                let logicalX = (byteInRow / 2) * 4
-                Some(row, logicalX, byteInRow % 2 = 0)
-            else
-                None
+    /// The screen's row, the first of its columns and the bit plane that a byte of the QL's screen
+    /// memory holds, in modes 4 and 8: the even byte of a word has the green bits of eight columns.
+    let tryMapScreenAddress address =
+        let offset = address - qlScreenBaseAddress
+        if (currentMode.Mode = QlMode4 || currentMode.Mode = QlMode8) && offset >= 0 && offset < qlScreenSize then
+            let byteInRow = offset % qlScreenRowBytes
+            Some(offset / qlScreenRowBytes, byteInRow / 2 * 8, byteInRow % 2 = 0)
         else
             None
-    let readMode8LogicalPixelSpec logicalX row =
-        let physicalX = logicalX * 2
-        let left = screenBuffer.GetPixel(physicalX, row)
-        let right =
-            if physicalX + 1 < currentMode.Width then
-                screenBuffer.GetPixel(physicalX + 1, row)
+    /// The colour that one of a screen byte's bits stands for, bit 7 being bit 0 here. In mode 8
+    /// each second bit belongs to the pixel before it: flash beside green, blue beside red.
+    let screenBitColor isGreenByte bit =
+        match isGreenByte, currentMode.Mode = QlMode8 && bit % 2 = 1 with
+        | true, false -> 4
+        | true, true -> CompositeColor.flashBit
+        | false, false -> 2
+        | false, true -> 1
+    let readScreenByte (row, column, isGreenByte) =
+        let pixel bit =
+            if currentMode.Mode = QlMode8 then
+                let first = column + (bit &&& ~~~1)
+                screenBuffer.GetPixel(first, row) ||| screenBuffer.GetPixel(first + 1, row)
             else
-                left
-
-        let leftColor = left &&& 0x7
-        let rightColor = right &&& 0x7
-        let flash =
-            if (left &&& 0x01000000) <> 0 || (right &&& 0x01000000) <> 0 then
-                0x01000000
+                screenBuffer.GetPixel(column + bit, row)
+        [ 0 .. 7 ]
+        |> List.sumBy (fun bit -> if pixel bit &&& screenBitColor isGreenByte bit <> 0 then 1 <<< (7 - bit) else 0)
+        |> byte
+    let writeScreenByte (row, column, isGreenByte) (value: byte) =
+        let green = if isGreenByte then value else readScreenByte (row, column, true)
+        let red = if isGreenByte then readScreenByte (row, column, false) else value
+        let colorOf (data: byte) isGreen bit = if int data &&& (1 <<< (7 - bit)) <> 0 then screenBitColor isGreen bit else 0
+        for bit in 0 .. 7 do
+            if currentMode.Mode = QlMode8 then
+                let first = bit &&& ~~~1
+                let color = [ first; first + 1 ] |> List.sumBy (fun bit -> colorOf green true bit ||| colorOf red false bit)
+                screenBuffer.SetPixel(column + bit, row, color)
             else
-                0
-
-        (leftColor ||| rightColor) ||| flash
-    let writeMode8LogicalPixelColor logicalX row colorSpec =
-        if logicalX >= 0 && logicalX < qlMode8LogicalWidth && row >= 0 && row < qlScreenHeight then
-            let physicalX = logicalX * 2
-            screenBuffer.SetPixel(physicalX, row, colorSpec)
-            if physicalX + 1 < currentMode.Width then
-                screenBuffer.SetPixel(physicalX + 1, row, colorSpec)
-    let readMode8Byte address =
-        match tryMapQlMode8Address address with
-        | Some(row, logicalX, isGreenByte) ->
-            let mutable value = 0
-            for pixelIndex = 0 to 3 do
-                let colorSpec = readMode8LogicalPixelSpec (logicalX + pixelIndex) row
-                let color = colorSpec &&& 0x7
-                let flash = (colorSpec &&& 0x01000000) <> 0
-                if isGreenByte then
-                    if (color &&& 0x4) <> 0 then
-                        value <- value ||| (1 <<< (7 - (pixelIndex * 2)))
-                    if flash then
-                        value <- value ||| (1 <<< (6 - (pixelIndex * 2)))
-                else
-                    if (color &&& 0x2) <> 0 then
-                        value <- value ||| (1 <<< (7 - (pixelIndex * 2)))
-                    if (color &&& 0x1) <> 0 then
-                        value <- value ||| (1 <<< (6 - (pixelIndex * 2)))
-            byte value
-        | None -> 0uy
-    let writeMode8Byte address value =
-        match tryMapQlMode8Address address with
-        | Some(row, logicalX, isGreenByte) ->
-            let greenByte, rbByte =
-                if isGreenByte then
-                    int value, int (readMode8Byte (address + 1))
-                else
-                    int (readMode8Byte (address - 1)), int value
-
-            for pixelIndex = 0 to 3 do
-                let green =
-                    if (greenByte &&& (1 <<< (7 - (pixelIndex * 2)))) <> 0 then
-                        0x4
-                    else
-                        0
-                let flash =
-                    if (greenByte &&& (1 <<< (6 - (pixelIndex * 2)))) <> 0 then
-                        0x01000000
-                    else
-                        0
-                let red =
-                    if (rbByte &&& (1 <<< (7 - (pixelIndex * 2)))) <> 0 then
-                        0x2
-                    else
-                        0
-                let blue =
-                    if (rbByte &&& (1 <<< (6 - (pixelIndex * 2)))) <> 0 then
-                        0x1
-                    else
-                        0
-                writeMode8LogicalPixelColor (logicalX + pixelIndex) row (green ||| red ||| blue ||| flash)
-
-            Result.Ok()
-        | None ->
-            Result.Error(InvalidHostArgument $"Memory address {address} is not a mode 8 screen byte.")
+                // Green and red together are white.
+                let color = colorOf green true bit ||| colorOf red false bit
+                screenBuffer.SetPixel(column + bit, row, (if color = 6 then 7 else color))
     let tryReadByte address =
         if address < 0 then
             Result.Error(InvalidHostArgument $"Memory address {address} is invalid.")
         else
-            match tryMapQlMode8Address address with
-            | Some _ ->
-                lock screenGate (fun () -> Result.Ok(readMode8Byte address))
+            match tryMapScreenAddress address with
+            | Some place ->
+                lock screenGate (fun () -> Result.Ok(readScreenByte place))
             | None ->
                 match memory.TryGetValue address with
                 | true, value -> Result.Ok value
@@ -1953,9 +1261,10 @@ type private DefaultRuntimeHost(options: DefaultHostOptions, consoleWriter: (str
         if address < 0 then
             Result.Error(InvalidHostArgument $"Memory address {address} is invalid.")
         else
-            match tryMapQlMode8Address address with
-            | Some _ ->
-                lock screenGate (fun () -> writeMode8Byte address value)
+            match tryMapScreenAddress address with
+            | Some place ->
+                lock screenGate (fun () -> writeScreenByte place value)
+                Result.Ok()
             | None ->
                 memory[address] <- value
                 Result.Ok()
@@ -2082,6 +1391,7 @@ type private DefaultRuntimeHost(options: DefaultHostOptions, consoleWriter: (str
             member _.GetSnapshot() =
                 lock screenGate (fun () ->
                     { Mode = currentMode
+                      Picture = screenBuffer.Snapshot()
                       Panes = channelManager.ScreenPanes() }) }
 
     interface IRuntimeHost with
@@ -2089,14 +1399,15 @@ type private DefaultRuntimeHost(options: DefaultHostOptions, consoleWriter: (str
         member _.Screen =
             { new IScreenDevice with
                 member _.Clear() = (channel1 :> IScreenChannel).Clear()
+                member _.ClearPart(part) = (channel1 :> IScreenChannel).ClearPart(part)
                 member _.NewLine() = (channel1 :> IScreenChannel).NewLine()
                 member _.SetWindow(width, height, x, y) = (channel1 :> IScreenChannel).SetWindow(width, height, x, y)
                 member _.GetWindow() = (channel1 :> IScreenChannel).GetWindow()
-                member _.SetScroll(value) = (channel1 :> IScreenChannel).SetScroll(value)
+                member _.SetScroll(distance, part) = (channel1 :> IScreenChannel).SetScroll(distance, part)
                 member _.GetScroll() = (channel1 :> IScreenChannel).GetScroll()
                 member _.SetWidth(value) = (channel1 :> IScreenChannel).SetWidth(value)
                 member _.GetWidth() = (channel1 :> IScreenChannel).GetWidth()
-                member _.SetPan(value) = (channel1 :> IScreenChannel).SetPan(value)
+                member _.SetPan(distance, part) = (channel1 :> IScreenChannel).SetPan(distance, part)
                 member _.GetPan() = (channel1 :> IScreenChannel).GetPan()
                 member _.SetRecolor(values) = (channel1 :> IScreenChannel).SetRecolor(values)
                 member _.GetRecolor() = (channel1 :> IScreenChannel).GetRecolor()
@@ -2108,6 +1419,8 @@ type private DefaultRuntimeHost(options: DefaultHostOptions, consoleWriter: (str
                 member _.GetCursorVisible() = (channel1 :> IScreenChannel).GetCursorVisible()
                 member _.SetCharacterSize(width, height) = (channel1 :> IScreenChannel).SetCharacterSize(width, height)
                 member _.GetCharacterSize() = (channel1 :> IScreenChannel).GetCharacterSize()
+                member _.SetCursorPosition(x, y) = (channel1 :> IScreenChannel).SetCursorPosition(x, y)
+                member _.GetCursorPosition() = (channel1 :> IScreenChannel).GetCursorPosition()
                 member _.SetCharacterFonts(font1, font2) = (channel1 :> IScreenChannel).SetCharacterFonts(font1, font2)
                 member _.GetCharacterFonts() = (channel1 :> IScreenChannel).GetCharacterFonts()
                 member _.WriteText(text) = (channel1 :> IScreenChannel).WriteText(text)

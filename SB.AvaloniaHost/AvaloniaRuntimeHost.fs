@@ -22,22 +22,6 @@ module internal InteractiveInput =
         | Result.Ok (:? IScreenChannel as screenChannel) -> Some screenChannel
         | _ -> None
 
-    let private visualAdvance cellWidth =
-        max 1 (cellWidth - max 4 ((2 * cellWidth) / 3))
-
-    let private cellAdvance (mode: ScreenModeInfo) (characterSize: int * int) =
-        let widthScale, _ = characterSize
-        let cellWidth = mode.BaseTextCellWidth * max 1 (widthScale + 1)
-        if mode.IsQlCompatible && characterSize = (0, 0) then
-            cellWidth
-        else
-            visualAdvance cellWidth
-
-    let private textColumns (host: IRuntimeHost) (screenChannel: IScreenChannel) =
-        let width, _, _, _ = screenChannel.GetWindow()
-        let characterSize = screenChannel.GetCharacterSize()
-        max 1 (width / cellAdvance (host.Screen.GetMode()) characterSize)
-
     type Controller(host: IRuntimeHost, enqueueKey: KeyInfo -> unit, enqueueLine: string -> unit) as this =
         let gate = obj ()
         let buffer = StringBuilder()
@@ -45,6 +29,7 @@ module internal InteractiveInput =
         let pressedRowBits = System.Collections.Generic.Dictionary<int, int>()
         let transientRowBits = System.Collections.Generic.Dictionary<int, int>()
         let mutable activeChannelId: ChannelId option = None
+        // Where the line that is typed starts in the window, in pixels.
         let mutable origin = 0, 0
         let mutable caretIndex = 0
         let mutable renderedLength = 0
@@ -120,17 +105,23 @@ module internal InteractiveInput =
 
         let setCursorFromIndex (screenChannel: IScreenChannel) index =
             let originX, originY = origin
-            let cols = textColumns host screenChannel
-            let absolute = originX + max 0 index
-            let cursorX = absolute % cols
-            let cursorY = originY + (absolute / cols)
-            screenChannel.SetCursor(cursorX, cursorY)
+            let width, _, _, _ = screenChannel.GetWindow()
+            let advance, cellHeight = TextCells.size (host.Screen.GetMode()) (screenChannel.GetCharacterSize())
+            let columns = max 1 (width / advance)
+            // The first line starts at the origin, the others at the left edge.
+            let columnsOfFirstLine = max 1 ((width - originX) / advance)
+            let index = max 0 index
+            if index < columnsOfFirstLine then
+                screenChannel.SetCursorPosition(originX + index * advance, originY)
+            else
+                let index = index - columnsOfFirstLine
+                screenChannel.SetCursorPosition(index % columns * advance, originY + (index / columns + 1) * cellHeight)
 
         let redrawBuffer (screenChannel: IScreenChannel) =
-            screenChannel.SetCursor(fst origin, snd origin)
+            screenChannel.SetCursorPosition(fst origin, snd origin)
             if renderedLength > 0 then
                 screenChannel.WriteText(String(' ', renderedLength))
-            screenChannel.SetCursor(fst origin, snd origin)
+            screenChannel.SetCursorPosition(fst origin, snd origin)
             let text = buffer.ToString()
             if text.Length > 0 then
                 screenChannel.WriteText(text)
@@ -152,7 +143,7 @@ module internal InteractiveInput =
                 let screenChannel =
                     tryGetScreenChannel host channelId
                     |> Option.defaultWith (fun () -> failwith $"Screen channel {channelId} is not available.")
-                origin <- screenChannel.GetCursor()
+                origin <- screenChannel.GetCursorPosition()
                 screenChannel.SetCursorVisible(true)
                 buffer.Clear() |> ignore
                 caretIndex <- 0

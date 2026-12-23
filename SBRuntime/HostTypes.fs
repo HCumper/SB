@@ -35,6 +35,18 @@ type ScreenModeInfo = {
     DefaultCharacterSize: int * int
 }
 
+module TextCells =
+    /// Pixels from one character to the next, across and down, at a character size (CSIZE).
+    let size (mode: ScreenModeInfo) (characterSize: int * int) =
+        let widthSize, heightSize = characterSize
+        if mode.IsQlCompatible then
+            // Mode 8 has no characters narrower than 12.
+            let widthSize = if mode.Mode = QlMode8 then widthSize ||| 2 else widthSize
+            [| 6; 8; 12; 16 |][widthSize &&& 3], (if heightSize &&& 1 = 1 then 20 else 10)
+        else
+            let width = mode.BaseTextCellWidth * max 1 (widthSize + 1)
+            max 1 (width - max 4 ((2 * width) / 3)), mode.BaseTextCellHeight * max 1 (heightSize + 1)
+
 type KeyInfo = {
     KeyCode: int
     Character: char option
@@ -60,21 +72,29 @@ type IChannel =
 type IScreenChannel =
     inherit IChannel
     abstract Clear: unit -> unit
+    /// Clears a part of the window: 1 above the cursor's line, 2 below it, 3 that line, 4 the line from the cursor on.
+    abstract ClearPart: int -> unit
     abstract NewLine: unit -> unit
     abstract SetWindow: int * int * int * int -> unit
     abstract GetWindow: unit -> int * int * int * int
-    abstract SetScroll: int -> unit
+    /// Moves the window's picture down by a number of pixels: all of it (0), or the lines above (1) or below (2) the cursor's.
+    abstract SetScroll: distance: int * part: int -> unit
     abstract GetScroll: unit -> int
     abstract SetWidth: int -> unit
     abstract GetWidth: unit -> int option
-    abstract SetPan: int -> unit
+    /// Moves the window's picture right by a number of pixels: all of it (0), the cursor's line (3), or that line from the cursor on (4).
+    abstract SetPan: distance: int * part: int -> unit
     abstract GetPan: unit -> int
     abstract SetRecolor: int list -> unit
     abstract GetRecolor: unit -> int list option
     abstract SetPalette: int list -> unit
     abstract GetPalette: unit -> int list option
+    /// The cursor's column and row, in characters.
     abstract SetCursor: int * int -> unit
     abstract GetCursor: unit -> int * int
+    /// The cursor's place in the window, in pixels.
+    abstract SetCursorPosition: x: int * y: int -> unit
+    abstract GetCursorPosition: unit -> int * int
     abstract SetCursorVisible: bool -> unit
     abstract GetCursorVisible: unit -> bool
     abstract SetCharacterSize: int * int -> unit
@@ -94,21 +114,29 @@ type IChannelManager =
 
 type IScreenDevice =
     abstract Clear: unit -> unit
+    /// Clears a part of the window: 1 above the cursor's line, 2 below it, 3 that line, 4 the line from the cursor on.
+    abstract ClearPart: int -> unit
     abstract NewLine: unit -> unit
     abstract SetWindow: int * int * int * int -> unit
     abstract GetWindow: unit -> int * int * int * int
-    abstract SetScroll: int -> unit
+    /// Moves the window's picture down by a number of pixels: all of it (0), or the lines above (1) or below (2) the cursor's.
+    abstract SetScroll: distance: int * part: int -> unit
     abstract GetScroll: unit -> int
     abstract SetWidth: int -> unit
     abstract GetWidth: unit -> int option
-    abstract SetPan: int -> unit
+    /// Moves the window's picture right by a number of pixels: all of it (0), the cursor's line (3), or that line from the cursor on (4).
+    abstract SetPan: distance: int * part: int -> unit
     abstract GetPan: unit -> int
     abstract SetRecolor: int list -> unit
     abstract GetRecolor: unit -> int list option
     abstract SetPalette: int list -> unit
     abstract GetPalette: unit -> int list option
+    /// The cursor's column and row, in characters.
     abstract SetCursor: int * int -> unit
     abstract GetCursor: unit -> int * int
+    /// The cursor's place in the window, in pixels.
+    abstract SetCursorPosition: x: int * y: int -> unit
+    abstract GetCursorPosition: unit -> int * int
     abstract SetCursorVisible: bool -> unit
     abstract GetCursorVisible: unit -> bool
     abstract SetCharacterSize: int * int -> unit
@@ -125,10 +153,14 @@ type IScreenDevice =
     abstract SetMode: ScreenMode -> Result<unit, RuntimeHostError>
 
 type IGraphicsDevice =
+    /// Chooses the window whose ink, FILL, OVER, UNDER, FLASH and position the other members use.
+    abstract SelectChannel: ChannelId option -> unit
     abstract SetDrawingContext: (int * int * int * int) * int * (double * double * double) -> unit
     abstract Plot: double * double -> unit
     abstract Point: double * double -> unit
     abstract PointRelative: double * double -> unit
+    abstract MoveTo: double * double -> unit
+    abstract MoveRelative: double * double -> unit
     abstract Draw: double * double -> unit
     abstract Line: double * double * double * double -> unit
     abstract LineRelative: double list -> unit
@@ -197,7 +229,9 @@ type ScreenPaneSnapshot = {
     Kind: ChannelKind
     Window: int * int * int * int
     OuterWindow: int * int * int * int
+    /// The cursor's column and row, in characters, and its place in the window in pixels.
     Cursor: int * int
+    CursorPosition: int * int
     CursorVisible: bool
     CharacterSize: int * int
     Ink: int
@@ -214,6 +248,8 @@ type ScreenPaneSnapshot = {
 
 type ScreenDisplaySnapshot = {
     Mode: ScreenModeInfo
+    /// The whole screen, by row and column. Each pane's picture is a part of it.
+    Picture: int[,]
     Panes: ScreenPaneSnapshot list
 }
 

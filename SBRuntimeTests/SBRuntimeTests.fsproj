@@ -17,6 +17,7 @@
         <Compile Include="AvaloniaControllerTests.fs" />
         <Compile Include="AvaloniaHostIntegrationTests.fs" />
         <Compile Include="InterpreterFixtureTests.fs" />
+        <Compile Include="QlPictureTests.fs" />
     </ItemGroup>
 
     <ItemGroup>

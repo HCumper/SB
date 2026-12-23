@@ -154,6 +154,15 @@ let createScreenHost (inputs: string list) =
           { Mode = ExtendedMode 256; Width = 256; Height = 256; Colors = Some 8; Name = "Extended Mode 256"; IsQlCompatible = false; BaseTextCellWidth = 8; BaseTextCellHeight = 8; DefaultCharacterSize = 0, 0 }
           { Mode = ExtendedMode 512; Width = 512; Height = 256; Colors = Some 4; Name = "Extended Mode 512"; IsQlCompatible = false; BaseTextCellWidth = 8; BaseTextCellHeight = 8; DefaultCharacterSize = 0, 0 } ]
 
+    /// The cursor is kept by column and row, and CURSOR's pixels are turned into these.
+    let cellAt (state: ScreenState) (window: ScreenWindowState) x y =
+        let advance, cellHeight = TextCells.size state.Mode window.CharacterSize
+        x / advance, y / cellHeight
+
+    let positionOf (state: ScreenState) (window: ScreenWindowState) =
+        let advance, cellHeight = TextCells.size state.Mode window.CharacterSize
+        fst window.Cursor * advance, snd window.Cursor * cellHeight
+
     let sideBorderWidth size =
         if size <= 0 then 0
         else
@@ -406,6 +415,7 @@ let createScreenHost (inputs: string list) =
                     clearWindow width height x y
                     window.Cursor <- 0, 0
                 | None -> ()
+            member _.ClearPart(_part) = ()
             member _.NewLine() = newLineWindow channelId
             member _.SetWindow(width, height, x, y) =
                 match Map.tryFind channelId state.Windows with
@@ -418,7 +428,7 @@ let createScreenHost (inputs: string list) =
                 match Map.tryFind channelId state.Windows with
                 | Some window -> window.Window
                 | None -> 0, 0, 0, 0
-            member _.SetScroll(value) =
+            member _.SetScroll(value, _part) =
                 match Map.tryFind channelId state.Windows with
                 | Some window -> window.Scroll <- value
                 | None -> ()
@@ -434,7 +444,7 @@ let createScreenHost (inputs: string list) =
                 match Map.tryFind channelId state.Windows with
                 | Some window -> window.Width
                 | None -> None
-            member _.SetPan(value) =
+            member _.SetPan(value, _part) =
                 match Map.tryFind channelId state.Windows with
                 | Some window -> window.Pan <- value
                 | None -> ()
@@ -465,6 +475,14 @@ let createScreenHost (inputs: string list) =
             member _.GetCursor() =
                 match Map.tryFind channelId state.Windows with
                 | Some window -> window.Cursor
+                | None -> 0, 0
+            member _.SetCursorPosition(x, y) =
+                match Map.tryFind channelId state.Windows with
+                | Some window -> window.Cursor <- cellAt state window x y
+                | None -> ()
+            member _.GetCursorPosition() =
+                match Map.tryFind channelId state.Windows with
+                | Some window -> positionOf state window
                 | None -> 0, 0
             member _.SetCursorVisible(value) =
                 match Map.tryFind channelId state.Windows with
@@ -528,6 +546,7 @@ let createScreenHost (inputs: string list) =
                     clearWindow width height x y
                     window.Cursor <- 0, 0
                 | None -> ()
+            member _.ClearPart(_part) = ()
             member _.NewLine() = newLineWindow channelId
             member _.SetWindow(width, height, x, y) =
                 match Map.tryFind channelId state.Windows with
@@ -540,7 +559,7 @@ let createScreenHost (inputs: string list) =
                 match Map.tryFind channelId state.Windows with
                 | Some window -> window.Window
                 | None -> 0, 0, 0, 0
-            member _.SetScroll(value) =
+            member _.SetScroll(value, _part) =
                 match Map.tryFind channelId state.Windows with
                 | Some window -> window.Scroll <- value
                 | None -> ()
@@ -556,7 +575,7 @@ let createScreenHost (inputs: string list) =
                 match Map.tryFind channelId state.Windows with
                 | Some window -> window.Width
                 | None -> None
-            member _.SetPan(value) =
+            member _.SetPan(value, _part) =
                 match Map.tryFind channelId state.Windows with
                 | Some window -> window.Pan <- value
                 | None -> ()
@@ -587,6 +606,14 @@ let createScreenHost (inputs: string list) =
             member _.GetCursor() =
                 match Map.tryFind channelId state.Windows with
                 | Some window -> window.Cursor
+                | None -> 0, 0
+            member _.SetCursorPosition(x, y) =
+                match Map.tryFind channelId state.Windows with
+                | Some window -> window.Cursor <- cellAt state window x y
+                | None -> ()
+            member _.GetCursorPosition() =
+                match Map.tryFind channelId state.Windows with
+                | Some window -> positionOf state window
                 | None -> 0, 0
             member _.SetCursorVisible(value) =
                 match Map.tryFind channelId state.Windows with
@@ -666,6 +693,7 @@ let createScreenHost (inputs: string list) =
                             clearWindow width height x y
                             window.Cursor <- 0, 0
                         | None -> ()
+                    member _.ClearPart(_part) = ()
                     member _.NewLine() = newLineWindow 1
                     member _.SetWindow(width, height, x, y) =
                         match Map.tryFind 1 state.Windows with
@@ -678,7 +706,7 @@ let createScreenHost (inputs: string list) =
                         match Map.tryFind 1 state.Windows with
                         | Some window -> window.Window
                         | None -> 0, 0, 0, 0
-                    member _.SetScroll(value) =
+                    member _.SetScroll(value, _part) =
                         match Map.tryFind 1 state.Windows with
                         | Some window -> window.Scroll <- value
                         | None -> ()
@@ -694,7 +722,7 @@ let createScreenHost (inputs: string list) =
                         match Map.tryFind 1 state.Windows with
                         | Some window -> window.Width
                         | None -> None
-                    member _.SetPan(value) =
+                    member _.SetPan(value, _part) =
                         match Map.tryFind 1 state.Windows with
                         | Some window -> window.Pan <- value
                         | None -> ()
@@ -725,6 +753,14 @@ let createScreenHost (inputs: string list) =
                     member _.GetCursor() =
                         match Map.tryFind 1 state.Windows with
                         | Some window -> window.Cursor
+                        | None -> 0, 0
+                    member _.SetCursorPosition(x, y) =
+                        match Map.tryFind 1 state.Windows with
+                        | Some window -> window.Cursor <- cellAt state window x y
+                        | None -> ()
+                    member _.GetCursorPosition() =
+                        match Map.tryFind 1 state.Windows with
+                        | Some window -> positionOf state window
                         | None -> 0, 0
                     member _.SetCursorVisible(value) =
                         match Map.tryFind 1 state.Windows with
@@ -785,6 +821,7 @@ let createScreenHost (inputs: string list) =
                             Result.Error(UnsupportedHostOperation $"Mode '{mode}' is not supported in the test host.") }
             member _.Graphics =
                 { new IGraphicsDevice with
+                    member _.SelectChannel(_channelId) = ()
                     member _.SetDrawingContext(window, pan, scale) =
                         state.DrawingWindow <- window
                         state.DrawingPan <- pan
@@ -801,6 +838,12 @@ let createScreenHost (inputs: string list) =
                         let tx, ty = transformDelta dx dy
                         state.GraphicsOps.Add($"POINT_R {tx:G17},{ty:G17}")
                         setPixel (int (Math.Round tx)) (int (Math.Round ty)) (state.GraphicsInk |> List.tryHead |> Option.defaultValue 7)
+                    member _.MoveTo(x, y) =
+                        let tx, ty = transformAbsolute x y
+                        state.GraphicsOps.Add($"MOVE {tx:G17},{ty:G17}")
+                    member _.MoveRelative(dx, dy) =
+                        let tx, ty = transformDelta dx dy
+                        state.GraphicsOps.Add($"MOVE_R {tx:G17},{ty:G17}")
                     member _.Draw(x, y) =
                         let tx, ty = transformAbsolute x y
                         state.GraphicsOps.Add($"DRAW {tx:G17},{ty:G17}")

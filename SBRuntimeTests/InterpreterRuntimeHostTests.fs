@@ -221,7 +221,8 @@ let ``default host mode 8 composite colours stay consistent across a logical pix
         host.Graphics.SetDrawingContext(screenChannel.GetWindow(), screenChannel.GetPan(), (100.0, 0.0, 0.0))
 
         // Composite colour encoded from INK 6,4,3.
-        host.Graphics.Block(1.0, 1.0, 38.0, 129.0, 214)
+        // A block one column wide draws nothing in mode 8, where a pixel takes two.
+        host.Graphics.Block(2.0, 1.0, 38.0, 129.0, 214)
 
         let pane = display.GetSnapshot().Panes |> List.find (fun item -> item.ChannelId = Some 1)
         let left = pane.Pixels[129, 38] &&& 0x00FFFFFF
@@ -319,7 +320,7 @@ let ``default host mode 8 getcol-style peek reconstructs water cyan correctly`` 
         Assert.Fail($"Expected channel #1 to exist, got %A{err}")
 
 [<Test>]
-let ``default host mode 8 clear uses composite strip background`` () =
+let ``default host mode 8 clear uses composite paper and not strip`` () =
     let host, display =
         DefaultHost.createWithDisplay {
             ReadLine = fun () -> None
@@ -333,8 +334,9 @@ let ``default host mode 8 clear uses composite strip background`` () =
 
     match host.Screen.SetMode(QlMode8), host.Channels.Get(ChannelId 1) with
     | Result.Ok (), Result.Ok (:? IScreenChannel as screenChannel) ->
-        screenChannel.SetPaper(7)
-        screenChannel.SetStrip([ 7; 4; 1 ])
+        // PAPER 7,4,1 as one coded colour.
+        screenChannel.SetPaper(7 ||| ((7 ^^^ 4) <<< 3) ||| (1 <<< 6))
+        screenChannel.SetStrip([ 2 ])
         screenChannel.Clear()
 
         let pane = display.GetSnapshot().Panes |> List.find (fun item -> item.ChannelId = Some 1)
@@ -346,8 +348,7 @@ let ``default host mode 8 clear uses composite strip background`` () =
             }
             |> Set.ofSeq
 
-        Assert.That(colors.Contains 7, Is.True)
-        Assert.That(colors.Contains 4, Is.True)
+        Assert.That((Set.toList colors = [ 4; 7 ]), Is.True)
     | Result.Error err, _ ->
         Assert.Fail($"Expected mode 8 to succeed, got %A{err}")
     | _, Result.Ok channel ->
@@ -976,7 +977,7 @@ let ``default host exposes ql and extended screen modes`` () =
     Assert.That(modes |> List.exists (fun mode -> mode.Mode = ExtendedMode 512), Is.True)
     let qlMode4 = modes |> List.find (fun mode -> mode.Mode = QlMode4)
     let extended256 = modes |> List.find (fun mode -> mode.Mode = ExtendedMode 256)
-    Assert.That(qlMode4.BaseTextCellWidth, Is.EqualTo(8))
+    Assert.That(qlMode4.BaseTextCellWidth, Is.EqualTo(6))
     Assert.That(qlMode4.BaseTextCellHeight, Is.EqualTo(10))
     Assert.That(qlMode4.DefaultCharacterSize, Is.EqualTo((0, 0)))
     Assert.That(extended256.BaseTextCellWidth, Is.EqualTo(8))
@@ -1320,10 +1321,8 @@ let ``interpreter graphics primitives dispatch to host graphics device`` () =
                   H.NamedBuiltIn "LINE",
                   explicitChannel channel2,
                   [ H.Literal(H.ConstInt 0, H.HirType.Int, pos)
-                    H.Literal(H.ConstInt 0, H.HirType.Int, pos)
-                    H.Literal(H.ConstInt 10, H.HirType.Int, pos)
-                    H.Literal(H.ConstInt 10, H.HirType.Int, pos)
-                    H.Literal(H.ConstInt 20, H.HirType.Int, pos)
+                    H.Binary(H.SliceRange, H.Literal(H.ConstInt 0, H.HirType.Int, pos), H.Literal(H.ConstInt 10, H.HirType.Int, pos), H.HirType.Int, pos)
+                    H.Binary(H.SliceRange, H.Literal(H.ConstInt 10, H.HirType.Int, pos), H.Literal(H.ConstInt 20, H.HirType.Int, pos), H.HirType.Int, pos)
                     H.Literal(H.ConstInt 5, H.HirType.Int, pos) ],
                   pos)
               H.BuiltInCall(H.NamedBuiltIn "CIRCLE", None, [ H.Literal(H.ConstInt 8, H.HirType.Int, pos); H.Literal(H.ConstInt 9, H.HirType.Int, pos); H.Literal(H.ConstFloat 2.5, H.HirType.Float, pos) ], pos)
@@ -1355,7 +1354,7 @@ let ``interpreter graphics primitives dispatch to host graphics device`` () =
               "PLOT 1.5,2"
               "DRAW 3,4.5"
               "LINE 0,0 TO 10,10"
-              "LINE 10,10 TO 20,5"
+              "DRAW 20,5"
               "CIRCLE 8,9,2.5"
               "ELLIPSE 100,100,20,1,0"
               "CIRCLE 50,50,20"
@@ -1442,7 +1441,7 @@ let ``interpreter remaining graphics primitives dispatch to host graphics device
               H.BuiltInCall(H.NamedBuiltIn "POINT", None, [ H.Literal(H.ConstInt 4, H.HirType.Int, pos); H.Literal(H.ConstInt 5, H.HirType.Int, pos) ], pos)
               H.BuiltInCall(H.NamedBuiltIn "POINT_R", explicitChannel channel1, [ H.Literal(H.ConstInt 1, H.HirType.Int, pos); H.Literal(H.ConstInt -2, H.HirType.Int, pos) ], pos)
               H.BuiltInCall(H.NamedBuiltIn "DLINE", None, [ H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Literal(H.ConstInt 5, H.HirType.Int, pos); H.Literal(H.ConstInt 5, H.HirType.Int, pos) ], pos)
-              H.BuiltInCall(H.NamedBuiltIn "LINE_R", explicitChannel channel1, [ H.Literal(H.ConstInt 2, H.HirType.Int, pos); H.Literal(H.ConstInt 3, H.HirType.Int, pos); H.Literal(H.ConstInt 4, H.HirType.Int, pos); H.Literal(H.ConstInt 6, H.HirType.Int, pos) ], pos)
+              H.BuiltInCall(H.NamedBuiltIn "LINE_R", explicitChannel channel1, [ H.Literal(H.ConstInt 2, H.HirType.Int, pos); H.Binary(H.SliceRange, H.Literal(H.ConstInt 3, H.HirType.Int, pos), H.Literal(H.ConstInt 4, H.HirType.Int, pos), H.HirType.Int, pos); H.Literal(H.ConstInt 6, H.HirType.Int, pos) ], pos)
               H.BuiltInCall(H.NamedBuiltIn "CIRCLE_R", None, [ H.Literal(H.ConstInt 7, H.HirType.Int, pos); H.Literal(H.ConstInt 8, H.HirType.Int, pos); H.Literal(H.ConstInt 9, H.HirType.Int, pos) ], pos)
               H.BuiltInCall(H.NamedBuiltIn "CIRCLE_R", None, [ H.Literal(H.ConstInt 4, H.HirType.Int, pos); H.Literal(H.ConstInt 5, H.HirType.Int, pos); H.Literal(H.ConstInt 6, H.HirType.Int, pos); H.Literal(H.ConstInt 1, H.HirType.Int, pos); H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Literal(H.ConstInt 2, H.HirType.Int, pos); H.Literal(H.ConstInt 3, H.HirType.Int, pos); H.Literal(H.ConstInt 4, H.HirType.Int, pos) ], pos)
               H.BuiltInCall(H.NamedBuiltIn "ELLIPSE_R", explicitChannel channel1, [ H.Literal(H.ConstInt 10, H.HirType.Int, pos); H.Literal(H.ConstInt 11, H.HirType.Int, pos); H.Literal(H.ConstInt 12, H.HirType.Int, pos); H.Literal(H.ConstFloat 0.5, H.HirType.Float, pos); H.Literal(H.ConstInt 13, H.HirType.Int, pos) ], pos)
@@ -1481,7 +1480,8 @@ let ``interpreter remaining graphics primitives dispatch to host graphics device
               "POINT 4,5"
               "POINT_R 1,-2"
               "DLINE 0,0,5,5"
-              "LINE_R 2,3,4,6"
+              "MOVE_R 2,3"
+              "LINE_R 4,6"
               "CIRCLE_R 7,8,9"
               "ELLIPSE_R 4,5,6,1,0"
               "CIRCLE_R 2,3,4"
@@ -1556,7 +1556,7 @@ let ``interpreter minimum arity graphics and display primitives dispatch correct
               H.BuiltInCall(H.NamedBuiltIn "PAN", explicitChannel channel1, [ H.Literal(H.ConstInt 10, H.HirType.Int, pos) ], pos)
               H.BuiltInCall(H.NamedBuiltIn "RECOL", explicitChannel channel1, [ H.Literal(H.ConstInt 4, H.HirType.Int, pos) ], pos)
               H.BuiltInCall(H.NamedBuiltIn "PALETTE", explicitChannel channel1, [ H.Literal(H.ConstInt 9, H.HirType.Int, pos) ], pos)
-              H.BuiltInCall(H.NamedBuiltIn "LINE", None, [ H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Literal(H.ConstInt 1, H.HirType.Int, pos); H.Literal(H.ConstInt 2, H.HirType.Int, pos); H.Literal(H.ConstInt 3, H.HirType.Int, pos) ], pos)
+              H.BuiltInCall(H.NamedBuiltIn "LINE", None, [ H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Binary(H.SliceRange, H.Literal(H.ConstInt 1, H.HirType.Int, pos), H.Literal(H.ConstInt 2, H.HirType.Int, pos), H.HirType.Int, pos); H.Literal(H.ConstInt 3, H.HirType.Int, pos) ], pos)
               H.BuiltInCall(H.NamedBuiltIn "LINE_R", None, [ H.Literal(H.ConstInt 4, H.HirType.Int, pos); H.Literal(H.ConstInt 5, H.HirType.Int, pos) ], pos)
               H.BuiltInCall(H.NamedBuiltIn "DLINE", None, [ H.Literal(H.ConstInt 6, H.HirType.Int, pos); H.Literal(H.ConstInt 7, H.HirType.Int, pos); H.Literal(H.ConstInt 8, H.HirType.Int, pos); H.Literal(H.ConstInt 9, H.HirType.Int, pos) ], pos) ]
 
@@ -1579,7 +1579,7 @@ let ``interpreter minimum arity graphics and display primitives dispatch correct
         let expectedOps =
             [ "INK 7"
               "LINE 10,1 TO 12,3"
-              "LINE_R 4,5"
+              "MOVE_R 4,5"
               "DLINE 16,7,18,9" ]
         Assert.That(screenState.GraphicsOps |> Seq.toList = expectedOps, Is.True)
     | Result.Error err ->
@@ -1620,8 +1620,8 @@ let ``interpreter extended arity graphics and display primitives dispatch correc
             []
             [ H.BuiltInCall(H.NamedBuiltIn "BORDER", explicitChannel channel0, [ H.Literal(H.ConstInt 5, H.HirType.Int, pos); H.Literal(H.ConstInt 8, H.HirType.Int, pos) ], pos)
               H.BuiltInCall(H.NamedBuiltIn "PALETTE", explicitChannel channel1, [ H.Literal(H.ConstInt 1, H.HirType.Int, pos); H.Literal(H.ConstInt 2, H.HirType.Int, pos); H.Literal(H.ConstInt 3, H.HirType.Int, pos) ], pos)
-              H.BuiltInCall(H.NamedBuiltIn "LINE", None, [ H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Literal(H.ConstInt 10, H.HirType.Int, pos); H.Literal(H.ConstInt 10, H.HirType.Int, pos); H.Literal(H.ConstInt 20, H.HirType.Int, pos); H.Literal(H.ConstInt 5, H.HirType.Int, pos) ], pos)
-              H.BuiltInCall(H.NamedBuiltIn "LINE_R", None, [ H.Literal(H.ConstInt 2, H.HirType.Int, pos); H.Literal(H.ConstInt 3, H.HirType.Int, pos); H.Literal(H.ConstInt 4, H.HirType.Int, pos); H.Literal(H.ConstInt 6, H.HirType.Int, pos) ], pos)
+              H.BuiltInCall(H.NamedBuiltIn "LINE", None, [ H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Binary(H.SliceRange, H.Literal(H.ConstInt 0, H.HirType.Int, pos), H.Literal(H.ConstInt 10, H.HirType.Int, pos), H.HirType.Int, pos); H.Binary(H.SliceRange, H.Literal(H.ConstInt 10, H.HirType.Int, pos), H.Literal(H.ConstInt 20, H.HirType.Int, pos), H.HirType.Int, pos); H.Literal(H.ConstInt 5, H.HirType.Int, pos) ], pos)
+              H.BuiltInCall(H.NamedBuiltIn "LINE_R", None, [ H.Literal(H.ConstInt 2, H.HirType.Int, pos); H.Binary(H.SliceRange, H.Literal(H.ConstInt 3, H.HirType.Int, pos), H.Literal(H.ConstInt 4, H.HirType.Int, pos), H.HirType.Int, pos); H.Literal(H.ConstInt 6, H.HirType.Int, pos) ], pos)
               H.BuiltInCall(H.NamedBuiltIn "DLINE", None, [ H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Literal(H.ConstInt 5, H.HirType.Int, pos); H.Literal(H.ConstInt 5, H.HirType.Int, pos); H.Literal(H.ConstInt 9, H.HirType.Int, pos); H.Literal(H.ConstInt 1, H.HirType.Int, pos) ], pos) ]
 
     let result =
@@ -1636,8 +1636,9 @@ let ``interpreter extended arity graphics and display primitives dispatch correc
         Assert.That(screenState.Windows[1].Palette, Is.EqualTo(Some [ 1; 2; 3 ]))
         let expectedOps =
             [ "LINE 0,0 TO 10,10"
-              "LINE 10,10 TO 20,5"
-              "LINE_R 2,3,4,6"
+              "DRAW 20,5"
+              "MOVE_R 2,3"
+              "LINE_R 4,6"
               "DLINE 0,0,5,5,9,1" ]
         Assert.That(screenState.GraphicsOps |> Seq.toList = expectedOps, Is.True)
     | Result.Error err ->
@@ -2571,7 +2572,8 @@ let ``default host bordered pane keeps enough text rows to avoid scrolling foote
             channel4.NewLine()
 
             let pane = display.GetSnapshot().Panes |> List.find (fun item -> item.ChannelId = Some 4)
-            Assert.That(Array2D.length1 pane.Text, Is.GreaterThanOrEqualTo(8))
+            // 76 rows of pixels are left inside the border: seven whole lines, as on the QL.
+            Assert.That(Array2D.length1 pane.Text, Is.EqualTo(7))
             Assert.That(rowText pane 0, Does.Contain("SCORE: 00000"))
             Assert.That(rowText pane 1, Does.Contain("WORLD RECORDS"))
             Assert.That(rowText pane 2, Does.Contain("FIRST"))
@@ -2620,7 +2622,8 @@ let ``default host shared raster text honors bordered pane pixel origin`` () =
         | _ ->
             let minX = glyphPixels |> List.map fst |> List.min
             let minY = glyphPixels |> List.map snd |> List.min
-            Assert.That(minX, Is.EqualTo(8))
+            // The second character starts at 12, and its pixels are two wide, the first of them empty.
+            Assert.That(minX, Is.EqualTo(14))
             Assert.That(minY, Is.EqualTo(81))
     | Result.Ok channel ->
         Assert.Fail($"Expected channel #1 to be a screen channel, got {channel.Kind}")
@@ -2674,11 +2677,12 @@ let ``default host bordered pane recomputes inset when character size changes`` 
             channel4.SetCharacterSize(2, 0)
             let after = channel4.GetWindow()
 
-            Assert.That(before, Is.EqualTo((476, 76, 18, 6)))
-            Assert.That(after, Is.EqualTo((476, 76, 18, 6)))
+            // The QL's border is as wide as given at top and bottom, and twice that at the sides.
+            Assert.That(before, Is.EqualTo((488, 76, 12, 6)))
+            Assert.That(after, Is.EqualTo((488, 76, 12, 6)))
 
             let pane = display.GetSnapshot().Panes |> List.find (fun item -> item.ChannelId = Some 4)
-            Assert.That(pane.Window, Is.EqualTo((476, 76, 18, 6)))
+            Assert.That(pane.Window, Is.EqualTo((488, 76, 12, 6)))
         | Result.Ok channel ->
             Assert.Fail($"Expected channel #4 to be a screen channel, got {channel.Kind}")
         | Result.Error err ->
@@ -3022,7 +3026,7 @@ let ``interpreter graphics builtins support implicit channels`` () =
         makeProgram
             Map.empty
             []
-            [ H.BuiltInCall(H.NamedBuiltIn "LINE", implicitScreen, [ H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Literal(H.ConstInt 8, H.HirType.Int, pos); H.Literal(H.ConstInt 0, H.HirType.Int, pos) ], pos)
+            [ H.BuiltInCall(H.NamedBuiltIn "LINE", implicitScreen, [ H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Binary(H.SliceRange, H.Literal(H.ConstInt 0, H.HirType.Int, pos), H.Literal(H.ConstInt 8, H.HirType.Int, pos), H.HirType.Int, pos); H.Literal(H.ConstInt 0, H.HirType.Int, pos) ], pos)
               H.BuiltInCall(H.NamedBuiltIn "TURN", implicitScreen, [ H.Literal(H.ConstInt 30, H.HirType.Int, pos) ], pos) ]
 
     let host, _ =
@@ -3070,7 +3074,7 @@ let ``interpreter open parses console device strings and preserves configured wi
         match host.Channels.Get(ChannelId 9) with
         | Result.Ok (:? IScreenChannel as screenChannel) ->
             Assert.That(screenChannel.Kind, Is.EqualTo(ChannelKind.ConsoleChannel))
-            Assert.That(screenChannel.GetWindow(), Is.EqualTo((236, 96, 107, 42)))
+            Assert.That(screenChannel.GetWindow(), Is.EqualTo((172, 96, 139, 42)))
         | Result.Ok _ -> Assert.Fail("Expected channel #9 to be a console screen channel.")
         | Result.Error err -> Assert.Fail($"Expected channel #9 to exist, got %A{err}")
     | Result.Error err ->
@@ -3088,7 +3092,7 @@ let ``interpreter graphics operations respect window pan scale and clipping`` ()
               H.BuiltInCall(H.NamedBuiltIn "PAN", explicitChannel channel1, [ H.Literal(H.ConstInt 5, H.HirType.Int, pos) ], pos)
               H.BuiltInCall(H.NamedBuiltIn "SCALE", explicitChannel channel1, [ H.Literal(H.ConstInt 200, H.HirType.Int, pos); H.Literal(H.ConstInt 100, H.HirType.Int, pos); H.Literal(H.ConstInt 0, H.HirType.Int, pos) ], pos)
               H.BuiltInCall(H.NamedBuiltIn "PLOT", explicitChannel channel1, [ H.Literal(H.ConstInt 30, H.HirType.Int, pos); H.Literal(H.ConstInt 40, H.HirType.Int, pos) ], pos)
-              H.BuiltInCall(H.NamedBuiltIn "LINE", explicitChannel channel1, [ H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Literal(H.ConstInt 60, H.HirType.Int, pos); H.Literal(H.ConstInt 60, H.HirType.Int, pos) ], pos) ]
+              H.BuiltInCall(H.NamedBuiltIn "LINE", explicitChannel channel1, [ H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Binary(H.SliceRange, H.Literal(H.ConstInt 0, H.HirType.Int, pos), H.Literal(H.ConstInt 60, H.HirType.Int, pos), H.HirType.Int, pos); H.Literal(H.ConstInt 60, H.HirType.Int, pos) ], pos) ]
 
     let result = interpretProgramWithOptions { defaultRuntimeOptions with Host = host } hir
 
@@ -3194,7 +3198,7 @@ let ``default host sprint pane pan shifts visible marker columns across successi
             [ H.BuiltInCall(H.NamedBuiltIn "OPEN", explicitChannel channel6, [ H.Literal(H.ConstString "scr_492x50a10x152", H.HirType.String, pos) ], pos)
               H.BuiltInCall(H.NamedBuiltIn "PAPER", explicitChannel channel6, [ H.Literal(H.ConstInt 2, H.HirType.Int, pos) ], pos)
               H.BuiltInCall(H.NamedBuiltIn "CLS", explicitChannel channel6, [], pos)
-              H.BuiltInCall(H.NamedBuiltIn "LINE", explicitChannel channel6, [ H.Literal(H.ConstInt 260, H.HirType.Int, pos); H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Literal(H.ConstInt 260, H.HirType.Int, pos); H.Literal(H.ConstInt 100, H.HirType.Int, pos) ], pos) ])
+              H.BuiltInCall(H.NamedBuiltIn "LINE", explicitChannel channel6, [ H.Literal(H.ConstInt 260, H.HirType.Int, pos); H.Binary(H.SliceRange, H.Literal(H.ConstInt 0, H.HirType.Int, pos), H.Literal(H.ConstInt 260, H.HirType.Int, pos), H.HirType.Int, pos); H.Literal(H.ConstInt 100, H.HirType.Int, pos) ], pos) ])
 
     let initiallyVisible =
         display.GetSnapshot().Panes
@@ -3236,7 +3240,7 @@ let ``interpreter graphics operations update backing pixel buffer`` () =
             Map.empty
             []
             [ H.BuiltInCall(H.NamedBuiltIn "PLOT", None, [ H.Literal(H.ConstInt 4, H.HirType.Int, pos); H.Literal(H.ConstInt 5, H.HirType.Int, pos) ], pos)
-              H.BuiltInCall(H.NamedBuiltIn "LINE", None, [ H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Literal(H.ConstInt 2, H.HirType.Int, pos); H.Literal(H.ConstInt 0, H.HirType.Int, pos) ], pos) ]
+              H.BuiltInCall(H.NamedBuiltIn "LINE", None, [ H.Literal(H.ConstInt 0, H.HirType.Int, pos); H.Binary(H.SliceRange, H.Literal(H.ConstInt 0, H.HirType.Int, pos), H.Literal(H.ConstInt 2, H.HirType.Int, pos), H.HirType.Int, pos); H.Literal(H.ConstInt 0, H.HirType.Int, pos) ], pos) ]
 
     let result = interpretProgramWithOptions { defaultRuntimeOptions with Host = host } hir
 
@@ -3576,7 +3580,7 @@ let ``default host pane text grid follows window size and csize`` () =
 
     match host.Channels.Get(ChannelId 1) with
     | Result.Ok (:? IScreenChannel as screenChannel) ->
-        screenChannel.SetWindow(24, 20, 0, 0)
+        screenChannel.SetWindow(18, 20, 0, 0)
         screenChannel.SetCharacterSize(0, 0)
         screenChannel.WriteText("ABCD")
         let pane = display.GetSnapshot().Panes |> List.find (fun item -> item.ChannelId = Some 1)
@@ -3607,7 +3611,7 @@ let ``default host newline scrolls by visible text rows`` () =
 
     match host.Channels.Get(ChannelId 1) with
     | Result.Ok (:? IScreenChannel as screenChannel) ->
-        screenChannel.SetWindow(16, 20, 0, 0)
+        screenChannel.SetWindow(18, 20, 0, 0)
         screenChannel.SetCharacterSize(0, 0)
         screenChannel.WriteText("AB")
         screenChannel.NewLine()
@@ -3617,7 +3621,7 @@ let ``default host newline scrolls by visible text rows`` () =
         let pane = display.GetSnapshot().Panes |> List.find (fun item -> item.ChannelId = Some 1)
         Assert.That(string pane.Text[0, 0].Character + string pane.Text[0, 1].Character, Is.EqualTo("CD"))
         Assert.That(string pane.Text[1, 0].Character + string pane.Text[1, 1].Character, Is.EqualTo("EF"))
-        Assert.That(pane.Cursor, Is.EqualTo((1, 1)))
+        Assert.That(pane.Cursor, Is.EqualTo((2, 1)))
     | Result.Ok channel ->
         Assert.Fail($"Expected screen channel, got {channel.Kind}")
     | Result.Error err ->
@@ -3686,7 +3690,9 @@ let ``default host rasterizes dline circle ellipse and arc into pane pixels`` ()
 
         Assert.That(pane.Pixels[215, 0] &&& 0x00FFFFFF, Is.EqualTo(7))
         Assert.That(pane.Pixels[215, 58] &&& 0x00FFFFFF, Is.EqualTo(7))
-        Assert.That(pane.Pixels[172, 58] &&& 0x00FFFFFF, Is.EqualTo(7))
+        // The QL leaves out the last point of a line.
+        Assert.That(pane.Pixels[173, 58] &&& 0x00FFFFFF, Is.EqualTo(7))
+        Assert.That(pane.Pixels[172, 58] &&& 0x00FFFFFF, Is.EqualTo(0))
         Assert.That(litPixels.Length, Is.GreaterThan(90))
     | Result.Ok channel ->
         Assert.Fail($"Expected screen channel, got {channel.Kind}")
@@ -3736,7 +3742,7 @@ let ``default host filled circles for trees cover 2d clusters rather than thin l
         Assert.Fail($"Expected channel lookup to succeed, got %A{err}")
 
 [<Test>]
-let ``default host densely spaced vertical graphics lines fill adjacent pixel columns`` () =
+let ``default host puts densely spaced vertical lines in the QL's pixel columns`` () =
     let host, display =
         DefaultHost.createWithDisplay {
             ReadLine = fun () -> None
@@ -3766,20 +3772,15 @@ let ``default host densely spaced vertical graphics lines fill adjacent pixel co
                   if (pane.Pixels[row, col] &&& 0x00FFFFFF) = 4 then
                       yield col ]
 
-        Assert.That(litColumns.Length, Is.GreaterThanOrEqualTo(9))
-        Assert.That(litColumns, Does.Contain(0))
-        Assert.That(litColumns, Does.Contain(1))
-        Assert.That(litColumns, Does.Contain(2))
-        Assert.That(litColumns, Does.Contain(3))
-        Assert.That(litColumns, Does.Contain(4))
-        Assert.That(litColumns, Does.Contain(5))
+        // A step of 0.7 is two columns here, as the QL's pixels are narrower than they are high.
+        Assert.That((litColumns = [ 0 .. 2 .. 16 ]), Is.True)
     | Result.Ok channel ->
         Assert.Fail($"Expected screen channel, got {channel.Kind}")
     | Result.Error err ->
         Assert.Fail($"Expected channel lookup to succeed, got %A{err}")
 
 [<Test>]
-let ``default host graphics modes apply xor under and flash to pixels`` () =
+let ``default host graphics apply xor and ignore under and flash`` () =
     let host, display =
         DefaultHost.createWithDisplay {
             ReadLine = fun () -> None
@@ -3812,10 +3813,12 @@ let ``default host graphics modes apply xor under and flash to pixels`` () =
         host.Graphics.Plot(20.0, 20.0)
 
         let pane = display.GetSnapshot().Panes |> List.find (fun item -> item.ChannelId = Some 1)
-        Assert.That(pane.Pixels[193, 29] &&& 0x00FFFFFF, Is.EqualTo(0))
-        Assert.That(pane.Pixels[183, 43] &&& 0x00FFFFFF, Is.EqualTo(3))
-        Assert.That(pane.Pixels[183, 46] &&& 0x00FFFFFF, Is.EqualTo(5))
-        Assert.That((pane.Pixels[172, 58] &&& 0x01000000) <> 0, Is.True)
+        let lit =
+            [ for row in 0 .. Array2D.length1 pane.Pixels - 1 do
+                  for column in 0 .. Array2D.length2 pane.Pixels - 1 do
+                      if pane.Pixels[row, column] <> 0 then row, column, pane.Pixels[row, column] ]
+        // OVER -1 took the first point out again. UNDER and FLASH are for text only.
+        Assert.That((lit = [ 172, 58, 5; 183, 44, 5; 183, 47, 5 ]), Is.True)
     | Result.Ok channel ->
         Assert.Fail($"Expected screen channel, got {channel.Kind}")
     | Result.Error err ->
