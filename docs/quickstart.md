@@ -34,3 +34,15 @@ The supplied concordance counts and sorts words. In PowerShell, compile the same
 At the QL prompt, run `EXEC_W mdv1_con_native` and `EXEC_W mdv1_con_thread`. Each prints `concordance:7936`.
 
 Use `.\SB.exe --help` to see the other outputs and options. For source written for the original Turbo compiler, `--turbo-arguments` passes ordinary scalar parameters by value, and `--extensions=<names|file>` names the [toolkit keywords](turbo-dialect.md#toolkit-keywords) it calls that SB does not know. `--extensions=*` takes every procedure and function the program does not define as one. Under SB's default rules, assigning to a formal parameter can change the caller's matching variable.
+
+## Build a generated C program on Windows
+
+With MinGW-w64 GCC on your `PATH`, run these commands from the extracted ZIP.
+
+```powershell
+.\SB.exe .\examples\hello.bas .\hello.c false c
+gcc -std=c11 -O2 -I .\examples\cport .\hello.c .\sbruntime_c.c .\examples\cport\cport.c -lm -o .\hello-c.exe
+.\hello-c.exe
+```
+
+This prints `Hello from SB`. The bundled Cport companion supports console input and output and local file channels on Windows. QL screen commands, directory listings and direct QL memory access require a Cport implementation for the target environment.

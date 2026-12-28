@@ -1026,7 +1026,12 @@ static void poke_memory(int address, int value, int width)
 
 static int normalize_channel_id(Value channel, int default_channel)
 {
-    return channel.type == TYPE_NULL ? default_channel : as_int(channel);
+    int id = channel.type == TYPE_NULL ? default_channel : as_int(channel);
+#ifdef SB_CPORT_CHANNEL_COUNT
+    if (id < 0 || id >= SB_CPORT_CHANNEL_COUNT)
+        runtime_not_supported("Channel number is outside the supported range.");
+#endif
+    return id;
 }
 
 /* libcport exposes the channel table without its length. Grow the companion

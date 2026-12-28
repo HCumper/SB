@@ -186,6 +186,7 @@ type SemanticDiagnosticCode =
     | InvalidRestoreTarget
     | InvalidChannel
     | InvalidLoopControl
+    | InvalidReferenceDeclaration
     | AssumedToolkitKeyword
     | AssumedVariable
 

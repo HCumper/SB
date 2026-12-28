@@ -151,45 +151,57 @@ let rec private isManifestNumericLiteral expr =
     | UnaryExpr(_, _, op, inner) when op = "+" || op = "-" -> isManifestNumericLiteral inner
     | _ -> false
 
-let rec private collectReferenceParameterNamesFromExpr expr =
+let private referenceParameter expr =
     match expr with
     | Identifier(_, _, name)
-    // REFERENCE a$(0,0) names an array; Turbo reads the number of subscripts as its rank.
-    | PostfixName(_, _, name, _) -> [ normalizeIdentifier name ]
-    | _ -> []
+    | PostfixName(_, _, name, None) -> Some(name, None)
+    // Turbo takes the number of subscripts in a shaped declaration as the rank.
+    | PostfixName(_, _, name, Some subscripts) -> Some(name, Some subscripts.Length)
+    | _ -> None
 
-let rec private collectReferenceParameterNamesFromStmt stmt =
+let rec private collectReferenceArgumentsFromStmt stmt =
     match stmt with
-    | ReferenceStmt(_, exprs) ->
-        exprs |> List.collect collectReferenceParameterNamesFromExpr
-    | ManifestStmt _ ->
-        []
+    | ReferenceStmt(_, exprs) -> exprs
     | IfStmt(_, _, thenBlock, elseBlock) ->
-        collectReferenceParameterNamesFromBlock thenBlock
-        @ (elseBlock |> Option.map collectReferenceParameterNamesFromBlock |> Option.defaultValue [])
+        collectReferenceArgumentsFromBlock thenBlock
+        @ (elseBlock |> Option.map collectReferenceArgumentsFromBlock |> Option.defaultValue [])
     | ForStmt(_, _, _, _, _, _, _, body, _)
     | RepeatStmt(_, _, body, _) ->
-        collectReferenceParameterNamesFromBlock body
+        collectReferenceArgumentsFromBlock body
     | SelectStmt(_, _, clauses) ->
         clauses
         |> List.collect (fun (SelectClause(_, _, _, body)) ->
-            body |> Option.map collectReferenceParameterNamesFromBlock |> Option.defaultValue [])
+            body |> Option.map collectReferenceArgumentsFromBlock |> Option.defaultValue [])
     | WhenStmt(_, _, lines, _) ->
-        collectReferenceParameterNamesFromLines lines
-    | ProcedureDef _
-    | FunctionDef _ -> []
+        collectReferenceArgumentsFromLines lines
     | _ -> []
 
-and private collectReferenceParameterNamesFromLine (Line(_, _, stmts)) =
-    stmts |> List.collect collectReferenceParameterNamesFromStmt
+and private collectReferenceArgumentsFromLines lines =
+    lines |> List.collect (fun (Line(_, _, stmts)) -> List.collect collectReferenceArgumentsFromStmt stmts)
 
-and private collectReferenceParameterNamesFromLines lines =
-    lines |> List.collect collectReferenceParameterNamesFromLine
-
-and private collectReferenceParameterNamesFromBlock block =
+and private collectReferenceArgumentsFromBlock block =
     match block with
-    | StatementBlock stmts -> stmts |> List.collect collectReferenceParameterNamesFromStmt
-    | LineBlock lines -> collectReferenceParameterNamesFromLines lines
+    | StatementBlock stmts -> stmts |> List.collect collectReferenceArgumentsFromStmt
+    | LineBlock lines -> collectReferenceArgumentsFromLines lines
+
+let private validateReferenceArguments routine parameters body initialState =
+    let formals = parameters |> List.map normalizeIdentifier |> Set.ofList
+    let validate (ranks, state) argument =
+        let report name message =
+            appendDiagnostic SemanticDiagnosticCode.InvalidReferenceDeclaration name (Some(posOfExpr argument)) message state
+        match referenceParameter argument with
+        | Some(name, rank) ->
+            let key = normalizeIdentifier name
+            if not (formals.Contains key) then
+                ranks, report (Some name) $"REFERENCE names '{name}', which is not a formal parameter of '{routine}'."
+            else
+                match Map.tryFind key ranks, rank with
+                | Some(Some earlier), Some current when earlier <> current ->
+                    ranks, report (Some name) $"REFERENCE for '{name}' in '{routine}' gives array rank {current}, conflicting with rank {earlier}."
+                | Some(Some _), None -> ranks, state
+                | _ -> Map.add key rank ranks, state
+        | None -> ranks, report None $"REFERENCE in '{routine}' requires a formal parameter name."
+    collectReferenceArgumentsFromLines body |> List.fold validate (Map.empty, initialState)
 
 let rec private stateIter (action: 'T -> State<'S, unit>) (items: 'T list) : State<'S, unit> =
     monad {
@@ -209,10 +221,9 @@ let private constantDimensionSizes state (bounds: Expr list) =
 let rec private collectRoutineDeclaration mode declareRoutine pos name parameters body =
     monad {
         let! currentState = State.get
-        let referenceParameters =
-            collectReferenceParameterNamesFromLines body |> Set.ofList
+        let referenceParameters, validatedState = validateReferenceArguments name parameters body currentState
         let stateWithRoutine =
-            currentState
+            validatedState
             |> declareRoutine mode name pos
             |> fun s -> { s with SymTab = ensureScope name (Some globalScope) s.SymTab; CurrentScope = name }
         do! State.put stateWithRoutine
@@ -223,7 +234,7 @@ let rec private collectRoutineDeclaration mode declareRoutine pos name parameter
                     match createParameterSymbol parameter pos (inferredVariableType currentState name parameter) with
                     | ParameterSym symbol -> symbol
                     | _ -> failwith "unreachable"
-                if referenceParameters.Contains(normalizeIdentifier parameter) then
+                if referenceParameters.ContainsKey(normalizeIdentifier parameter) then
                     { parameterSymbol with Passing = ByReference }
                 else
                     parameterSymbol)
@@ -596,11 +607,16 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
                 }
             do! stateIter resolveManifestItem items
 
-        | ReferenceStmt(_, children)
-        | DataStmt(_, children) ->
-            do! resolveExprList mode children
-            let! stateAfterChildren = State.get
-            do! State.put (inferExprList children stateAfterChildren)
+        | ReferenceStmt(pos, children)
+        | DataStmt(pos, children) ->
+            let! state = State.get
+            match node with
+            | ReferenceStmt _ when state.CurrentScope = globalScope ->
+                do! State.put (appendDiagnostic SemanticDiagnosticCode.InvalidReferenceDeclaration None (Some pos) "REFERENCE needs a following DEFine or an enclosing routine." state)
+            | _ ->
+                do! resolveExprList mode children
+                let! stateAfterChildren = State.get
+                do! State.put (inferExprList children stateAfterChildren)
 
         | ReadStmt(_, children) ->
             do! stateIter (resolveWritableExpr mode) children

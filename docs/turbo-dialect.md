@@ -144,7 +144,8 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
 - A slice can be assigned: `a$(2 TO 3)="XY"`, `b$(i,4 TO)=c$` (IR 176).
 - `REFERENCE` may stand before the `DEFine` it describes, as Turbo has it (P 15754), or inside
   the routine. `REFERENCE v$(0,0)` gives an array's rank, so `DIMN(v$,2)` gives the bounds of
-  the array passed.
+  the array passed. Each name must be a formal parameter. Multiple shaped declarations of the
+  same parameter must agree on its rank.
 - A routine may index an array that a caller declares with `LOCal`: SuperBASIC's LOCal names
   are visible to the routines a routine calls. A routine's own scalar still cannot be indexed.
 - `LEN` takes any value; a number is measured as its string form, so `LEN(123)` is 3.
@@ -237,8 +238,21 @@ it may be a function: `PRINT_USING #1,"##.#",RAMTOP`. Name such a function too:
 Each name taken as a keyword gets a warning where it is first used, unless it is named as well,
 since a misspelling is no longer an error when compiling. On the QL the program then stops as it
 starts, with `PRNIT is not loaded.` Only the `turbo` and `turboir` back ends take `*`: for the
-others an undefined name stays an error. QL Commander compiles to the same executable with
-`--extensions=* --extensions=RAMTOP` as with its list of 17 names.
+others an undefined name stays an error. The corrected QL Commander 2.4.0 decompilation compiles
+to the same executable with `--extensions=* --extensions=RAMTOP` as with its list of 17 names.
+Use the explicit list for the original `qlcv240.bas`, where the wildcard also imports the
+undeclared names `WCH%` and `FALSE%`.
+
+Save this list as `qlc-extensions.txt` for QL Commander 2.4.0.
+
+```text
+MORE TURBO_DUMMYP TURBO_DUMMYF TURBO_DUMMY$ CHAN_W% LONGINTEGER LONGINTEGER$
+MDFREE MDGOOD MDALLOC MDFSIZE MDNAME$ UPPER$ LOWER$ QDOS$ RAMTOP FSINFO$
+```
+
+```powershell
+SB qlcv240.bas qlc240_exe false turbo --turbo-arguments --extensions=qlc-extensions.txt
+```
 
 When the program starts, Turbo's runtime looks each keyword up in SuperBASIC's name list, matching
 upper and lower case exactly, and reports `GETHEAD is not loaded.` for one it cannot find. SB writes

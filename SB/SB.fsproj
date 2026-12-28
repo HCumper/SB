@@ -9,6 +9,7 @@
     <ItemGroup>
         <Content Include="..\docs\quickstart.md" Link="QUICKSTART.md" CopyToPublishDirectory="PreserveNewest" />
         <Content Include="Examples\hello.bas" Link="examples\hello.bas" CopyToPublishDirectory="PreserveNewest" />
+        <Content Include="Examples\WindowsCport\*.c;Examples\WindowsCport\*.h" Link="examples\cport\%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
         <Content Include="..\Benchmarks\QemuLator\Programs\concordance.bas" Link="examples\concordance.bas" CopyToPublishDirectory="PreserveNewest" />
         <Content Include="appsettings.json">
           <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

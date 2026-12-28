@@ -886,3 +886,23 @@ let ``REFERENCE may give an array parameter its rank`` () =
         Assert.That(value.Passing, Is.EqualTo ByReference)
         Assert.That(total.Passing, Is.EqualTo Flexible)
     | symbols -> Assert.Fail $"Unexpected symbols: {symbols}"
+
+[<TestCase("PROCedure")>]
+[<TestCase("FuNction")>]
+let ``REFERENCE must name a formal and agree with earlier array rank declarations`` (kind: string) =
+    let source =
+        $"10 REFERENCE values$(0,0),outside%%\n20 DEFine {kind} main(values$)\n30 REFERENCE values$(0,0)\n40 REFERENCE values$(0)\n50 END DEFine\n"
+    let state =
+        parseProgram source |> convertTreeToAst |> List.head |> CompilerPipeline.runSemanticAnalysis
+    let messages =
+        state.Diagnostics
+        |> List.filter (fun diagnostic -> diagnostic.Code = SemanticDiagnosticCode.InvalidReferenceDeclaration)
+        |> List.map (fun diagnostic -> diagnostic.Message)
+    Assert.That(messages.Length, Is.EqualTo 2)
+    Assert.That(messages, Has.Some.Contains "not a formal parameter")
+    Assert.That(messages, Has.Some.Contains "rank 1, conflicting with rank 2")
+
+[<Test>]
+let ``REFERENCE without a routine is diagnosed`` () =
+    let state = analyzeProgram "10 n%=0\n20 REFERENCE n%\n"
+    Assert.That(state.Errors, Has.Some.Contains "REFERENCE needs a following DEFine or an enclosing routine")
