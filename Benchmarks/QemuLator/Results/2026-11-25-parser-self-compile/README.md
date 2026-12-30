@@ -43,7 +43,7 @@ The source is a configuration template (P 11030-11118): twenty `DATA -4444` plac
 follow a marker string, then the default object and report names. Turbo's configuration step
 fills them in the compiled program; `parser_task` holds the result (windows 3, buffer 2 KiB,
 stack 348 and so on). Unconfigured, Turbo's FAST build started and waited for ever
-([run](turbo-fast-unconfigured)). [`configure-parser.py`](configure-parser.py) copies the 176
+([run](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-25-parser-self-compile/turbo-fast-unconfigured)). [`configure-parser.py`](configure-parser.py) copies the 176
 configured bytes from `parser_task` into a new build after checking the placeholders; SB lays
 out this DATA exactly as Turbo does. Both new parsers were configured this way.
 

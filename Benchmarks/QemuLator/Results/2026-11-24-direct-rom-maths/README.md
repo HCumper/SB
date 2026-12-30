@@ -23,7 +23,7 @@ Functional counts of executed 68000 instructions under the test harness's
 68000 emulator with the real JS ROM, on the prepared inputs of the GoldCard run.
 Host hook steps are excluded. These are **not** cycle counts or elapsed times.
 "Before" is HEAD `a1526bc`
-([previous result](../2026-11-24-in-place-string-stores/instruction-counts.csv));
+([previous result](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-in-place-string-stores/instruction-counts.csv));
 the Turbo FAST executables are the same genuine captures.
 
 | Benchmark | Before | After | Change | Turbo FAST | SB vs Turbo |
@@ -39,8 +39,8 @@ the Turbo FAST executables are the same genuine captures.
 | concordance | 7,643,493 | 7,643,493 | 0 | 11,260,160 | −32.1% |
 
 Every job produced its exact checksum and exited normally.
-[Counts with fetch words and sizes](instruction-counts.csv),
-[raw counter output](instruction-counts.txt).
+[Counts with fetch words and sizes](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-direct-rom-maths/instruction-counts.csv),
+[raw counter output](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-direct-rom-maths/instruction-counts.txt).
 
 - float_transcendentals' 3,840 calls each save 135 instructions, 518,455 in
   all, net of the new record's own work. The executable runs 257,334 fewer:
@@ -48,7 +48,7 @@ Every job produced its exact checksum and exited normally.
   fewer: the BASIC function's argument fetch and stack reservation, less
   `RI.EXEC`'s dispatch. The ROM now executes 3,600,737 instructions, 91.5% of
   the run. Fetch words fall by the same 11.7%, to 12.1% fewer than
-  Turbo FAST's ([split](ri-exec-fuzz.txt)).
+  Turbo FAST's ([split](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-direct-rom-maths/ri-exec-fuzz.txt)).
 - Its executable grows from 7,222 to 7,274 bytes: each call is 34 bytes instead
   of 8, and the three link records for SIN, COS and SQRT are dropped.
 - The other eight executables are byte-identical. float_polynomial calls no
@@ -61,7 +61,7 @@ Every job produced its exact checksum and exited normally.
   ROM, each operation was called with every other register set at random,
   twice per argument, on 2,006 arguments: results, errors and stack positions
   never differed, and `RI.EXEC` preserved every register except D0 and A1
-  ([fuzz](ri-exec-fuzz.txt)).
+  ([fuzz](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-direct-rom-maths/ri-exec-fuzz.txt)).
 - `rom_fn`'s out-of-memory test comes first: `no_memory` unless
   `A1 - 128 >= even(A4) + 8`, which for the always-even A1 is
   `A1 >= A4 + 136`. An error the routine returns, such as -18 for `SQRT(-1)`,
@@ -80,7 +80,7 @@ Every job produced its exact checksum and exited normally.
 
 **4,384 SB compiler tests passed with zero failures or skips. The runtime
 suite passed 247 of 248 in the Bash shell and 248 of 248 with `HOME` unset**
-([log](full-suite.txt)). The one failure is
+([log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-direct-rom-maths/full-suite.txt)). The one failure is
 `interpreter getenv maps ql environment aliases to host values`: it sets
 `USERPROFILE` and expects `GETENV$("HOME")` to return it, but `GETENV$` reads
 `HOME` first, and the shell running the suite sets `HOME`. This change does
@@ -95,7 +95,7 @@ not touch the runtime.
   through the direct record. They print every result as its sign, binary
   exponent and all 31 mantissa bits, and require identical output. A larger
   run of 802 results per function was also identical
-  ([differential](rom-differential.txt)).
+  ([differential](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-direct-rom-maths/rom-differential.txt)).
 - Six real-ROM failure programs give the same ERNUM and output natively and
   threaded: `SQRT(-1)`, `LN(0)`, `ASIN(2)`, `EXP(2000)`, `LOG10` of an
   integer 0, and a loop that grows the heap 64 bytes an iteration until the

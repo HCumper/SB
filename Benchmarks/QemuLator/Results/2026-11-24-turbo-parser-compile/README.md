@@ -16,7 +16,7 @@ build) on a Windows PC, or **2.9 s** without optimization.
 The two sides run on different machines, so these are not like-for-like. Turbo compiles inside
 the emulated QL; SB is a cross-compiler running on .NET, and its times include .NET startup
 and JIT. SB times are the median (range) of five runs, or three for the last three rows
-([SB timings](sb-timings.txt)). Another CPU-heavy program ran on the PC throughout, using about
+([SB timings](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-turbo-parser-compile/sb-timings.txt)). Another CPU-heavy program ran on the PC throughout, using about
 a third of its threads, so SB's absolute times are approximate; times measured back to back
 compare fairly.
 
@@ -25,7 +25,7 @@ compare fairly.
   semantic analysis and code generation.
 - Turbo's two runs agree to the millisecond and produced byte-identical object files. Its report
   gives 0 errors, 11 warnings ("only exists as a LOCAL") and a parse rate of 10,384
-  statements per minute ([report](turbo-run3/p509_report.txt)).
+  statements per minute ([report](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-turbo-parser-compile/turbo-run3/p509_report.txt)).
 - Both compiled parsers have since been run: each compiles `parser509` into exactly this object
   file, SB's in 87.3 s of parsing and Turbo's FAST build in 88.6 s
   ([self-compile](../2026-11-25-parser-self-compile/README.md)). That needed further SB fixes,
@@ -66,7 +66,7 @@ Both compiled the same file (SHA-256 `bc46254655d4adc253dc3fee46071eb1fec091d3d5
 
 Q-emuLator 3.5.1 at GoldCard speed, with the JS ROM, Toolkit II and 640 KiB RAM; Turbo
 Toolkit 3.44 loaded; the genuine `parser_task` and `codegen_task` of Turbo 5.09
-([configuration](turbo-run3/turbo.QCF)). The boot program loads the Toolkit, queues one
+([configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-turbo-parser-compile/turbo-run3/turbo.QCF)). The boot program loads the Toolkit, queues one
 command line with `TYPE_IN`, then `LOAD`s the program. SuperBASIC runs the queued line when
 `LOAD` returns:
 

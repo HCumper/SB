@@ -22,7 +22,7 @@ Functional counts of executed 68000 instructions under the test harness's
 68000 emulator with the real JS ROM, on the prepared inputs of the GoldCard run.
 Host hook steps are excluded. These are **not** cycle counts or elapsed times.
 "Before" is HEAD `03c8f58`
-([previous result](../2026-11-24-inline-for-stepping/instruction-counts.csv));
+([previous result](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-inline-for-stepping/instruction-counts.csv));
 the Turbo FAST executables are the same genuine captures.
 
 | Benchmark | Before | After | Change | Turbo FAST | SB vs Turbo |
@@ -39,8 +39,8 @@ the Turbo FAST executables are the same genuine captures.
 
 SB now executes fewer instructions than Turbo FAST on all nine workloads.
 Every job produced its exact checksum and exited normally.
-[Counts with fetch words and sizes](instruction-counts.csv),
-[raw counter output](instruction-counts.txt).
+[Counts with fetch words and sizes](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-terminal-stop-branches/instruction-counts.csv),
+[raw counter output](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-terminal-stop-branches/instruction-counts.txt).
 
 - float_transcendentals' inner loop is now a native memory-counter loop with
   an inline NEXT and one terminal tail. Its threaded FOR stepping, IF test and
@@ -65,7 +65,7 @@ Every job produced its exact checksum and exited normally.
 ## Tests
 
 **The full run passed 4,316 of 4,319 SB compiler tests and 247 of 248 runtime
-tests; all four failures passed when re-run on their own** ([log](full-suite.txt)).
+tests; all four failures passed when re-run on their own** ([log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-terminal-stop-branches/full-suite.txt)).
 A chess engine was using most of the host's CPU during the run, which took
 28 minutes instead of the usual 16. Two failures were the SB CLI's 30-second
 time limit (CallEntry fixtures, one of them fully threaded and so untouched by

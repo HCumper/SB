@@ -137,28 +137,28 @@ baseline patch records the immediate pre-fusion source. Baseline compiler SHA256
 `846E82B26AE3692E091975525588AADAC401AD8F105D687CE9B2866361C26A47`.
 Current compiler SHA256: `EE66E4120B02077ADF4E9B971ED055CAC1002504F855AB46695A0FC04F1D5AD2`.
 
-Q-emuLator 3.5.1, [Original QL configuration](benchmark.QCF), 640 KiB RAM, JS and
+Q-emuLator 3.5.1, [Original QL configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/benchmark.QCF), 640 KiB RAM, JS and
 Toolkit II ROMs, graphics acceleration and sound off. The installed emulator
 loaded the configuration through its command line; the
-[launch record](emulator-launch.json) retains that command and its fingerprint.
+[launch record](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/emulator-launch.json) retains that command and its fingerprint.
 Turbo parser 5.09 / codegen 3.27 / lib537, FAST, large addressing, no copied
 windows or line numbers, structured, 20 KiB dataspace and 350-byte base stack.
 SB uses `--hir-opt --native-regions --regalloc`. These are emulator-configuration
 results, not calibrated original-hardware measurements.
 
-[Samples](samples.csv), [timing summary](summary.csv), [configuration](configuration.json),
-[pre-run configuration](configuration-before-run.json), [validation](result-state.json),
-[plan](plan.json), [runner](runner_bas), [suite summary](suite-summary.json),
-[full-suite log](full-suite.log), [focused log](focused.log), [benchmark log](benchmarks.log),
-[combined source patch](compiler-change.patch), [baseline patch](baseline-source.patch),
-[binary comparison](binary-comparison.json), [ordinary SB verification](sb-verification-all.json),
-[Turbo verification](native-verification-all.json), [baseline provenance](baseline-provenance.json),
-[functional comparison](execution-comparison.json), [route native IR](route-native-ir.txt),
-[sieve native IR](sieve-native-ir.txt), [queens native IR](queens-native-ir.txt),
-[six-mode results](six-mode-results.csv), [six-mode configuration](six-mode-configuration.json),
-[existing-workload comparison](suite-before-after.csv),
-[manifest](suite.json), [reference checker](Check-ReferenceChecksums.ps1),
-[independent QL references](reference-checks.json), [truth benchmark](native_truth_for.bas),
+[Samples](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/samples.csv), [timing summary](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/summary.csv), [configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/configuration.json),
+[pre-run configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/configuration-before-run.json), [validation](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/result-state.json),
+[plan](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/plan.json), [runner](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/runner_bas), [suite summary](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/suite-summary.json),
+[full-suite log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/full-suite.log), [focused log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/focused.log), [benchmark log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/benchmarks.log),
+[combined source patch](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/compiler-change.patch), [baseline patch](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/baseline-source.patch),
+[binary comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/binary-comparison.json), [ordinary SB verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/sb-verification-all.json),
+[Turbo verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/native-verification-all.json), [baseline provenance](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/baseline-provenance.json),
+[functional comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/execution-comparison.json), [route native IR](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/route-native-ir.txt),
+[sieve native IR](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/sieve-native-ir.txt), [queens native IR](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/queens-native-ir.txt),
+[six-mode results](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/six-mode-results.csv), [six-mode configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/six-mode-configuration.json),
+[existing-workload comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/suite-before-after.csv),
+[manifest](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/suite.json), [reference checker](Check-ReferenceChecksums.ps1),
+[independent QL references](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/reference-checks.json), [truth benchmark](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-direct-conditions/native_truth_for.bas),
 [baseline invocation](Invoke-Baseline.fsx), [comparison build script](Build-Comparisons.ps1),
 [comparison execution script](Count-Comparisons.fsx).
 

@@ -1,3 +1,0 @@
-TURBO: Parsing done, at 10551 statements per minute.
-0 errors and 0 warnings.
-TURBO Code generation completed successfully.

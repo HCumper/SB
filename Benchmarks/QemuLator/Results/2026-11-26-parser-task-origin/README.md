@@ -15,15 +15,15 @@ With the same block for every compiler, **Turbo's FAST build parses in 56.78 s a
 
 | Source | Built by | Size, bytes | Parse, s |
 |---|---|---:|---:|
-| 5.09 as found | Turbo BRIEF ([run](turbo-brief)) | 83,818 | 107.97 |
-| 5.09 as found | SB, threaded ([run](sb-threaded)) | 83,194 | 94.60 |
+| 5.09 as found | Turbo BRIEF ([run](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/turbo-brief)) | 83,818 | 107.97 |
+| 5.09 as found | SB, threaded ([run](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/sb-threaded)) | 83,194 | 94.60 |
 | 5.09 as found | Turbo FAST | 354,960 | 88.62 |
 | 5.09 as found | SB, full optimization | 148,712 | 87.27 |
-| 5.09 + `IMPLICIT% ii,jj` | SB, full optimization ([run](sb-ii-jj)) | 145,746 | 82.66 |
-| 5.09 + 5.07's header | Turbo BRIEF ([run](turbo-brief-header)) | 82,142 | 74.82 |
+| 5.09 + `IMPLICIT% ii,jj` | SB, full optimization ([run](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/sb-ii-jj)) | 145,746 | 82.66 |
+| 5.09 + 5.07's header | Turbo BRIEF ([run](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/turbo-brief-header)) | 82,142 | 74.82 |
 | distributed `parser_task` | Turbo BRIEF, with the header | 82,212 | 74.73 |
-| 5.09 + 5.07's header | SB, full optimization ([run](sb-header)) | 139,410 | **73.46** |
-| 5.09 + 5.07's header | Turbo FAST ([run](turbo-fast-header)) | 334,146 | **56.78** |
+| 5.09 + 5.07's header | SB, full optimization ([run](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/sb-header)) | 139,410 | **73.46** |
+| 5.09 + 5.07's header | Turbo FAST ([run](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/turbo-fast-header)) | 334,146 | **56.78** |
 
 The Turbo FAST, SB full and `parser_task` rows of the bare source are the 25 November runs;
 the rest are runs from 26 November, one each, in this folder. Each parser was configured as
@@ -62,7 +62,7 @@ Turbo 5.02's source has the same block. The 5.09 body is the 5.07 body with 60 l
 `parser_task`'s header agrees: 200 KiB dataspace, a 600-byte stack, task name "Turbo 5.09", and
 the `_INS` file `win3_turbo_test_parser_ins`, where 5.07's P 10162 names `win1_`. The builds
 here used the block with the run's own object and report names and no `_INS` line, as
-[`header.bas`](turbo-brief-header-compile/header.bas) shows, so they are not byte for byte
+[`header.bas`](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/turbo-brief-header-compile/header.bas) shows, so they are not byte for byte
 `parser_task`. The `_INS` file holds `parser_task`'s configuration block, and probably
 accounts for the one template only `parser_task` uses, `ext_string_p` (once). Besides that
 block, many operands differ: the loop variables' vector slots here are one entry (4 bytes)
@@ -74,7 +74,7 @@ In a BRIEF object the code generator copies each library template the program us
 followed by the in-line interpreter `MOVE.W (A5)+,D0 / JMP 0(A6,D0.W)`. The program itself is
 a stream of 2-byte template addresses and operands.
 [`compare-threaded-builds.py`](compare-threaded-builds.py) finds every lib537 P template in an
-object and counts its uses in the stream ([output](comparison.txt)).
+object and counts its uses in the stream ([output](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/comparison.txt)).
 
 - `parser_task` is threaded throughout, like the BRIEF build: it repeats no more code than
   that build does, and it is a large-model build like it (about 140 copies of the in-line
@@ -97,8 +97,8 @@ object and counts its uses in the stream ([output](comparison.txt)).
 
 Dataspace and threading had already been ruled out. With 200 KiB patched into their QDOS file
 headers, Turbo's FAST and BRIEF builds and SB's parsed in 88.59 s, 107.95 s and 87.27 s
-([FAST](dataspace-200k-turbo-fast), [BRIEF](dataspace-200k-turbo-brief),
-[SB](dataspace-200k-sb)), within 0.03 s of their 100 KiB times. And threaded builds of the
+([FAST](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/dataspace-200k-turbo-fast), [BRIEF](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/dataspace-200k-turbo-brief),
+[SB](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/dataspace-200k-sb)), within 0.03 s of their 100 KiB times. And threaded builds of the
 bare source were 8-22% slower than native ones, not faster.
 
 ## What it means for SB
@@ -114,7 +114,7 @@ parts are the difference. The [27 November profile](../2026-11-27-parser-profile
 confirms this: switching in and out of native code, mostly around `IF`, and threaded dispatch
 account for 12.9 s of the 16.7 s, and copies SB makes of `SELect` selectors for 3.4 s.
 
-Turbo's BRIEF build of `IMPLICIT% ii,jj` alone compiled ([run](turbo-brief-ii-jj-compile))
+Turbo's BRIEF build of `IMPLICIT% ii,jj` alone compiled ([run](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/turbo-brief-ii-jj-compile))
 but was not timed.
 
 ## Reproduce
@@ -129,7 +129,7 @@ python prepare-turbo-variant.py <run> TURBO_optim=0 TURBO_objdat=200 TURBO_objst
 with `TURBO_optim=2` for FAST, run by the 24 November
 [`Run-Turbo-Compile.ps1`](../2026-11-24-turbo-parser-compile/Run-Turbo-Compile.ps1). SB compiled
 the same 19 lines, with `TURBO_optim 2`, in front of the source it compiled before
-([`header.bas`](sb-header/header.bas), [log](sb-header/compile.log)). Each parser was then
+([`header.bas`](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/sb-header/header.bas), [log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/sb-header/compile.log)). Each parser was then
 configured and timed with the 25 November `configure-parser.py`, `prepare-self-compile.py` and
 `Run-Self-Compile.ps1`. Both prepare scripts now resolve the run directory: given a relative
 one, `prepare-self-compile.py` had written a relative `Slot1` that Q-emuLator cannot find, and

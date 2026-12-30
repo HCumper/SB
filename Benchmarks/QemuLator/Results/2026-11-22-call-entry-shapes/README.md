@@ -108,7 +108,7 @@ measurements of the eight byte-identical programs.
 
 ## Configuration and evidence
 
-Q-emuLator 3.5.1, [Original QL speed](qemulator-speed.png), 640 KiB RAM, JS and
+Q-emuLator 3.5.1, [Original QL speed](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/qemulator-speed.png), 640 KiB RAM, JS and
 Toolkit II ROMs, sound and graphics acceleration off. Turbo parser 5.09 / codegen
 3.27 / lib537, FAST, large addressing, no copied windows or line numbers,
 structured, 20 KiB dataspace and 350-byte base stack. SB uses
@@ -123,16 +123,16 @@ Immediate baseline compiler SHA256:
 `966F8917AF889C47A6DE3800151A62403B17A7245326F82F7335E4C37CF7D773`.
 No commit or push was performed.
 
-[Timing samples](samples.csv), [summary](summary.csv), [configuration](configuration.json),
-[pre-run configuration](configuration-before-run.json), [validation](result-state.json),
-[plan](plan.json), [actual runner](runner_bas), [suite summary](suite-summary.json),
-[full-suite log](full-suite.log), [focused log](targeted.log),
-[compiler patch](compiler-change.patch), [baseline source patch](baseline-source.patch),
-[all-nine binary comparisons](binary-comparison.json), [SB verification](sb-verification-all.json),
-[Turbo verification](native-verification-all.json), [baseline provenance](baseline-provenance.json),
-[route execution counts](route-execution.json), [route analysis](route-analysis.txt),
-[route native IR](route-native-ir.txt), [six-mode results](six-mode-results.csv),
-[six-mode configuration](six-mode-configuration.json), [references](reference-checks.json),
+[Timing samples](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/samples.csv), [summary](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/summary.csv), [configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/configuration.json),
+[pre-run configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/configuration-before-run.json), [validation](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/result-state.json),
+[plan](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/plan.json), [actual runner](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/runner_bas), [suite summary](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/suite-summary.json),
+[full-suite log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/full-suite.log), [focused log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/targeted.log),
+[compiler patch](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/compiler-change.patch), [baseline source patch](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/baseline-source.patch),
+[all-nine binary comparisons](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/binary-comparison.json), [SB verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/sb-verification-all.json),
+[Turbo verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/native-verification-all.json), [baseline provenance](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/baseline-provenance.json),
+[route execution counts](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/route-execution.json), [route analysis](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/route-analysis.txt),
+[route native IR](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/route-native-ir.txt), [six-mode results](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/six-mode-results.csv),
+[six-mode configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/six-mode-configuration.json), [references](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-call-entry-shapes/reference-checks.json),
 [baseline invocation](Invoke-Baseline.fsx), [route execution script](Count-Route.fsx).
 
 Full raw executables, compiler dumps, captured IR, the baseline compiler and useful

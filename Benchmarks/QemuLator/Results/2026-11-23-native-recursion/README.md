@@ -31,20 +31,20 @@ trial; the raw samples and ranges expose their scope and variability.
 
 All jobs produced `eight_queens:4962`, returned normally, and passed 50 Hz clock
 calibration and host-enclosure checks. The original program validates all 92
-solutions and its board checksums. See [before samples](timings/before/samples.csv),
-[after samples](timings/after/samples.csv),
-[before validation](timings/before/result-state.json),
-[after validation](timings/after/result-state.json),
-[before configuration](timings/before/configuration.json), and
-[after configuration](timings/after/configuration.json).
+solutions and its board checksums. See [before samples](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/timings/before/samples.csv),
+[after samples](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/timings/after/samples.csv),
+[before validation](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/timings/before/result-state.json),
+[after validation](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/timings/after/result-state.json),
+[before configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/timings/before/configuration.json), and
+[after configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/timings/after/configuration.json).
 
 The baseline executable was rebuilt from the preserved previous compiler and
 matched its prior independently verified executable byte for byte. Turbo FAST
 captures were reused after unchanged input hashes and genuine IR code payloads
 were verified. Each current SB build independently matches an ordinary build of
-the unmodified source. [Baseline rebuild log](baseline-build.log),
-[all-nine SB verification](all-nine-sb-verification.json),
-[all-nine Turbo verification](all-nine-turbo-verification.json).
+the unmodified source. [Baseline rebuild log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/baseline-build.log),
+[all-nine SB verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/all-nine-sb-verification.json),
+[all-nine Turbo verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/all-nine-turbo-verification.json).
 
 ## Isolated instruction and code-size changes
 
@@ -60,15 +60,15 @@ bytes in the same functional setup. Both SB versions and Turbo execute the same
 230,828 ROM instructions for board validation. Counts use the actual JS ROM and
 a zero-window job with 31 inherited console references, reproducing the unchanged
 job's setup. They are instruction/fetch counts, not cycle or elapsed-time estimates.
-See [matched counts](profile-comparison.csv), [raw profiles](profiles/profiles.json),
-and [verification](profiles/verification.json). Ten complete SB/Turbo profiles
+See [matched counts](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/profile-comparison.csv), [raw profiles](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/profiles/profiles.json),
+and [verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/profiles/verification.json). Ten complete SB/Turbo profiles
 passed independent PC/fetch/ROM/routine accounting, checksum and executable/code-map
 identity checks; eight deliberate corruptions were rejected.
 
 The general call-boundary pass also selects eligible loops in route planner and
 concordance. Concordance's matched instruction count falls another 1.08%; it was
 not timed in this task. The other six application executables are byte-identical
-to the immediate baseline. [All-nine binary comparison](all-nine-binary-comparison.json).
+to the immediate baseline. [All-nine binary comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/all-nine-binary-comparison.json).
 
 ## QL semantics and fallback
 
@@ -96,25 +96,25 @@ memory-counter loops while disabling register allocation/pinned loops.
 `--no-hir-opt` independently disables HIR rewriting. The library, machine-code
 encodings and legacy Turbo peephole optimization are unchanged.
 
-[New native diagnostics](timings/after/queens-native-ir.txt) show one selected
+[New native diagnostics](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/timings/after/queens-native-ir.txt) show one selected
 memory-counter loop and one procedure-call boundary in the recursive search;
-[baseline diagnostics](timings/before/queens-native-ir.txt) retain the threaded
+[baseline diagnostics](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/timings/before/queens-native-ir.txt) retain the threaded
 search. Original register-retaining loops elsewhere remain in place.
 
 ## Full SB test suite
 
 **4,328 unique tests passed: 4,080 compiler and 248 runtime; zero failures/skips.**
 The full suite ran in isolated processes with explicit disjoint selection.
-[Exact partition commands](full-suite-partitions.json),
-[coverage and uniqueness audit](suite-summary.json),
-[discovery counts](discovery-counts.json), and
+[Exact partition commands](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/full-suite-partitions.json),
+[coverage and uniqueness audit](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/suite-summary.json),
+[discovery counts](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/discovery-counts.json), and
 [audit implementation](Audit-FullSuite.py). Final TRX results are retained under
-[full-tests](full-tests). The audit checks both test IDs and canonical case names,
+[full-tests](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/full-tests). The audit checks both test IDs and canonical case names,
 fixture membership, complete discovery counts and the tested assembly/source hashes.
 An initial exclusion-only NUnit selection was replaced after it executed already
 selected cases; that interrupted run is not counted in the final results.
 
-The 207 focused checks also pass: [focused log](focused-tests.log).
+The 207 focused checks also pass: [focused log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/focused-tests.log).
 The 75 added cases cover self/mutual recursion, repeated activations, saved LOCAL
 scalars/strings and global shadows, multiple arguments and value/reference ABI
 variants, shared-array visibility, captured END/STEP, empty and descending loops,
@@ -130,11 +130,11 @@ part of the full suite.
 
 Previous compiler SHA-256: `3CF85C2AE537BCE03B74A7831B7CD3041F30AFBA60D29CD795C6987577EEDB56`.
 Tested compiler SHA-256: `504851652E8EDE12985EE83A39E22C35E80759C6C5026A6131D35D57467A6228`.
-[Source verification](source-verification.json) and
-[tested source snapshot](compiled-source-verification.json) identify the exact
-binary and source. The [complete pending compiler patch](compiler-change.patch)
-includes earlier uncommitted work; [baseline source patch](baseline-source.patch)
-records this task's starting state. [Benchmark tools patch](benchmark-tools.patch)
+[Source verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/source-verification.json) and
+[tested source snapshot](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/compiled-source-verification.json) identify the exact
+binary and source. The [complete pending compiler patch](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/compiler-change.patch)
+includes earlier uncommitted work; [baseline source patch](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/baseline-source.patch)
+records this task's starting state. [Benchmark tools patch](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/benchmark-tools.patch)
 includes the GoldCard defaults, while [profiling tools](profiling-tools) include
 the reviewed source recipe. These snapshots describe the measurement state before
 commit and push. Installed ROMs are not redistributed.
@@ -146,5 +146,5 @@ verify genuine Turbo FAST IR and use the external timing boot. The archived
 [preparation script](Prepare-Timings.ps1) records unchanged input checks and the
 N-queens subset. [Timing launcher](Run-GoldCard-When-Verified.ps1) waits for the
 complete coverage audit, validates both eight-job controls, and stops only its
-owned hidden emulator processes. [Comparison data](comparison.json) records the
+owned hidden emulator processes. [Comparison data](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-recursion/comparison.json) records the
 reported medians and instruction/fetch deltas.

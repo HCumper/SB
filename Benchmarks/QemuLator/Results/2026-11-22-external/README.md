@@ -28,7 +28,7 @@ The interval includes executable loading, runtime startup, initialization, compu
 
 ## Configuration and checks
 
-- Q-emuLator 3.5.1, Original QL (`Speed=QL`), 640 KiB RAM, JS ROM and Toolkit II; graphics acceleration and sound disabled. The [Speed menu](qemulator-speed.png) was checked after completion.
+- Q-emuLator 3.5.1, Original QL (`Speed=QL`), 640 KiB RAM, JS ROM and Toolkit II; graphics acceleration and sound disabled. The [Speed menu](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-external/qemulator-speed.png) was checked after completion.
 - Turbo FAST (`TURBO_optim 2`), large addressing, no copied windows or line numbers, structured mode, 20 KiB dataspace and 350-byte base stack; Turbo Toolkit 3.44 and lib537.
 - SB revision `48755e0`, `--hir-opt --native-regions --regalloc`, lib537; ordinary checked semantics and existing threaded fallbacks remain. SB reserves any additional native spill/recovery stack space.
 - One warm-up and three measured trials per pair; order alternates by trial and program. Compilation at Full speed is excluded. The measured jobs use Original QL speed.
@@ -127,6 +127,6 @@ checks to imitate FAST mode.
 
 ## Evidence and reproduction
 
-[Harness and reproduction steps](../../README.md), [raw samples](samples.csv), [summary](summary.csv), [configuration and hashes](configuration.json), [run validation](result-state.json), [SB ordinary-build verification](sb-verification.json), [Turbo native verification](native-verification.json), [independent reference checks](reference-checks.json), [harness tests](harness-tests.txt), [workload plan](plan.json).
+[Harness and reproduction steps](../../README.md), [raw samples](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-external/samples.csv), [summary](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-external/summary.csv), [configuration and hashes](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-external/configuration.json), [run validation](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-external/result-state.json), [SB ordinary-build verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-external/sb-verification.json), [Turbo native verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-external/native-verification.json), [independent reference checks](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-external/reference-checks.json), [harness tests](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-external/harness-tests.txt), [workload plan](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-external/plan.json).
 
 Complete local guest artifacts, ordinary reference builds, captured IR, compiler reports and stdout files: `C:\Source\codex-workspace\.scratch\turbo-sb-qemulator-external\final`.

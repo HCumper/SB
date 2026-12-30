@@ -27,7 +27,7 @@ table pools the six measured trials of two runs; times are seconds, median
 | concordance | 7.81 (7.80–7.82) | 5.30 (5.30–5.32) | 1.47× | −32.1% | −32.1% |
 
 "SB instructions" is the change in executed instructions against Turbo FAST
-from the [instruction counts](../2026-11-24-direct-rom-maths/instruction-counts.csv).
+from the [instruction counts](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-direct-rom-maths/instruction-counts.csv).
 Elapsed time follows it closely on every workload.
 
 - float_polynomial's lead is one tick (0.02 s) in every trial: SB measured
@@ -39,7 +39,7 @@ Elapsed time follows it closely on every workload.
 
 All 144 jobs produced their exact checksums and returned normally. The two
 runs agree to within one tick on every workload
-([run A](timings/run-a/summary.csv), [run B](timings/run-b/summary.csv)).
+([run A](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-goldcard-whole-collection/timings/run-a/summary.csv), [run B](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-goldcard-whole-collection/timings/run-b/summary.csv)).
 
 ## Keeping the emulator in real time
 
@@ -55,10 +55,10 @@ Two earlier attempts today were not valid, with this host at about 20% CPU
 - **Default launch**, hidden window: from the 11th job on, the emulator ran
   about 1.46× slower than real time. 62 of 72 samples were behind, and Turbo
   FAST's eight_queens measured 3.30 s
-  ([samples](timings/throttled-hidden/samples.csv)).
+  ([samples](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-goldcard-whole-collection/timings/throttled-hidden/samples.csv)).
 - **Pinned to performance cores at high priority**: the first two trials kept
   real time, then 37 samples fell behind by the same factor
-  ([samples](timings/throttled-pinned/samples.csv)).
+  ([samples](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-goldcard-whole-collection/timings/throttled-pinned/samples.csv)).
 
 This matches Windows 11 power throttling of background processes, which can
 slow a process with a hidden window and ignore its timer-resolution requests.
@@ -67,7 +67,7 @@ power throttling (`SetProcessInformation`, `ProcessPowerThrottling`: execution
 speed and ignored timer resolution), as well as pinned to logical processors
 0–15 at high priority. Every one of the 144 samples then kept real time:
 host minus emulated job time was −0.008 to +0.027 s, within one tick
-([launch records](timings/run-a/emulator-launch.json)).
+([launch records](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-goldcard-whole-collection/timings/run-a/emulator-launch.json)).
 
 The morning's whole-collection run, which had SB behind on three kernels, shows
 the same throttling: host/emulated median 1.46. Its absolute times are not
@@ -90,16 +90,16 @@ comparable with these.
   after launch in all four runs, well after the settings were applied.
   `Collect-Results.py --complete` therefore rejected runs A and B on
   calibration alone. Every other check passed: complete, no failures, no clock
-  discrepancies ([state](timings/run-a/result-state.json)). The per-sample
+  discrepancies ([state](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-goldcard-whole-collection/timings/run-a/result-state.json)). The per-sample
   host times above check the clock over 148 s of jobs in each run, against
   the calibration's 2 s.
 - SB executables were rebuilt from the unmodified sources with the normal CLI
   and required identical to an ordinary build
-  ([SB verification](sb-verification.json), [build](sb-build.json)). Apart
+  ([SB verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-goldcard-whole-collection/sb-verification.json), [build](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-goldcard-whole-collection/sb-build.json)). Apart
   from the 4-byte job name, they are byte-identical to the executables
   counted in the [direct ROM maths result](../2026-11-24-direct-rom-maths/README.md).
-- The Turbo FAST captures were re-verified ([native IR](native-verification.json),
-  [provenance](turbo-provenance.json)).
+- The Turbo FAST captures were re-verified ([native IR](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-goldcard-whole-collection/native-verification.json),
+  [provenance](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-goldcard-whole-collection/turbo-provenance.json)).
 - Host CPU was sampled every 5 s during each run (`host-load.csv`): median
   18–21%, the other workload.
 

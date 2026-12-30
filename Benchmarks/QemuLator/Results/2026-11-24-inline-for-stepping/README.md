@@ -19,7 +19,7 @@ Functional counts of executed 68000 instructions under the test harness's
 68000 emulator with the real JS ROM, on the prepared inputs of the GoldCard run.
 Host hook steps are excluded. These are **not** cycle counts or elapsed times.
 "Before" is HEAD `f5709dc`, whose counts are in the
-[previous result](../2026-11-24-native-strings-rom-maths/instruction-counts.csv);
+[previous result](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-native-strings-rom-maths/instruction-counts.csv);
 the Turbo FAST executables are the same genuine captures.
 
 | Benchmark | Before | After | Change | Turbo FAST | SB vs Turbo |
@@ -35,8 +35,8 @@ the Turbo FAST executables are the same genuine captures.
 | concordance | 11,185,645 | 10,986,165 | −1.8% | 11,260,160 | **−2.4%** |
 
 Every job produced its exact checksum and exited normally.
-[Counts with fetch words and sizes](instruction-counts.csv),
-[raw counter output](instruction-counts.txt).
+[Counts with fetch words and sizes](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-inline-for-stepping/instruction-counts.csv),
+[raw counter output](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-inline-for-stepping/instruction-counts.txt).
 
 - Every selected memory-counter loop in the collection has a literal STEP, so
   all nine take the inline NEXT: two in string operations, four in concordance
@@ -69,7 +69,7 @@ Every job produced its exact checksum and exited normally.
 ## Tests
 
 **4,288 SB compiler tests and 248 runtime tests passed, with zero failures or
-skips** ([log](full-suite.txt)). New execution tests run eight
+skips** ([log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-inline-for-stepping/full-suite.txt)). New execution tests run eight
 programs in every HIR/native/register mode against threaded output: each step
 encoding (ADDQ/SUBQ at −2 and ±8, ADDI at 500 and −900), negative steps, wraparound past
 32767 with EXIT, a procedure that writes the counter, and an END changed inside

@@ -18,13 +18,13 @@ makes of `SELect` selectors:**
 | **Total** | **1,030.8** | **798.6** | **+232.3** | **+16.2** |
 
 Seconds use the median measured rate, 14.36 M estimated cycles per second. The measured gap
-is 16.7 s. The full output is in [comparison.txt](comparison.txt).
+is 16.7 s. The full output is in [comparison.txt](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-parser-profile/comparison.txt).
 
 ## How it was measured
 
 The parser reads its source from SuperBASIC's memory, so it cannot run without a QL around it.
 In Q-emuLator, SuperBASIC loaded the Turbo Toolkit and `parser509` exactly as the timed runs
-do. It then saved the ROMs and all 1,920 KiB of RAM with `SBYTES` ([boot](snapshot/boot)).
+do. It then saved the ROMs and all 1,920 KiB of RAM with `SBYTES` ([boot](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-parser-profile/snapshot/boot)).
 [`Profile-Parser.fsx`](Profile-Parser.fsx) loads that snapshot into SB's 68000 interpreter and
 places the parser at $400068, with a job header and a job table entry. It starts the parser
 with the command string `*`, as `EXECUTE_W` does.
@@ -163,7 +163,7 @@ The first two together exceed half the gap.
 
 1. Make the two snapshots. Each needs a Q-emuLator run directory, prepared as for the
    [self-compile runs](../2026-11-25-parser-self-compile/README.md):
-   - `drive` holds `ttk`, the source as `p509_bas` and [snapshot/boot](snapshot/boot);
+   - `drive` holds `ttk`, the source as `p509_bas` and [snapshot/boot](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-parser-profile/snapshot/boot);
    - `turbo.QCF` sets 1,920 KiB at GoldCard speed.
 
    One run uses the bare source; the other uses the source with the header, as compiled on
@@ -180,9 +180,9 @@ The first two together exceed half the gap.
 
    It takes about two minutes. [`compare-profiles.py`](compare-profiles.py) reproduces
    `comparison.txt` from the files kept here:
-   - [`runs`](runs): every parser's summary and console;
-   - [`mapped`](mapped): the two attributed runs, with per-address counts;
-   - [`maps`](maps): both header builds' IR, code maps and record listings.
+   - [`runs`](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-parser-profile/runs): every parser's summary and console;
+   - [`mapped`](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-parser-profile/mapped): the two attributed runs, with per-address counts;
+   - [`maps`](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-parser-profile/maps): both header builds' IR, code maps and record listings.
 
 The scripts hold this machine's paths. The production sources are read and never edited:
 `prepare-parser-profiler.py` refuses a source whose anchors have changed. A wrong executable

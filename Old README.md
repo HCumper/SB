@@ -1,2 +1,0 @@
-# SB
-Current F# version

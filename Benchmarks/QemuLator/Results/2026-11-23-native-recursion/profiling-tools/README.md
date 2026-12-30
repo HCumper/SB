@@ -52,4 +52,4 @@ those are overlapping observations and should not be added together.
 Elapsed comparisons use the separate external Q-emuLator harness, executing the
 same files with the real QDOS environment. Keep profiling runs and other build/test
 work separate from those timing trials. See
-[the profiling findings](../QemuLator/Results/2026-11-23-workload-profiles/README.md).
+[the profiling findings](../../2026-11-23-workload-profiles/README.md).

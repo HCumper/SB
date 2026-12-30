@@ -41,8 +41,8 @@ identical to the one timed in the
 2.72 s exactly. Both runs used the same genuine Turbo FAST executable. All 16
 jobs produced `eight_queens:4962`, returned normally and passed 50 Hz clock
 calibration and host-enclosure checks; host job time matched emulated time in
-every sample. See [control](timings/nqueens-control/samples.csv) and
-[current](timings/nqueens-current/samples.csv) samples, with their
+every sample. See [control](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-fused-conditions-abs-ranges/timings/nqueens-control/samples.csv) and
+[current](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-fused-conditions-abs-ranges/timings/nqueens-current/samples.csv) samples, with their
 configuration, launch and validation records alongside.
 
 ## Instructions and code size
@@ -63,19 +63,19 @@ Turbo FAST. `SEARCH_BOARD` falls from 2,879,482 to 1,190,500 instructions;
 search condition is 457,632 instructions in total, about 29 per loop iteration.
 The largest remaining costs are Turbo's FOR initializer template (186,675) and
 the procedure-call protocol (return, LOCAL binding and GOSUB, about 250,000).
-[Profile comparison](profile-comparison.csv), [raw profiles](profiles/profiles.json),
-[verification](profiles/verification.json).
+[Profile comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-fused-conditions-abs-ranges/profile-comparison.csv), [raw profiles](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-fused-conditions-abs-ranges/profiles/profiles.json),
+[verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-fused-conditions-abs-ranges/profiles/verification.json).
 
 Concordance also falls 1.2% (12,274,411 to 12,123,279 instructions). String
 operations and both floating-point workloads are unchanged, with identical
 executables. Across the collection, six SB executables are byte identical to
 the previous compiler's; eight queens, route planner and concordance change and
-each becomes smaller. [All-nine binary comparison](all-nine-binary-comparison.json).
+each becomes smaller. [All-nine binary comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-fused-conditions-abs-ranges/all-nine-binary-comparison.json).
 
 Eight queens now selects four native FOR loops (was three), seven proven
 arithmetic expressions (was three) and 23 proven array accesses (was eight).
 Route planner's proven array accesses rise from 15 to 18.
-[N-queens native diagnostics](queens-native-ir.txt), [analysis](queens-analysis.txt).
+[N-queens native diagnostics](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-fused-conditions-abs-ranges/queens-native-ir.txt), [analysis](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-fused-conditions-abs-ranges/queens-analysis.txt).
 
 ## Whole collection: correctness only
 
@@ -85,7 +85,7 @@ exact checksum for every job and passed the harness validation. Its times are
 through. In two stretches (jobs r011–r045 and r063–r071) host job time was about
 1.5 times the emulated time for both compilers. Q-emuLator's 50 Hz clock follows
 wall time, so starving the emulator lengthens measured jobs. The clean stretches
-agree with the N-queens runs above. The [raw samples](timings/suite-contended/samples.csv)
+agree with the N-queens runs above. The [raw samples](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-fused-conditions-abs-ranges/timings/suite-contended/samples.csv)
 are kept for provenance; a whole-collection timing needs a rerun on a quiet host.
 
 ## QL semantics and fallback
@@ -112,7 +112,7 @@ are kept for provenance; a whole-collection timing needs a rerun on a quiet host
 ## Full SB test suite
 
 **4,181 SB compiler tests and 248 runtime tests passed, with zero failures or
-skips** ([log](full-suite.log)). New coverage executes the AND/OR flags, integer
+skips**. New coverage executes the AND/OR flags, integer
 truth tests, Boolean failure snapshots and integer ABS on the 68000 CPU, and
 compares every HIR/native/register mode against threaded output. It also checks
 that a later failing operand keeps its QL error, ABS(-32768) gives -18, a
@@ -124,10 +124,10 @@ through recursion and mutual recursion and guarded recursive parameter ranges. T
 
 Turbo FAST captures were reused from the verified 23 November build after
 confirming identical canonical sources and Turbo inputs, and native Turbo IR
-was re-verified ([provenance](turbo-provenance.json),
-[verification](turbo-verification-all-nine.json)). Each SB executable was
+was re-verified ([provenance](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-fused-conditions-abs-ranges/turbo-provenance.json),
+[verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-fused-conditions-abs-ranges/turbo-verification-all-nine.json)). Each SB executable was
 independently rebuilt from the unmodified source with the normal CLI and
-required to be identical ([SB verification](sb-verification-all-nine.json)).
+required to be identical ([SB verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-fused-conditions-abs-ranges/sb-verification-all-nine.json)).
 The control used a separate build of HEAD `2fb7b2a`. The profiling recipe was
 rebased onto the changed `TurboCodegen.fs`; its code maps reproduce every
 executable byte for byte, and ten profiles passed independent accounting while

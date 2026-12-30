@@ -59,6 +59,9 @@ FAST and fully optimized SB, running under QDOS in Q-emuLator. It includes six
 small kernels and three larger original programs: an exhaustive eight-queens
 solver, a road-network route planner and a text concordance.
 
+`Results` holds the reports and their scripts. The raw measurements of November 2026 were taken out of the
+repository on 30 December 2026. The links to them lead to version 1.1.0 on GitHub, which still has them.
+
 The [superseded instrumented results](Results/2026-11-22/README.md) remain for
 provenance. Their source-level POKE timing writes suppressed SB's native FOR
 selection throughout each program and reduced arithmetic-proof coverage. The

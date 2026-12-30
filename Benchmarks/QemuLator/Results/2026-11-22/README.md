@@ -3,7 +3,7 @@
 Measured 22 November 2026.
 
 > **Superseded:** [Corrected external timings](../2026-11-22-external/README.md) now measure unchanged executable jobs with normal SB optimization coverage. The historical measurements below remain unchanged.
-> **Benchmark review correction:** The timer's in-source `POKE_W`/`POKE_L` result writes trigger SB's program-wide native-loop safety guard. Every timed SB build selected zero retained-counter native FOR loops. Compiling without instrumentation selects one in integer arithmetic and two in the sieve; the other seven workloads still select zero. Timer reads also reduce proven arithmetic expressions from four to one in integer arithmetic and seven to five in matrix multiplication. These are valid timings of the instrumented binaries, but the comparison is provisional for normal optimized SB output. Rerun with timing outside the compiled source before drawing definitive compiler-performance conclusions. See the [coverage audit](optimization-coverage-review.json). The measurements below have been preserved unchanged.
+> **Benchmark review correction:** The timer's in-source `POKE_W`/`POKE_L` result writes trigger SB's program-wide native-loop safety guard. Every timed SB build selected zero retained-counter native FOR loops. Compiling without instrumentation selects one in integer arithmetic and two in the sieve; the other seven workloads still select zero. Timer reads also reduce proven arithmetic expressions from four to one in integer arithmetic and seven to five in matrix multiplication. These are valid timings of the instrumented binaries, but the comparison is provisional for normal optimized SB output. Rerun with timing outside the compiled source before drawing definitive compiler-performance conclusions. See the [coverage audit](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22/optimization-coverage-review.json). The measurements below have been preserved unchanged.
 
 Nine deterministic SuperBASIC programs, including an exhaustive eight-queens solver, a 32-town route planner and a text concordance.
 
@@ -60,8 +60,8 @@ The pilot identified Turbo integer-expression division in the original floating 
 
 ## Evidence
 
-- [Raw samples](samples.csv), [summary](summary.csv), and [validation state](result-state.json).
-- [Configuration and SHA256 fingerprints](configuration.json), [native IR verification](native-verification.json), and [independent reference checks](reference-results.json).
+- [Raw samples](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22/samples.csv), [summary](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22/summary.csv), and [validation state](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22/result-state.json).
+- [Configuration and SHA256 fingerprints](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22/configuration.json), [native IR verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22/native-verification.json), and [independent reference checks](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22/reference-results.json).
 - [Programs and reproduction scripts](../../README.md).
 
 Full generated sources, Turbo compilation reports, executable files, captured IR and HIR/native allocation diagnostics are retained under `C:\Source\codex-workspace\.scratch\turbo-sb-qemulator\final`.

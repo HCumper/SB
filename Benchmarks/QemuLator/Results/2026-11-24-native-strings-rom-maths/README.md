@@ -35,7 +35,7 @@ Functional counts of executed 68000 instructions under the test harness's
 run (`b00`–`b08`). Host hook steps are excluded. These are **not** cycle
 counts or elapsed times. "Before" is a separate build of HEAD `8e3217f`. For
 the five workloads the
-[previous result profiled](../2026-11-24-fused-conditions-abs-ranges/profile-comparison.csv),
+[previous result profiled](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-fused-conditions-abs-ranges/profile-comparison.csv),
 its counts, fetch words and sizes, and the Turbo FAST ones, match that table
 exactly. The Turbo FAST executables are the same genuine captures.
 
@@ -52,8 +52,8 @@ exactly. The Turbo FAST executables are the same genuine captures.
 | concordance | 12,123,279 | 11,185,645 | −7.7% | 11,260,160 | **−0.66%** |
 
 Every job produced its exact checksum and exited normally.
-[Counts with fetch words and sizes](instruction-counts.csv),
-[raw counter output](instruction-counts.txt).
+[Counts with fetch words and sizes](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-native-strings-rom-maths/instruction-counts.csv),
+[raw counter output](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-native-strings-rom-maths/instruction-counts.txt).
 
 - **Concordance** goes from 7.7% behind Turbo FAST to 0.7% ahead. A fourth
   loop becomes native (three before), now that native loops accept EXIT and
@@ -91,7 +91,7 @@ Every job produced its exact checksum and exited normally.
 ## Tests
 
 **4,236 SB compiler tests and 248 runtime tests passed, with zero failures or
-skips** ([log](full-suite.txt)). New coverage runs proven append/LEN programs
+skips** ([log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-native-strings-rom-maths/full-suite.txt)). New coverage runs proven append/LEN programs
 (loops, nested loops, EXIT, a procedure reading a global) on the 68000 CPU and
 compares every mode against threaded output. It checks that unproven sites
 still raise the QL error natively and threaded, and that conditional DIMs, LEN

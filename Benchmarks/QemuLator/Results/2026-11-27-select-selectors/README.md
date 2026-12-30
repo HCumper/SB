@@ -8,9 +8,9 @@ parser parses 3.98 s (5.4%) faster, and its gap to Turbo FAST falls from 16.7 s 
 
 | Parser, built from 5.09 + 5.07's header | Size, bytes | Estimated cycles | Parse, s |
 |---|---:|---:|---:|
-| SB before ([26 November](../2026-11-26-parser-task-origin/sb-header)) | 139,410 | 1,030,829,016 | 73.46 |
-| SB now ([run 1](sb-header), [run 2](sb-header-2)) | 138,500 | 972,805,354 | **69.48**, 69.48 |
-| Turbo FAST ([26 November](../2026-11-26-parser-task-origin/turbo-fast-header)) | 334,146 | 798,577,044 | 56.78 |
+| SB before ([26 November](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/sb-header)) | 139,410 | 1,030,829,016 | 73.46 |
+| SB now ([run 1](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-select-selectors/sb-header), [run 2](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-select-selectors/sb-header-2)) | 138,500 | 972,805,354 | **69.48**, 69.48 |
+| Turbo FAST ([26 November](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/turbo-fast-header)) | 334,146 | 798,577,044 | 56.78 |
 
 SB's build is now 22% slower than Turbo FAST's, against 29% before. The estimated cycles
 predicted 69.33 s. Both runs made Turbo's genuine object file, as every earlier run did
@@ -33,7 +33,7 @@ GETSYM, the lexer, went from 276.7 M cycles to 226.1 M; Turbo FAST's takes 167.9
 The remaining gap, 174.2 M cycles, is almost all switching between native and threaded code
 (100.3 M, 7.0 s) and threaded dispatch (79.2 M, 5.5 s). Native `IF`, which the profile
 describes, is the next step ([done the same day](../2026-11-27-native-if/README.md)). The
-full attribution is in [comparison.txt](comparison.txt).
+full attribution is in [comparison.txt](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-select-selectors/comparison.txt).
 
 The profile's first table gave the copies 53.7 M cycles (3.7 s). It counted each
 declaration's dispatch twice: in the copies' row and again in the dispatch row. Corrected,
@@ -80,18 +80,18 @@ the previous compiler, byte for byte.
 
 ## Reproduce
 
-SB compiled the 26 November source, [`header.bas`](sb-header/header.bas) in front of
+SB compiled the 26 November source, [`header.bas`](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-select-selectors/sb-header/header.bas) in front of
 `parser509`, with `--hir-opt --native-regions --regalloc --turbo-arguments`
-([log](sb-header/compile.log)). The parser was configured with the 25 November
+([log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-select-selectors/sb-header/compile.log)). The parser was configured with the 25 November
 [`configure-parser.py`](../2026-11-25-parser-self-compile/configure-parser.py), then timed in
 Q-emuLator with
 [`prepare-self-compile.py`](../2026-11-25-parser-self-compile/prepare-self-compile.py) and
 [`Run-Self-Compile.ps1`](../2026-11-25-parser-self-compile/Run-Self-Compile.ps1).
 
 The cycles come from the parser profile's tools:
-1. Map the new build with `Profile-Parser.fsx map-sb`; the result is in [maps](maps).
+1. Map the new build with `Profile-Parser.fsx map-sb`; the result is in [maps](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-select-selectors/maps).
 2. Profile it on the bare source's snapshot with `Profile-Parser.fsx run`; the result is in
-   [mapped](mapped).
+   [mapped](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-select-selectors/mapped).
 3. Compare it with Turbo FAST's profile, copied here unchanged:
 
 ```

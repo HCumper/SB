@@ -145,30 +145,30 @@ patch records the immediate pre-hoisting source. Baseline compiler SHA256:
 `EE66E4120B02077ADF4E9B971ED055CAC1002504F855AB46695A0FC04F1D5AD2`.
 Current compiler SHA256: `12F7395A57F72A44887603AD7F47553F5537505F19CA3B6E895BD59EE32CAAF8`.
 
-Q-emuLator 3.5.1, [Original QL configuration](benchmark.QCF), 640 KiB RAM, JS and
+Q-emuLator 3.5.1, [Original QL configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/benchmark.QCF), 640 KiB RAM, JS and
 Toolkit II ROMs, graphics acceleration and sound off. The installed emulator
-loads that configuration through its command line; the [launch record](emulator-launch.json)
+loads that configuration through its command line; the [launch record](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/emulator-launch.json)
 retains the command and its fingerprint. Turbo parser 5.09 / codegen 3.27 /
 lib537, FAST, large addressing, no copied windows or line numbers, structured,
 20 KiB dataspace and 350-byte base stack. SB uses
 `--hir-opt --native-regions --regalloc`. These are emulator-configuration results,
 not calibrated original-hardware measurements.
 
-[Samples](samples.csv), [timing summary](summary.csv), [configuration](configuration.json),
-[pre-run configuration](configuration-before-run.json), [validation](result-state.json),
-[plan](plan.json), [runner](runner_bas), [suite summary](suite-summary.json),
-[full-suite log](full-suite.log), [focused log](focused.log), [benchmark log](benchmarks.log),
-[combined source patch](compiler-change.patch), [baseline patch](baseline-source.patch),
-[binary comparison](binary-comparison.json), [ordinary SB verification](sb-verification-all.json),
-[Turbo verification](native-verification-all.json), [baseline provenance](baseline-provenance.json),
-[functional comparison](execution-comparison.json), [route native IR](route-native-ir.txt),
-[matrix native IR](matrix-native-ir.txt), [six-mode results](six-mode-results.csv),
-[six-mode configuration](six-mode-configuration.json), [all-configuration comparison](suite-before-after.csv),
-[manifest](suite.json), [reference checker](Check-ReferenceChecksums.ps1),
-[independent QL references](reference-checks.json), [baseline invocation](Invoke-Baseline.fsx),
+[Samples](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/samples.csv), [timing summary](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/summary.csv), [configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/configuration.json),
+[pre-run configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/configuration-before-run.json), [validation](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/result-state.json),
+[plan](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/plan.json), [runner](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/runner_bas), [suite summary](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/suite-summary.json),
+[full-suite log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/full-suite.log), [focused log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/focused.log), [benchmark log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/benchmarks.log),
+[combined source patch](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/compiler-change.patch), [baseline patch](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/baseline-source.patch),
+[binary comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/binary-comparison.json), [ordinary SB verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/sb-verification-all.json),
+[Turbo verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/native-verification-all.json), [baseline provenance](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/baseline-provenance.json),
+[functional comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/execution-comparison.json), [route native IR](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/route-native-ir.txt),
+[matrix native IR](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/matrix-native-ir.txt), [six-mode results](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/six-mode-results.csv),
+[six-mode configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/six-mode-configuration.json), [all-configuration comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/suite-before-after.csv),
+[manifest](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/suite.json), [reference checker](Check-ReferenceChecksums.ps1),
+[independent QL references](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/reference-checks.json), [baseline invocation](Invoke-Baseline.fsx),
 [comparison build script](Build-Comparisons.ps1), [comparison execution script](Count-Comparisons.fsx).
-[Three-cache overflow check](Check-Retained-Unwind.fsx), [its output](retained-unwind.log),
-[analysis comparison](analysis-comparison.json).
+[Three-cache overflow check](Check-Retained-Unwind.fsx), [its output](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/retained-unwind.log),
+[analysis comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-invariant-arrays/analysis-comparison.json).
 
 Reusable binaries, preserved compiler and raw diagnostics remain in
 `C:\Source\codex-workspace\.scratch\turbo-invariant-arrays`; the elapsed run

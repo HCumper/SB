@@ -92,7 +92,7 @@ all 11 external-harness regression tests also passed.
 
 ## Configuration and evidence
 
-Q-emuLator 3.5.1, [Original QL speed](qemulator-speed.png), 640 KiB RAM, JS and
+Q-emuLator 3.5.1, [Original QL speed](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/qemulator-speed.png), 640 KiB RAM, JS and
 Toolkit II ROMs, graphics acceleration and sound off. Turbo parser 5.09 / codegen
 3.27 / lib537, FAST, large addressing, no copied windows or line numbers,
 structured mode, 20 KiB dataspace and 350-byte base stack. SB uses
@@ -105,15 +105,15 @@ compiler patch. Compiler SHA256:
 `336299334BDE47C889756DE97494A82B0CE796CDDB384DA9DC6261A3581D958C`.
 No commit or push was performed for this implementation.
 
-[Timing samples](samples.csv), [summary](summary.csv), [configuration](configuration.json),
-[pre-run configuration](configuration-before-run.json), [validation](result-state.json),
-[plan](plan.json), [actual runner](runner_bas), [full-suite summary](suite-summary.json),
-[suite log](full-suite.log), [compiler patch](compiler-change.patch),
-[all-nine SB verification](sb-verification-all.json), [all-nine Turbo verification](native-verification-all.json),
-[baseline provenance](baseline-provenance.json), [executable hashes](executable-fingerprints.json),
-[functional comparison](execution-comparison.json), [six-mode results](six-mode-results.csv),
-[six-mode configuration](six-mode-configuration.json), [reference checks](reference-checks.json),
-[harness tests](harness-tests.txt), [matrix native IR plan](matrix-native-ir.txt).
+[Timing samples](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/samples.csv), [summary](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/summary.csv), [configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/configuration.json),
+[pre-run configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/configuration-before-run.json), [validation](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/result-state.json),
+[plan](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/plan.json), [actual runner](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/runner_bas), [full-suite summary](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/suite-summary.json),
+[suite log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/full-suite.log), [compiler patch](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/compiler-change.patch),
+[all-nine SB verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/sb-verification-all.json), [all-nine Turbo verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/native-verification-all.json),
+[baseline provenance](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/baseline-provenance.json), [executable hashes](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/executable-fingerprints.json),
+[functional comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/execution-comparison.json), [six-mode results](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/six-mode-results.csv),
+[six-mode configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/six-mode-configuration.json), [reference checks](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/reference-checks.json),
+[harness tests](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/harness-tests.txt), [matrix native IR plan](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-22-rank-two/matrix-native-ir.txt).
 
 Full executables, compiler dumps, captured IR and generated diagnostics are in
 `C:\Source\codex-workspace\.scratch\turbo-rank-two`; the exact timing run is in

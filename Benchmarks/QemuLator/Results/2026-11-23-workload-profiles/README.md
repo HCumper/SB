@@ -172,14 +172,14 @@ These elapsed results apply to this emulator configuration and are not calibrate
 original-hardware measurements.
 
 [Reusable tools and instructions](../../../Profiling/README.md),
-[profile summaries](profiles/profiles.json), [profile configuration](profiles/configuration.json),
-[profile validation](profiles/verification.json), [reproduction comparison](reproduction.json),
-[instruction comparison](instruction-comparison.csv), [mode accounting](mode-accounting.json),
-[timing samples](samples.csv), [timing summary](summary.csv), [clock validation](result-state.json),
-[timing configuration](configuration.json), [pre-run configuration](configuration-before-run.json),
-[launch record](emulator-launch.json), [plan](plan.json), [runner](runner_bas),
-[SB verification](sb-verification.json), [Turbo verification](native-verification.json),
-[build fingerprint](sb-build.json), [source verification](source-verification.json).
+[profile summaries](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/profiles/profiles.json), [profile configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/profiles/configuration.json),
+[profile validation](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/profiles/verification.json), [reproduction comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/reproduction.json),
+[instruction comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/instruction-comparison.csv), [mode accounting](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/mode-accounting.json),
+[timing samples](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/samples.csv), [timing summary](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/summary.csv), [clock validation](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/result-state.json),
+[timing configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/configuration.json), [pre-run configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/configuration-before-run.json),
+[launch record](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/emulator-launch.json), [plan](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/plan.json), [runner](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/runner_bas),
+[SB verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/sb-verification.json), [Turbo verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/native-verification.json),
+[build fingerprint](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/sb-build.json), [source verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-workload-profiles/source-verification.json).
 
 Per-PC histograms, code maps and IR listings for all ten jobs are retained in
 the `profiles` subfolder. Original executables, raw QDOS output and initial

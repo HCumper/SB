@@ -25,7 +25,7 @@ Functional counts of executed 68000 instructions under the test harness's
 68000 emulator with the real JS ROM, on the prepared inputs of the GoldCard run.
 Host hook steps are excluded. These are **not** cycle counts or elapsed times.
 "Before" is HEAD `1251ad5`
-([previous result](../2026-11-24-terminal-stop-branches/instruction-counts.csv));
+([previous result](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-terminal-stop-branches/instruction-counts.csv));
 the Turbo FAST executables are the same genuine captures.
 
 | Benchmark | Before | After | Change | Turbo FAST | SB vs Turbo |
@@ -41,8 +41,8 @@ the Turbo FAST executables are the same genuine captures.
 | concordance | 10,986,165 | 8,040,909 | **−26.8%** | 11,260,160 | **−28.6%** |
 
 Every job produced its exact checksum and exited normally.
-[Counts with fetch words and sizes](instruction-counts.csv),
-[raw counter output](instruction-counts.txt).
+[Counts with fetch words and sizes](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-in-place-string-comparisons/instruction-counts.csv),
+[raw counter output](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-in-place-string-comparisons/instruction-counts.txt).
 
 - All three of concordance's comparison sites are rewritten: the dictionary
   scan (`dictionary$(scan_i)=token$`), the insertion sort's test
@@ -54,7 +54,7 @@ Every job produced its exact checksum and exited normally.
   `compare_string` and `qdos_compare` no longer appear in the profile, and
   `extr_string` falls from 2,483,780 to 758,940 instructions. The new records
   cost 831,448 (comparison), 739,024 (element) and 492,360 (string), including
-  the replayed checks. [Profile](concordance-profile.txt).
+  the replayed checks. [Profile](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-in-place-string-comparisons/concordance-profile.txt).
 - What remains of `extr_string` is mostly the sort's element-to-element copy
   `dictionary$(place_i+1)=dictionary$(place_i)` and single-character `CODE`
   extractions, which this change does not touch.
@@ -82,7 +82,7 @@ Every job produced its exact checksum and exited normally.
 ## Tests
 
 **4,341 SB compiler tests and 248 runtime tests passed, with zero failures or
-skips** ([log](full-suite.txt)).
+skips** ([log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-in-place-string-comparisons/full-suite.txt)).
 
 - The unit-test harness had no `UT.CSTR`, so no test could compare two
   non-empty strings in either mode. It now has one: by comparison type it
@@ -93,7 +93,7 @@ skips** ([log](full-suite.txt)).
   strings on both sides. Native output must equal threaded output in every
   HIR and register mode. The same three programs were also run under the
   **real JS ROM**, native against threaded, with identical output
-  ([ROM differential](rom-differential.txt)).
+  ([ROM differential](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-in-place-string-comparisons/rom-differential.txt)).
 - Six failure programs must give the same ERNUM and output natively and
   threaded: a negative left index, an out-of-range right index, a left range
   error that must win over an overflowing right index, a recursion that runs

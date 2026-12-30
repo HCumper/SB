@@ -14,8 +14,8 @@ within one 0.02 s tick.
 | Parser, built from 5.09 + 5.07's header | Size, bytes | Estimated cycles | Parse, s |
 |---|---:|---:|---:|
 | SB, native IF ([this afternoon](../2026-11-27-native-if/README.md)) | 135,880 | 783,628,220 | 57.29 |
-| SB, native calls ([run 1](sb-header), [run 2](sb-header-2)) | 256,790 | 679,157,144 | **50.86**, 50.84 |
-| Turbo FAST ([26 November](../2026-11-26-parser-task-origin/turbo-fast-header)) | 334,146 | 798,577,044 | 56.78 |
+| SB, native calls ([run 1](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-native-calls/sb-header), [run 2](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-native-calls/sb-header-2)) | 256,790 | 679,157,144 | **50.86**, 50.84 |
+| Turbo FAST ([26 November](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-26-parser-task-origin/turbo-fast-header)) | 334,146 | 798,577,044 | 56.78 |
 
 Both runs made Turbo's genuine object file (354,960 bytes, SHA-256 `8271D831…`). Their
 reports are the earlier report apart from the rate line, 16,285 and 15,923 statements per
@@ -51,7 +51,7 @@ again ran at fewer estimated cycles per measured second, 13.35 M against Turbo F
   takes 145.3 M cycles against 167.9 M; LITGEN, 4.9 M against 1.7 M, has the largest gap the
   other way.
 
-The full attribution is in [comparison.txt](comparison.txt).
+The full attribution is in [comparison.txt](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-native-calls/comparison.txt).
 
 ## The change
 
@@ -130,13 +130,13 @@ unchanged, and Turbo FAST's unchanged one measured 0.60–0.62 s this afternoon 
 other eight.
 
 - All 144 jobs printed their exact checksums. No sample fell behind real time: host minus
-  emulated job time was −0.002 to +0.039 s ([run A](timings/run-a/summary.csv),
-  [run B](timings/run-b/summary.csv)). Host CPU had medians of 14% and 13%.
+  emulated job time was −0.002 to +0.039 s ([run A](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-native-calls/timings/run-a/summary.csv),
+  [run B](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-native-calls/timings/run-b/summary.csv)). Host CPU had medians of 14% and 13%.
 - `Collect-Results.py --complete` accepted both runs, calibration included.
 - SB's jobs were rebuilt with the normal CLI and required identical to an ordinary build
-  ([SB verification](sb-verification.json), [build](sb-build.json)). The Turbo FAST captures
-  were re-verified ([native IR](native-verification.json),
-  [provenance](turbo-provenance.json)).
+  ([SB verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-native-calls/sb-verification.json), [build](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-native-calls/sb-build.json)). The Turbo FAST captures
+  were re-verified ([native IR](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-native-calls/native-verification.json),
+  [provenance](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-native-calls/turbo-provenance.json)).
 
 The runs used this afternoon's
 [`Prepare-Run.ps1`](../2026-11-27-native-if/Prepare-Run.ps1) and
@@ -144,17 +144,17 @@ The runs used this afternoon's
 
 ## Reproduce
 
-SB compiled the 26 November source, [`header.bas`](sb-header/header.bas) in front of
+SB compiled the 26 November source, [`header.bas`](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-native-calls/sb-header/header.bas) in front of
 `parser509`, with `--hir-opt --native-regions --regalloc --turbo-arguments`
-([log](sb-header/compile.log)). The parser was configured with the 25 November
+([log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-native-calls/sb-header/compile.log)). The parser was configured with the 25 November
 [`configure-parser.py`](../2026-11-25-parser-self-compile/configure-parser.py), then timed in
 Q-emuLator with
 [`prepare-self-compile.py`](../2026-11-25-parser-self-compile/prepare-self-compile.py) and
 [`Run-Self-Compile.ps1`](../2026-11-25-parser-self-compile/Run-Self-Compile.ps1).
 
 The cycles come from the parser profile's tools, with diagnostic copies made from the
-current sources by `prepare-parser-profiler.py`: `Profile-Parser.fsx map-sb` ([maps](maps)),
-then `Profile-Parser.fsx run` on the bare source's snapshot ([mapped](mapped)), then
+current sources by `prepare-parser-profiler.py`: `Profile-Parser.fsx map-sb` ([maps](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-native-calls/maps)),
+then `Profile-Parser.fsx run` on the bare source's snapshot ([mapped](https://github.com/HCumper/SB/tree/v1.1.0/Benchmarks/QemuLator/Results/2026-11-27-native-calls/mapped)), then
 
 ```
 python ../2026-11-27-parser-profile/compare-profiles.py ../2026-11-27-parser-profile/runs mapped maps ../../../Profiling/runtime-map.json 50.86

@@ -88,12 +88,12 @@ The current compiler SHA256 is
 `966F8917AF889C47A6DE3800151A62403B17A7245326F82F7335E4C37CF7D773`.
 Both source patches use base revision `24eb6f58457c4b8cae1d7d5bf04ee752557a805d`.
 
-[Route execution comparison](route-execution.json), [route analysis summaries](route-analysis.txt),
-[all-nine binary comparisons](binary-comparison.json), [ordinary SB verification](sb-verification.json),
-[Turbo native verification](native-verification.json), [six-mode results](six-mode-results.csv),
-[six-mode configuration](six-mode-configuration.json), [focused test log](targeted.log),
-[full-suite log](full-suite.log), [suite summary](suite-summary.json),
-[current source patch](compiler-change.patch), [baseline source patch](baseline-source.patch),
+[Route execution comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/Turbo/Results/2026-11-22-procedure-effects/route-execution.json), [route analysis summaries](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/Turbo/Results/2026-11-22-procedure-effects/route-analysis.txt),
+[all-nine binary comparisons](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/Turbo/Results/2026-11-22-procedure-effects/binary-comparison.json), [ordinary SB verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/Turbo/Results/2026-11-22-procedure-effects/sb-verification.json),
+[Turbo native verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/Turbo/Results/2026-11-22-procedure-effects/native-verification.json), [six-mode results](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/Turbo/Results/2026-11-22-procedure-effects/six-mode-results.csv),
+[six-mode configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/Turbo/Results/2026-11-22-procedure-effects/six-mode-configuration.json), [focused test log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/Turbo/Results/2026-11-22-procedure-effects/targeted.log),
+[full-suite log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/Turbo/Results/2026-11-22-procedure-effects/full-suite.log), [suite summary](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/Turbo/Results/2026-11-22-procedure-effects/suite-summary.json),
+[current source patch](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/Turbo/Results/2026-11-22-procedure-effects/compiler-change.patch), [baseline source patch](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/Turbo/Results/2026-11-22-procedure-effects/baseline-source.patch),
 [baseline invocation script](Invoke-Baseline.fsx), [route execution script](Count-Route.fsx).
 
 Reusable executables, compiler dumps, logs and the preserved baseline compiler

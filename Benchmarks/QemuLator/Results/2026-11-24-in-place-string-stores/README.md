@@ -29,7 +29,7 @@ Functional counts of executed 68000 instructions under the test harness's
 68000 emulator with the real JS ROM, on the prepared inputs of the GoldCard run.
 Host hook steps are excluded. These are **not** cycle counts or elapsed times.
 "Before" is HEAD `432fb8f`
-([previous result](../2026-11-24-in-place-string-comparisons/instruction-counts.csv));
+([previous result](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-in-place-string-comparisons/instruction-counts.csv));
 the Turbo FAST executables are the same genuine captures.
 
 | Benchmark | Before | After | Change | Turbo FAST | SB vs Turbo |
@@ -45,13 +45,13 @@ the Turbo FAST executables are the same genuine captures.
 | concordance | 8,040,909 | 7,643,493 | **−4.9%** | 11,260,160 | **−32.1%** |
 
 Every job produced its exact checksum and exited normally.
-[Counts with fetch words and sizes](instruction-counts.csv),
-[raw counter output](instruction-counts.txt).
+[Counts with fetch words and sizes](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-in-place-string-stores/instruction-counts.csv),
+[raw counter output](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-in-place-string-stores/instruction-counts.txt).
 
 - Concordance rewrites four stores and three `CODE`/`LEN` sites. `extr_string`
   and the heap-copy runtime no longer appear in its profile; the ROM's work is
   unchanged at 3,030,381 instructions. Its executable shrinks from 15,428 to
-  15,180 bytes. [Profile](concordance-profile.txt).
+  15,180 bytes. [Profile](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-in-place-string-stores/concordance-profile.txt).
 - Across the in-place work, concordance has gone from 10,986,165 to 7,643,493
   instructions (−30.4%), and from 2.4% to 32.1% ahead of Turbo FAST.
 - string_operations' `CODE(text$(1))` and `CODE(text$(64))` read in place
@@ -84,7 +84,7 @@ and IF test, roughly 10 instructions per comparison.
 ## Tests
 
 **4,361 SB compiler tests and 248 runtime tests passed, with zero failures or
-skips** ([log](full-suite.txt)).
+skips** ([log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-24-in-place-string-stores/full-suite.txt)).
 
 - Two programs run in every HIR, native and register mode against threaded
   output:

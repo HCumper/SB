@@ -129,26 +129,26 @@ Baseline compiler SHA256:
 `3E5303705A4965A6D51C3D8F10305321606F2238C3D82FA7FD510CB055777507`.
 Current compiler SHA256: `506311D79644B464281830F0176154A93FFB24CC8D336D59506676B3BFA30915`.
 
-Q-emuLator 3.5.1, [Original QL speed](qemulator-speed.png), 640 KiB RAM, JS and
+Q-emuLator 3.5.1, [Original QL speed](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/qemulator-speed.png), 640 KiB RAM, JS and
 Toolkit II ROMs, graphics acceleration and sound off. Turbo parser 5.09 / codegen
 3.27 / lib537, FAST, large addressing, no copied windows or line numbers,
 structured, 20 KiB dataspace and 350-byte base stack. SB uses
 `--hir-opt --native-regions --regalloc`. These are emulator-configuration results,
 not calibrated original-hardware measurements.
 
-[Samples](samples.csv), [timing summary](summary.csv), [configuration](configuration.json),
-[pre-run configuration](configuration-before-run.json), [validation](result-state.json),
-[plan](plan.json), [runner](runner_bas), [suite summary](suite-summary.json),
-[full-suite log](full-suite.log), [focused log](focused.log),
-[combined compiler patch](compiler-change.patch), [baseline source patch](baseline-source.patch),
-[binary comparison](binary-comparison.json), [ordinary SB verification](sb-verification-all.json),
-[Turbo native verification](native-verification-all.json), [baseline provenance](baseline-provenance.json),
-[functional comparison](execution-comparison.json), [route analysis](route-analysis.txt),
-[route native IR](route-native-ir.txt), [six-mode results](six-mode-results.csv),
-[six-mode configuration](six-mode-configuration.json), [functional manifest](suite.json),
+[Samples](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/samples.csv), [timing summary](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/summary.csv), [configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/configuration.json),
+[pre-run configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/configuration-before-run.json), [validation](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/result-state.json),
+[plan](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/plan.json), [runner](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/runner_bas), [suite summary](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/suite-summary.json),
+[full-suite log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/full-suite.log), [focused log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/focused.log),
+[combined compiler patch](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/compiler-change.patch), [baseline source patch](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/baseline-source.patch),
+[binary comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/binary-comparison.json), [ordinary SB verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/sb-verification-all.json),
+[Turbo native verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/native-verification-all.json), [baseline provenance](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/baseline-provenance.json),
+[functional comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/execution-comparison.json), [route analysis](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/route-analysis.txt),
+[route native IR](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/route-native-ir.txt), [six-mode results](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/six-mode-results.csv),
+[six-mode configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/six-mode-configuration.json), [functional manifest](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/suite.json),
 [functional reference checker](Check-ReferenceChecksums.ps1),
-[independent references](reference-checks.json), [conditional source](native_conditional_for.bas),
-[straight-line local-loop source](local_integer_for.bas),
+[independent references](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/reference-checks.json), [conditional source](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/native_conditional_for.bas),
+[straight-line local-loop source](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-native-branches/local_integer_for.bas),
 [baseline invocation](Invoke-Baseline.fsx), [comparison build script](Build-Comparisons.ps1),
 [comparison execution script](Count-Comparisons.fsx).
 

@@ -132,7 +132,7 @@ source. Baseline compiler SHA256:
 `506311D79644B464281830F0176154A93FFB24CC8D336D59506676B3BFA30915`.
 Current compiler SHA256: `846E82B26AE3692E091975525588AADAC401AD8F105D687CE9B2866361C26A47`.
 
-Q-emuLator 3.5.1, [Original QL configuration](benchmark.QCF), 640 KiB RAM, JS and
+Q-emuLator 3.5.1, [Original QL configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/benchmark.QCF), 640 KiB RAM, JS and
 Toolkit II ROMs, graphics acceleration and sound off. Turbo parser 5.09 / codegen
 3.27 / lib537, FAST, large addressing, no copied windows or line numbers,
 structured, 20 KiB dataspace and 350-byte base stack. SB uses
@@ -140,21 +140,21 @@ structured, 20 KiB dataspace and 350-byte base stack. SB uses
 not calibrated original-hardware measurements.
 The installed emulator loaded this configuration through its command line;
 the process command line and configuration fingerprint are archived in the
-[launch record](emulator-launch.json).
+[launch record](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/emulator-launch.json).
 
-[Samples](samples.csv), [timing summary](summary.csv), [configuration](configuration.json),
-[pre-run configuration](configuration-before-run.json), [validation](result-state.json),
-[plan](plan.json), [runner](runner_bas), [suite summary](suite-summary.json),
-[full-suite log](full-suite.log), [focused log](focused.log),
-[benchmark run log](benchmarks.log),
-[combined source patch](compiler-change.patch), [baseline source patch](baseline-source.patch),
-[binary comparison](binary-comparison.json), [ordinary SB verification](sb-verification-all.json),
-[Turbo native verification](native-verification-all.json), [baseline provenance](baseline-provenance.json),
-[functional comparison](execution-comparison.json), [queens analysis](queens-analysis.txt),
-[queens native IR](queens-native-ir.txt), [six-mode results](six-mode-results.csv),
-[six-mode configuration](six-mode-configuration.json), [functional manifest](suite.json),
-[reference checker](Check-ReferenceChecksums.ps1), [independent QL references](reference-checks.json),
-[scoped benchmark source](scoped_integer_for.bas),
+[Samples](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/samples.csv), [timing summary](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/summary.csv), [configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/configuration.json),
+[pre-run configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/configuration-before-run.json), [validation](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/result-state.json),
+[plan](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/plan.json), [runner](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/runner_bas), [suite summary](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/suite-summary.json),
+[full-suite log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/full-suite.log), [focused log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/focused.log),
+[benchmark run log](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/benchmarks.log),
+[combined source patch](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/compiler-change.patch), [baseline source patch](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/baseline-source.patch),
+[binary comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/binary-comparison.json), [ordinary SB verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/sb-verification-all.json),
+[Turbo native verification](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/native-verification-all.json), [baseline provenance](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/baseline-provenance.json),
+[functional comparison](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/execution-comparison.json), [queens analysis](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/queens-analysis.txt),
+[queens native IR](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/queens-native-ir.txt), [six-mode results](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/six-mode-results.csv),
+[six-mode configuration](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/six-mode-configuration.json), [functional manifest](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/suite.json),
+[reference checker](Check-ReferenceChecksums.ps1), [independent QL references](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/reference-checks.json),
+[scoped benchmark source](https://github.com/HCumper/SB/blob/v1.1.0/Benchmarks/QemuLator/Results/2026-11-23-scoped-eligibility/scoped_integer_for.bas),
 [baseline invocation](Invoke-Baseline.fsx), [comparison build script](Build-Comparisons.ps1),
 [comparison execution script](Count-Comparisons.fsx).
 
