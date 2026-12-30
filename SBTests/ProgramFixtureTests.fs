@@ -253,7 +253,8 @@ let ``golfer fixture semantic analysis records declarations references and calls
     Assert.That(analyzed.SymTab[globalScope].Symbols.ContainsKey(normalizeIdentifier "ang"), Is.True)
     Assert.That(analyzed.SymTab[globalScope].Symbols.ContainsKey(normalizeIdentifier "score"), Is.True)
 
-    Assert.That(analyzed.SymTab["pow"].Symbols.ContainsKey(normalizeIdentifier "p"), Is.True)
+    Assert.That(analyzed.SymTab["pow"].Symbols.ContainsKey(normalizeIdentifier "p"), Is.False)
+    Assert.That(analyzed.SymTab[globalScope].Symbols.ContainsKey(normalizeIdentifier "p"), Is.True)
 
     let atCall =
         analyzed.Facts
@@ -267,11 +268,12 @@ let ``golfer fixture semantic analysis records declarations references and calls
             fact.Name = "INPUT"
             && fact.Kind = CallSite)
 
+    // pow loops on p without LOCal, so that on the QL p is the global variable.
     let pDeclaration =
         analyzed.Facts
         |> List.tryFind (fun fact ->
             fact.Name = "p"
-            && fact.Scope = "pow"
+            && fact.Scope = globalScope
             && fact.Kind = DeclarationSite
             && fact.Category = Some SymbolCategory.Variable)
 

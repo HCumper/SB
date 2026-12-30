@@ -3522,3 +3522,175 @@ old0
 81
 error -15
 old0
+
+=== FOR in a routine uses its caller's LOCal, parameter or the global variable
+100 two:three 7:four
+110 PRINT "main ";w
+120 GO TO 999
+200 DEFine PROCedure two
+210 LOCal w
+220 w=7:loops:PRINT "two ";w
+230 END DEFine
+240 DEFine PROCedure three(w)
+250 loops:PRINT "three ";w
+260 END DEFine
+270 DEFine PROCedure four
+280 loops:PRINT "four ";w
+290 END DEFine
+300 DEFine PROCedure loops
+310 FOR w=1 TO 2:PRINT "u";w
+320 END DEFine
+999 REMark
+--- prints
+u1
+u2
+two 2
+u1
+u2
+three 2
+u1
+u2
+four 2
+main 2
+
+=== a routine's FOR variable that the main program never names
+100 showit 0:loopa:showit 1:between:showit 1
+110 GO TO 999
+200 DEFine PROCedure loopa
+210 FOR w=1 TO 3:PRINT "l";w
+220 END DEFine
+230 DEFine PROCedure showit(set)
+240 IF set:PRINT "show ";w
+250 END DEFine
+260 DEFine PROCedure between
+270 LOCal w
+280 w=50:loopa:showit 1
+290 END DEFine
+999 REMark
+--- prints
+l1
+l2
+l3
+show 3
+l1
+l2
+l3
+show 3
+show 3
+
+=== recursion shares a routine's FOR variable
+100 rec 2
+110 PRINT "sum ";add(3)
+120 GO TO 999
+200 DEFine PROCedure rec(d)
+210 FOR z=1 TO 2
+220 PRINT "r";d;" ";z
+230 IF d>1:rec d-1
+240 END FOR z
+250 END DEFine
+260 DEFine FuNction add(n)
+270 LOCal t,k
+280 t=0
+290 FOR k=1 TO n
+300 t=t+k:IF n>1:t=t+add(n-1)
+310 END FOR k
+320 RETurn t
+330 END DEFine
+999 REMark
+--- prints
+r2 1
+r1 1
+r1 2
+sum 21
+
+=== routines before the main program that loop on its variables
+100 DEFine PROCedure loopa
+110 FOR w=1 TO 3:PRINT "l";w
+120 END DEFine
+130 DEFine FuNction last(n)
+140 FOR v=n TO 1 STEP -1
+150 IF v=2:EXIT v
+160 END FOR v
+170 RETurn v*10
+180 END DEFine
+190 w=9:v=8
+200 loopa
+210 PRINT "main ";w
+220 PRINT last(5);" ";v
+230 PRINT v+last(5)
+--- prints
+l1
+l2
+l3
+main 3
+20 2
+22
+
+=== a routine's lists, NEXT and nested loops on shared variables
+100 lists:PRINT "after ";p;" ";q
+110 outer
+120 GO TO 999
+200 DEFine PROCedure lists
+210 FOR p=1,5,7 TO 8
+220 FOR q=p TO p+1
+230 IF q=6:NEXT q
+240 PRINT p;" ";q
+250 END FOR q
+260 END FOR p
+270 END DEFine
+280 DEFine PROCedure outer
+290 LOCal p,q
+300 FOR p=1 TO 2
+310 q=p*10:inner (q)
+320 PRINT "o";p;" ";q
+330 END FOR p
+340 END DEFine
+350 DEFine PROCedure inner(m)
+360 FOR q=m TO m+1:PRINT "i";q
+370 END DEFine
+999 REMark
+--- prints
+1 1
+1 2
+5 5
+5 6
+7 7
+7 8
+8 8
+8 9
+after 8 9
+i10
+i11
+o1 11
+i20
+i21
+o2 21
+
+=== a loop variable read by a routine that the loop calls
+100 run_it:run_it
+110 GO TO 999
+200 DEFine PROCedure run_it
+210 LOCal t
+220 t=0
+230 FOR s=.5 TO 2 STEP .5
+240 tell:t=t+s
+250 END FOR s
+260 PRINT "t ";t:tell
+270 END DEFine
+280 DEFine PROCedure tell
+290 PRINT "s ";s
+300 END DEFine
+999 REMark
+--- prints
+s .5
+s 1
+s 1.5
+s 2
+t 5
+s 2
+s .5
+s 1
+s 1.5
+s 2
+t 5
+s 2

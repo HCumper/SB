@@ -244,14 +244,6 @@ let declareParameter mode scopeName name position state =
     |> declareSymbol mode scopeName (createParameterSymbol name position (inferredVariableType state scopeName name))
     |> recordFact DeclarationSite (Some SymbolCategory.Parameter) name scopeName position (Some (inferredVariableType state scopeName name)) None
 
-let ensureVariableDeclaredInScope mode scopeName name position state =
-    match tryResolveDeclaredSymbol scopeName name state.SymTab with
-    | Some _ -> state
-    | None ->
-        match BuiltIns.tryFind name with
-        | Some _ when not (canImplicitlyShadowBuiltIn name) -> state
-        | _ -> declareVariable mode scopeName name position state
-
 let ensureWritableDeclared mode scopeName name position state =
     match tryResolveDeclaredSymbol scopeName name state.SymTab with
     | Some _ -> state

@@ -395,7 +395,9 @@ and collectDeclarations (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
                 do! collectDeclarationWritableList mode (args |> List.map withoutArgumentSeparator)
 
         | ForStmt(pos, name, _, _, _, _, _, body, _) ->
-            let nextState = ensureVariableDeclaredInScope mode currentState.CurrentScope name pos currentState
+            // As with an assignment, a routine's FOR uses the variable that the name means on the QL, its caller's or
+            // the global one, unless the routine has made it its own.
+            let nextState = ensureWritableDeclared mode currentState.CurrentScope name pos currentState
             do! State.put nextState
             do! collectDeclarationBlock mode body
 

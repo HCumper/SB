@@ -68,6 +68,10 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
 - A variable belongs to the last `FOR` loop that it was in, as on the QL. So a loop ends early when it
   calls a procedure that runs a `FOR` on the same variable to its end. Make the variable `LOCal` in the
   procedure to keep them apart.
+- `FOR` in a routine uses the variable that its name means there, as an assignment does and as on the QL: the
+  routine's own if it is `LOCal` or a parameter, otherwise that of a routine that called it, otherwise the global
+  one. So other routines see the loop's value afterwards, and a routine that calls itself inside the loop shares
+  the variable with the inner call unless it is `LOCal`.
 - `SELect` can test on its own line: `SELect ON j=0,8,32 : PRINT "hit"`, or `SELect ON j :
   =1 : a : =8 : b`. Several `=` clauses may share a line; the lines after it belong to the last.
 - A routine can be defined on one line: `DEFine PROCedure p(x) : PRINT x : END DEFine`. It
