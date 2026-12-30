@@ -94,8 +94,6 @@ type ManagedBuiltInBridge =
         let normalized = name.Trim().ToUpperInvariant()
         let runtimeArgs =
             match normalized, args with
-            | "RND", [| :? (int * int) as range |] ->
-                [ RuntimeValues.ofInt (fst range); RuntimeValues.ofInt (snd range) ]
             | "INSTR", [| haystack; needle |] ->
                 [ ManagedBuiltInBridge.ToRuntimeValue needle; ManagedBuiltInBridge.ToRuntimeValue haystack ]
             | _ ->
@@ -141,15 +139,9 @@ type ManagedBuiltInBridge =
 
     static member FormatPrintLine(values: obj array) = ManagedBuiltInBridge.FormatPrintLine(values, 0)
 
-    static member SplitInputLine(line: string) =
-        BuiltInStatements.splitInputLine (Some line) |> List.toArray
-
     static member ParseInputValue(targetType: string, raw: string) : obj =
         let inputType =
             match targetType with
-            | null
-            | ""
-            | "int" -> InputInt
             | "float" -> InputFloat
             | "string" -> InputString
             | _ -> InputInt
@@ -442,27 +434,6 @@ type ManagedBuiltInBridge =
         if values.Length > 0 then
             setHeading.Invoke(channelId, values[0])
 
-    static member ExecuteGeneratedOpen
-        (
-            name: string,
-            channelId: int,
-            args: obj array,
-            closeChannel: Action<int>,
-            openReader: Action<int, string>,
-            openAppender: Action<int, string>,
-            openWriter: Action<int, string>
-        ) =
-        if args.Length > 0 then
-            let path = ManagedBuiltInBridge.ToRuntimeValue(args[0]) |> RuntimeValues.toText
-            closeChannel.Invoke(channelId)
-            match name.Trim().ToUpperInvariant() with
-            | "OPEN_IN" -> openReader.Invoke(channelId, path)
-            | "APPEND" -> openAppender.Invoke(channelId, path)
-            | _ -> openWriter.Invoke(channelId, path)
-
-    static member ExecuteGeneratedClose(channelId: int, closeChannel: Action<int>) =
-        closeChannel.Invoke(channelId)
-
     static member ExecuteGeneratedDelete(args: obj array, deleteFile: Action<string>) =
         if args.Length > 0 then
             let path = ManagedBuiltInBridge.ToRuntimeValue(args[0]) |> RuntimeValues.toText
@@ -479,20 +450,6 @@ type ManagedBuiltInBridge =
             let sourcePath = ManagedBuiltInBridge.ToRuntimeValue(args[0]) |> RuntimeValues.toText
             let targetPath = ManagedBuiltInBridge.ToRuntimeValue(args[1]) |> RuntimeValues.toText
             moveFile.Invoke(sourcePath, targetPath)
-
-    static member ExecuteGeneratedTruncate(truncateChannel: Action) =
-        truncateChannel.Invoke()
-
-    static member ExecuteGeneratedSetPosition
-        (
-            args: obj array,
-            setPosition: Action<int>,
-            discardBufferedData: Action
-        ) =
-        if args.Length > 0 then
-            let position = ManagedBuiltInBridge.ToRuntimeValue(args[0]) |> RuntimeValues.toInt
-            setPosition.Invoke(position)
-            discardBufferedData.Invoke()
 
     static member ExecuteGeneratedSetChannel
         (

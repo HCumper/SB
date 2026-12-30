@@ -10,6 +10,7 @@
     <Compile Include="..\SB.AvaloniaHost\QlBitmapFont.fs" Link="QlBitmapFont.fs" />
     <Compile Include="QlFont.fs" />
     <Compile Include="RuntimeErrors.fs" />
+    <Compile Include="QlFloat.fs" />
     <Compile Include="RuntimeValues.fs" />
     <Compile Include="HostTypes.fs" />
     <Compile Include="QlRandom.fs" />

@@ -57,7 +57,7 @@ let ``generateCFromHir coerces numeric assignment into string target`` () =
 
     let generated = generateCFromHir "string_coercion_program" program
 
-    Assert.That(generated, Does.Contain("store_string(&v0_VALUE_, coerce_assignment_value(TYPE_STRING, make_int(3)));"))
+    Assert.That(generated, Does.Contain("store_string(&v0_VALUE_, make_int(3));"))
 
 [<Test>]
 let ``generateCFromHir emits globals routines labels and loop jumps`` () =
@@ -98,21 +98,23 @@ let ``generateCFromHir emits globals routines labels and loop jumps`` () =
     Assert.That(generated, Does.Contain("#include \"sbruntime_c.h\""))
     Assert.That(generated, Does.Contain("static Cell v0_X;"))
     Assert.That(generated, Does.Contain("static Value r1_PROC(ParamBinding v2_P_arg);"))
-    Assert.That(generated, Does.Contain("DataValue sb_data[] = { { TYPE_INT, 2, 2, NULL, NULL }, { TYPE_STRING, 0, 0.0, \"HELLO\", NULL } };"))
+    Assert.That(generated, Does.Contain("DataValue sb_data[] = { { TYPE_INT, 2, 2, NULL, NULL, 0 }, { TYPE_STRING, 0, 0.0, \"HELLO\", NULL, 5 } };"))
     Assert.That(generated, Does.Contain("int main(void);"))
     Assert.That(generated, Does.Contain("line_10: ;"))
     Assert.That(generated, Does.Contain("goto loop_0_next;"))
     Assert.That(generated, Does.Contain("loop_1_exit: ;"))
-    Assert.That(generated, Does.Contain("execute_input(make_null(), 1, make_string(\"How many?\"));"))
-    Assert.That(generated, Does.Contain("v0_X = make_cell(make_null());"))
+    Assert.That(generated, Does.Contain("execute_input(make_null(), 1, 1, make_string(\"How many?\"));"))
+    Assert.That(generated, Does.Contain("v0_X = make_cell(make_int(0));"))
     Assert.That(generated, Does.Contain("register_global(\"X\", &v0_X);"))
     Assert.That(generated, Does.Contain("(v2_P)->value"))
     Assert.That(generated, Does.Contain("(&v0_X)->value = read_data_value(TYPE_INT);"))
-    Assert.That(generated, Does.Contain("restore_to_line(as_int(make_int(20)));"))
-    Assert.That(generated, Does.Contain("case 2: goto line_20;"))
+    Assert.That(generated, Does.Contain("restore_to_line(as_integer(make_int(20)));"))
+    Assert.That(generated, Does.Match("case 1:\\s+goto line_10;"))
+    // There is no line 20 or later here, so the program ends.
+    Assert.That(generated, Does.Match("case 2:\\s+exit\\(0\\);"))
     Assert.That(generated, Does.Contain("sb_runtime_init();"))
-    Assert.That(generated, Does.Contain("int __gosub_stack[1];"))
-    Assert.That(generated, Does.Contain("__gosub_stack[__gosub_top++] = 0;"))
+    Assert.That(generated, Does.Contain("static GosubStack __gosub;"))
+    Assert.That(generated, Does.Contain("sb_push_gosub(&__gosub, 0); goto line_10;"))
     Assert.That(generated, Does.Contain("__gosub_return_0: ;"))
     Assert.That(generated, Does.Not.Contain("_P_(("))
     Assert.That(generated, Does.Not.Contain("for (int "))
@@ -147,11 +149,11 @@ let ``generateCFromHir emits arrays routine calls and builtin function calls`` (
 
     let generated = generateCFromHir "expr_program" program
 
-    Assert.That(generated, Does.Contain("v1_A = make_cell(make_array());"))
-    Assert.That(generated, Does.Contain("set_array_value(&v1_A, coerce_assignment_value(TYPE_INT, r2_DOUBLEIT()), 1, make_int(1));"))
+    Assert.That(generated, Does.Contain("v1_A = make_cell(make_array(TYPE_INT));"))
+    Assert.That(generated, Does.Contain("set_array_value(&v1_A, r2_DOUBLEIT(), 1, make_int(1));"))
     Assert.That(generated, Does.Contain("(&v0_TOTAL)->value = coerce_assignment_value(TYPE_INT, invoke_builtin_function(\"ABS\", 1, negate_value(make_int(4))));"))
     Assert.That(generated, Does.Contain("get_array_value(&v1_A, 1, make_int(1))"))
-    Assert.That(generated, Does.Not.Contain("line_"))
+    Assert.That(generated, Does.Not.Match("line_[0-9]"))
     Assert.That(generated, Does.Not.Contain("goto line_"))
     Assert.That(generated, Does.Not.Contain("_P_(("))
 
@@ -207,8 +209,8 @@ let ``generateCFromHir registers declared array dimensions for dimn support`` ()
 
     let generated = generateCFromHir "dimn_program" program
 
-    Assert.That(generated, Does.Contain("register_array_dimensions(&v0_A, 0, 2, 10, 17);"))
-    Assert.That(generated, Does.Contain("invoke_builtin_function(\"DIMN\", 2, (&v0_A)->value, make_int(2))"))
+    Assert.That(generated, Does.Contain("register_array_dimensions(&v0_A, TYPE_INT, 2, 10, 17);"))
+    Assert.That(generated, Does.Contain("get_dimension(&v0_A, as_int(make_int(2)))"))
 
 [<Test>]
 let ``generateCFromHir includes expanded runtime support for memory channels and built-ins`` () =
@@ -256,8 +258,8 @@ let ``generateCFromHir emits string character reads and writes`` () =
 
     Assert.That(generated, Does.Contain("set_string_char_value(&v0_TEXT_, as_int(make_int(2)), make_string(\"Z\"));"))
     Assert.That(generated, Does.Contain("store_string(&v1_CH_, get_string_char_value(&v0_TEXT_, as_int(make_int(2))));"))
-    Assert.That(generated, Does.Contain("set_string_char_value(&v0_TEXT_, as_int(make_int(1)), read_input_value(0, TYPE_STRING));"))
-    Assert.That(generated, Does.Contain("set_string_char_value(&v0_TEXT_, as_int(make_int(1)), read_data_value(TYPE_STRING));"))
+    Assert.That(generated, Does.Contain("set_string_char_value(&v0_TEXT_, as_int(make_int(1)), read_input_value(TYPE_STRING));"))
+    Assert.That(generated, Does.Contain("set_string_char_value(&v0_TEXT_, as_int(make_int(1)), read_data_value(TYPE_NULL));"))
 
 [<Test>]
 let ``generateCFromHir emits dynamic scope lookups and by reference parameter bindings`` () =
@@ -292,9 +294,9 @@ let ``generateCFromHir emits dynamic scope lookups and by reference parameter bi
     Assert.That(generated, Does.Contain("register_global(\"TOTAL\", &v0_TOTAL);"))
     Assert.That(generated, Does.Contain("push_dynamic_frame(__frame_bindings, 1);"))
     Assert.That(generated, Does.Contain("__frame_bindings[0].cell = v2_P;"))
-    Assert.That(generated, Does.Contain("(lookup_dynamic_cell(\"TOTAL\"))->value = coerce_assignment_value(TYPE_INT, add_value((lookup_dynamic_cell(\"TOTAL\"))->value, make_int(1)));"))
+    Assert.That(generated, Does.Contain("store_value(lookup_dynamic_cell(\"TOTAL\"), add_value((lookup_dynamic_cell(\"TOTAL\"))->value, make_int(1)));"))
     Assert.That(generated, Does.Contain("r1_BUMP(make_ref_arg(&v0_TOTAL));"))
-    Assert.That(generated, Does.Contain("r1_BUMP(make_value_arg(make_int(5)))"))
+    Assert.That(generated, Does.Contain("r1_BUMP(make_value_arg(make_float(5)))"))
 
 [<Test>]
 let ``generateCFromHir emits sequence for dispatch`` () =
@@ -311,10 +313,18 @@ let ``generateCFromHir emits sequence for dispatch`` () =
 
     let generated = generateCFromHir "sequence_loop_program" program
 
-    Assert.That(generated, Does.Contain("Value loop_0_values[] = { make_int(1), make_int(2), make_int(5), make_int(6), make_int(1), make_int(9) };"))
-    Assert.That(generated, Does.Contain("static const int loop_0_widths[] = { 1, 1, 3, 1 };"))
-    Assert.That(generated, Does.Contain("ForLoop loop_0 = make_for_loop(&v0_COUNTER, 0, loop_0_values, loop_0_widths, 4);"))
-    Assert.That(generated, Does.Contain("while (next_for_pass(&loop_0))"))
+    // The loop's state is outside its block, which GO SUB and GO TO can leave and come back to.
+    Assert.That(generated, Does.Contain("static ForLoop loop_0;"))
+    Assert.That(generated, Does.Contain("loop_0 = new_for_loop(&v0_COUNTER, 0, 0, 4, 0);"))
+    Assert.That(generated, Does.Contain("if (!next_in_for_range(&loop_0)) switch (loop_0.item)"))
+    // Each value is worked out when the loop comes to it.
+    Assert.That(generated, Does.Contain("case 1: take_for_value(&loop_0, make_int(2)); break;"))
+    Assert.That(generated, Does.Contain("case 2: start_for_range(&loop_0, make_int(5));"))
+    // After the last pass the program goes on behind the NEXT that ended it.
+    Assert.That(generated, Does.Contain("loop_0.ended_by = 1;"))
+    Assert.That(generated, Does.Contain("default: switch (take_for_next(&loop_0))"))
+    Assert.That(generated, Does.Contain("case 1: goto loop_0_after_1;"))
+    Assert.That(generated, Does.Contain("goto loop_0_exit;"))
     Assert.That(generated, Does.Not.Contain("Sequence FOR loops are not supported by the generated C backend yet."))
 
 [<Test>]
@@ -335,14 +345,14 @@ let ``generateCFromHir emits when error handler dispatch when needed`` () =
 
     let generated = generateCFromHir "when_error_program" program
 
-    Assert.That(generated, Does.Contain("int __active_when_error = -1;"))
-    Assert.That(generated, Does.Contain("jmp_buf __err_jmp;"))
-    Assert.That(generated, Does.Contain("sb_push_error_frame(&__err_jmp);"))
-    Assert.That(generated, Does.Contain("goto __when_error_dispatch;"))
+    Assert.That(generated, Does.Contain("sb_set_when_error(0, 0, NULL);"))
+    Assert.That(generated, Does.Contain("static int run_main(int __clause)"))
+    Assert.That(generated, Does.Contain("sb_push_error_frame(&__err_jmp, 1);"))
+    Assert.That(generated, Does.Contain("__action = sb_handle_error(run_clause, __stmt, sb_statements[__stmt].line, NULL);"))
+    Assert.That(generated, Does.Contain("case 0: return run_main(clause);"))
     Assert.That(generated, Does.Contain("__when_error_0: ;"))
-    Assert.That(generated, Does.Contain("__error_action = 2;"))
-    Assert.That(generated, Does.Contain("goto __when_error_resume;"))
-    Assert.That(generated, Does.Contain("switch (__active_when_error)"))
+    Assert.That(generated, Does.Contain("__action = 2;"))
+    Assert.That(generated, Does.Contain("goto __clause_done;"))
 
 [<Test>]
 let ``generateCFromHir emits dynamic goto and gosub line dispatch`` () =
@@ -364,7 +374,7 @@ let ``generateCFromHir emits dynamic goto and gosub line dispatch`` () =
 
     let generated = generateCFromHir "dynamic_line_program" program
 
-    Assert.That(generated, Does.Contain("switch (as_int((&v0_TARGET)->value))"))
+    Assert.That(generated, Does.Contain("int line = sb_find_line(as_integer((&v0_TARGET)->value));"))
     Assert.That(generated, Does.Contain("case 10: goto line_10;"))
     Assert.That(generated, Does.Contain("case 20: goto line_20;"))
     Assert.That(generated, Does.Contain("sb_raise_error(-21, \"ERR_BL\", \"Bad line of Basic\");"))
@@ -393,5 +403,5 @@ let ``generateCFromHir emits dynamic on goto and on gosub target dispatch`` () =
     let generated = generateCFromHir "dynamic_on_line_program" program
 
     Assert.That(generated, Does.Contain("case 1:"))
-    Assert.That(generated, Does.Contain("switch (as_int((&v1_TARGET)->value))"))
+    Assert.That(generated, Does.Contain("int line = sb_find_line(as_integer((&v1_TARGET)->value));"))
     Assert.That(generated, Does.Not.Contain("Dynamic GOSUB is not supported by the generated C backend yet."))

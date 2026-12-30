@@ -67,7 +67,7 @@ let ``interpreter print backslash separator starts a new line and single quoted 
 
     let output = runProgram ast
 
-    Assert.That(String.concat "|" output, Is.EqualTo("The object|continues"))
+    Assert.That(String.concat "|" output, Is.EqualTo("The object\ncontinues"))
 
 [<Test>]
 let ``interpreter calls user functions`` () =
@@ -205,7 +205,7 @@ let ``interpreter date string built ins support zero argument forms`` () =
     let hir = lowerProgram ast
     let output = runHirProgramWithOptions options hir
 
-    Assert.That(String.concat "|" output, Is.EqualTo("2024 Jan 02 03:04:05Tuesday"))
+    Assert.That(String.concat "|" output, Is.EqualTo("2024 Jan 02 03:04:05Tue"))
 
 [<Test>]
 let ``interpreter rnd supports deterministic float integer and range forms`` () =
@@ -326,12 +326,12 @@ let ``runtime trig inverse and angle conversion functions return expected values
     let cotQuarterPi = evaluateOne "COT" (Math.PI / 4.0)
     let rad180 = evaluateOne "RAD" 180.0
 
-    Assert.That(asinHalf, Is.EqualTo(Math.PI / 6.0).Within(1e-12))
-    Assert.That(acosHalf, Is.EqualTo(Math.PI / 3.0).Within(1e-12))
-    Assert.That(atanOne, Is.EqualTo(Math.PI / 4.0).Within(1e-12))
-    Assert.That(acotOne, Is.EqualTo(Math.PI / 4.0).Within(1e-12))
-    Assert.That(cotQuarterPi, Is.EqualTo(1.0).Within(1e-12))
-    Assert.That(rad180, Is.EqualTo(Math.PI).Within(1e-12))
+    Assert.That(asinHalf, Is.EqualTo(Math.PI / 6.0).Within(1e-8))
+    Assert.That(acosHalf, Is.EqualTo(Math.PI / 3.0).Within(1e-8))
+    Assert.That(atanOne, Is.EqualTo(Math.PI / 4.0).Within(1e-8))
+    Assert.That(acotOne, Is.EqualTo(Math.PI / 4.0).Within(1e-8))
+    Assert.That(cotQuarterPi, Is.EqualTo(1.0).Within(1e-8))
+    Assert.That(rad180, Is.EqualTo(Math.PI).Within(1e-8))
 
 [<Test>]
 let ``interpreter remaining math functions handle simple numeric cases`` () =
@@ -380,7 +380,7 @@ let ``runtime remaining math functions return expected values`` () =
     Assert.That(sgnNegative, Is.EqualTo(-1.0).Within(1e-12))
     Assert.That(sgnZero, Is.EqualTo(0.0).Within(1e-12))
     Assert.That(sgnPositive, Is.EqualTo(1.0).Within(1e-12))
-    Assert.That(piValue, Is.EqualTo(Math.PI).Within(1e-12))
+    Assert.That(piValue, Is.EqualTo(Math.PI).Within(1e-9))
 
 [<Test>]
 let ``interpreter date string family and character functions work`` () =
@@ -414,7 +414,7 @@ let ``interpreter date string family and character functions work`` () =
     let hir = lowerProgram ast
     let output = runHirProgramWithOptions options hir
 
-    Assert.That(String.concat "|" output, Is.EqualTo("1.988161E9A65662024 Jan 02 03:04:05Tuesday0"))
+    Assert.That(String.concat "|" output, Is.EqualTo("1.988161E9A65662024 Jan 02 03:04:05Tue0"))
 
 [<Test>]
 let ``runtime date and eof built ins return expected values`` () =
@@ -441,7 +441,7 @@ let ``runtime date and eof built ins return expected values`` () =
     expectInt "CODE" [ RuntimeValues.ofString "BC" ] (fun _ -> false) 66
     expectText "CHR$" [ RuntimeValues.ofInt 65 ] (fun _ -> false) "A"
     expectText "DATE$" [ RuntimeValues.ofInt 1988161445 ] (fun _ -> false) "2024 Jan 02 03:04:05"
-    expectText "DAY$" [ RuntimeValues.ofInt 1988161445 ] (fun _ -> false) "Tuesday"
+    expectText "DAY$" [ RuntimeValues.ofInt 1988161445 ] (fun _ -> false) "Tue"
     expectInt "EOF" [ RuntimeValues.ofInt 5 ] (fun channel -> channel = 5) 1
     expectInt "EOF" [ RuntimeValues.ofInt 6 ] (fun channel -> channel = 5) 0
 
@@ -497,10 +497,13 @@ let ``interpreter getenv maps ql environment aliases to host values`` () =
               Line(pos, Some 40, [ ProcedureCall(pos, "PRINT", [ id "a$"; id "b$"; id "c$" ]) ]) ])
 
     let outputs = ResizeArray<string>()
+    // HOME, which Git Bash sets, comes before USERPROFILE.
+    let previousHome = Environment.GetEnvironmentVariable("HOME")
     let previousUserProfile = Environment.GetEnvironmentVariable("USERPROFILE")
     let previousTemp = Environment.GetEnvironmentVariable("TEMP")
 
     try
+        Environment.SetEnvironmentVariable("HOME", null)
         Environment.SetEnvironmentVariable("USERPROFILE", @"C:\MappedHome")
         Environment.SetEnvironmentVariable("TEMP", @"C:\MappedTemp")
 
@@ -522,6 +525,7 @@ let ``interpreter getenv maps ql environment aliases to host values`` () =
 
         Assert.That(String.concat "|" output, Is.EqualTo($@"C:\MappedHomeC:\MappedTemp{Environment.CurrentDirectory}"))
     finally
+        Environment.SetEnvironmentVariable("HOME", previousHome)
         Environment.SetEnvironmentVariable("USERPROFILE", previousUserProfile)
         Environment.SetEnvironmentVariable("TEMP", previousTemp)
 
@@ -558,7 +562,7 @@ let ``runtime getenv len inkey and keyrow built ins return expected values`` () 
     | other -> Assert.Fail($"Expected KEYROW to return int, got %A{other}")
 
 [<Test>]
-let ``runtime inkey family returns zero and null character when no key is available`` () =
+let ``runtime inkey family returns zero and an empty string when no key is available`` () =
     let evaluate name args =
         BuiltInFunctions.evaluate
             name
@@ -578,7 +582,7 @@ let ``runtime inkey family returns zero and null character when no key is availa
     | other -> Assert.Fail($"Expected INKEY to return int, got %A{other}")
 
     match evaluate "INKEY$" [] with
-    | Result.Ok(Text text) -> Assert.That(text, Is.EqualTo(string (char 0)))
+    | Result.Ok(Text text) -> Assert.That(text, Is.Empty)
     | other -> Assert.Fail($"Expected INKEY$ to return text, got %A{other}")
 
 [<Test>]
@@ -631,7 +635,8 @@ let ``interpreter slices string array elements in both SuperBASIC forms`` () =
 
     let output = runProgram ast
 
-    Assert.That(String.concat "|" output, Is.EqualTo("ell|He|llo"))
+    // The last slice goes to the end of the room that DIM made, which is spaces.
+    Assert.That(String.concat "|" output, Is.EqualTo("ell|He|llo     "))
 
 [<Test>]
 let ``interpreter prints the pling and TO separators`` () =
@@ -742,7 +747,7 @@ let ``interpreter sdate adjusts date family and time built ins`` () =
     let hir = lowerProgram ast
     let output = runHirProgramWithOptions options hir
 
-    Assert.That(String.concat "|" output, Is.EqualTo("1.988161E92024 Jan 02 03:04:05Tuesday11045"))
+    Assert.That(String.concat "|" output, Is.EqualTo("1.988161E92024 Jan 02 03:04:05Tue11045"))
 
 [<Test>]
 let ``interpreter wait counts milliseconds`` () =
@@ -844,7 +849,8 @@ let ``interpreter beep and beeping use host sound state`` () =
 
     Assert.That(String.concat "|" output, Is.EqualTo("01"))
     Assert.That(screenState.Beeps.Count, Is.EqualTo(1))
-    Assert.That(screenState.Beeps[0], Is.EqualTo((1000, 10)))
+    // BEEP duration, pitch: 1000 units of 72 millionths of a second.
+    Assert.That(screenState.Beeps[0], Is.EqualTo((10, 72)))
 
 [<Test>]
 let ``interpreter input preserves decimal values for unsuffixed numeric targets`` () =
@@ -882,7 +888,7 @@ let ``interpreter rnd unsupported arguments reports coded runtime error`` () =
     |> ignore
 
 [<Test>]
-let ``interpreter inkey$ returns queued key and then null character`` () =
+let ``interpreter inkey$ returns queued key and then an empty string`` () =
     let inkeyId = H.SymbolId 0
     let aId = H.SymbolId 1
     let bId = H.SymbolId 2
@@ -915,7 +921,7 @@ let ``interpreter inkey$ returns queued key and then null character`` () =
 
     let output = runHirProgramWithOptions options hir
 
-    Assert.That(String.concat "|" output, Is.EqualTo($"A|{string (char 0)}"))
+    Assert.That(String.concat "|" output, Is.EqualTo("A|"))
 
 [<Test>]
 let ``interpreter inkey$ accepts timeout and channel arguments`` () =
@@ -984,7 +990,7 @@ let ``interpreter randomise reseeds rnd deterministically`` () =
 
     let output = runHirProgramWithOptions defaultRuntimeOptions hir
 
-    Assert.That(String.concat "|" output, Is.EqualTo("6060"))
+    Assert.That(String.concat "|" output, Is.EqualTo("6767"))
 
 [<Test>]
 let ``ql random matches expected seeded sequence`` () =
@@ -995,7 +1001,7 @@ let ``ql random matches expected seeded sequence`` () =
           rnd.Next(1, 101)
           rnd.Next(1, 101) ]
 
-    Assert.That(String.concat "," (values |> List.map string), Is.EqualTo("60,76,34"))
+    Assert.That(String.concat "," (values |> List.map string), Is.EqualTo("67,54,60"))
 
 // What the QL JS ROM's CN.FTOD writes for each number, run in SB's 68000 emulator.
 [<TestCase(0.5, ".5")>]

@@ -66,7 +66,7 @@
     </ItemGroup>
 
     <ItemGroup>
-      <PackageReference Include="Antlr4.Runtime.Standard" Version="*" />
+      <PackageReference Include="Antlr4.Runtime.Standard" Version="4.13.1" />
       <PackageReference Include="Antlr4BuildTasks" Version="12.14.0" />
       <PackageReference Include="FSharpPlus" Version="1.9.1" />
       <PackageReference Include="FSharpx.Collections" Version="3.1.0" />
@@ -80,6 +80,8 @@
       <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
       <PackageReference Include="Serilog.Sinks.File" Version="8.0.0-nblumhardt-02322" />
       <PackageReference Include="StringTemplate4" Version="4.0.9-rc1" />
+      <!-- Configuration.Json asks for 11.0.0, which has two known faults (GHSA-jhxf-6qff-p2jg and GHSA-mr7c-36pq-2g89). -->
+      <PackageReference Include="System.Text.Json" Version="11.0.1" />
       <PackageReference Update="FSharp.Core" Version="11.0.101" />
     </ItemGroup>
 

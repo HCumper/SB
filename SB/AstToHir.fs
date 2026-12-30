@@ -19,6 +19,8 @@ type private LoweringContext = {
     State: ProcessingState
     SymbolIds: Map<string * string, SymbolId>
     CurrentScope: string
+    /// Whether the statement is in a WHEN ERRor clause.
+    InClause: bool
     LoopStack: (LoopName * LoopId) list
     NextLoopId: int ref
     NextGeneratedId: int ref
@@ -323,9 +325,24 @@ let private lowerParameterBinding = function
     | ByReference -> ReferenceBinding
     | Flexible -> FlexibleBinding
 
+/// The symbols that routines declare under a name, as parameters or LOCals.
+let private routineVariables ctx name =
+    ctx.State.SymTab
+    |> Map.toList
+    |> List.choose (fun (scopeName, scope) ->
+        if scopeName = globalScope then None
+        else
+            match Map.tryFind (normalizeIdentifier name) scope.Symbols with
+            | Some(VariableSym _ | ArraySym _ | ParameterSym _ as symbol) -> Some symbol
+            | _ -> None)
+
 let private canLowerDynamically ctx name =
     ctx.CurrentScope <> globalScope
     && not (isCallableBuiltIn name)
+
+/// Whether a name with no symbol here is one that only routines declare, used in a clause of the main program.
+let private isRoutinesNameInClause ctx name =
+    ctx.InClause && ctx.CurrentScope = globalScope && not (routineVariables ctx name).IsEmpty
 
 let private lowersToBuiltInCall ctx name =
     match tryResolveSymbol ctx.CurrentScope name ctx.State.SymTab with
@@ -365,7 +382,7 @@ let private makeBuiltInFunctionCall ctx pos name hirType args =
 
 let private shouldLowerDynamicStorage ctx expr name =
     match getRecordedResolvedSymbol ctx expr with
-    | None -> canLowerDynamically ctx name
+    | None -> canLowerDynamically ctx name || isRoutinesNameInClause ctx name
     | Some resolved when canLowerDynamically ctx name && resolved.Scope = globalScope ->
         match Map.tryFind resolved.Scope ctx.State.SymTab with
         | Some scope ->
@@ -376,6 +393,17 @@ let private shouldLowerDynamicStorage ctx expr name =
             | _ -> false
         | None -> false
     | _ -> false
+
+/// Whether an argument may be a variable of the routine that called this one, which only its name
+/// can find when the program runs. Any other argument has storage known here.
+let private mayBeCallersVariable ctx expr name =
+    shouldLowerDynamicStorage ctx expr name && not (routineVariables ctx name).IsEmpty
+
+/// Whether a name is an array: the one it resolves to here, or else one that a caller declares.
+let private namesArray ctx name (symbol: Symbol option) =
+    match symbol with
+    | Some symbol -> symbol.IsArraySym
+    | None -> routineVariables ctx name |> List.exists _.IsArraySym
 
 let private lowerStorageSlotMap (symTab: SymbolTable) (symbolIds: Map<string * string, SymbolId>) =
     symTab
@@ -401,7 +429,8 @@ let private lowerStorageSlotMap (symTab: SymbolTable) (symbolIds: Map<string * s
           Type = lowerStorageType symbol
           Dimensions =
               match symbol with
-              | ArraySym arr -> Some arr.Dimensions
+              // A size below 0 is for the DIM to find fault with, when it runs.
+              | ArraySym arr -> Some(if List.exists (fun bound -> bound < 0) arr.Dimensions then [] else arr.Dimensions)
               | _ -> None
           Class = lowerStorageClass scopeName symbol
           Position = Symbol.position symbol })
@@ -410,21 +439,70 @@ let private lowerStorageSlotMap (symTab: SymbolTable) (symbolIds: Map<string * s
 /// A SELECT clause after lowering: its ranges (REMAINDER is Missing), body and position.
 type private LoweredSelectClause = { Ranges: HirExpr list; Body: HirBlock option; Position: SourcePosition }
 
+let private hirExprType expr =
+    match expr with
+    | Literal(_, t, _) | ReadVar(_, t, _) | DynamicReadVar(_, t, _) | CallFunc(_, _, t, _)
+    | ReadArrayElem(_, _, t, _) | ReadStringChar(_, _, t, _)
+    | DynamicReadArrayElem(_, _, t, _) | DynamicReadStringChar(_, _, t, _)
+    | Unary(_, _, t, _) | Binary(_, _, _, t, _) -> t
+    | Missing _ -> HirType.Void
+
+let private isParameter ctx symbol =
+    match Map.tryFind ctx.CurrentScope ctx.State.SymTab with
+    | Some scope ->
+        scope.Symbols
+        |> Map.exists (fun name declared ->
+            match declared with
+            | ParameterSym _ -> Map.tryFind (ctx.CurrentScope, name) ctx.SymbolIds = Some symbol
+            | _ -> false)
+    | None -> false
+
+/// Whether a SELect clause's value is a plain one, which has no effects and can't cause an error.
+let rec private isPlainSelectValue selector value =
+    let isString expr = hirExprType expr = HirType.String
+    match value with
+    | Literal _ | ReadVar _ | DynamicReadVar _ -> isString value = isString selector
+    | Unary((HirUnaryOp.Negate | HirUnaryOp.Identity), Literal((ConstInt _ | ConstFloat _), _, _), _, _) -> not (isString selector)
+    | Binary(HirBinaryOp.SliceRange, low, high, _, _) -> isPlainSelectValue selector low && isPlainSelectValue selector high
+    | _ -> false
+
+/// Whether it is a sum of numbers. Its variables hold numbers, unless one is a parameter, which can be text.
+let rec private isNumberSum ctx value =
+    match value with
+    | Literal((ConstInt _ | ConstFloat _), _, _) -> true
+    | ReadVar(symbol, (HirType.Int | HirType.Float), _) -> not (isParameter ctx symbol)
+    | Unary((HirUnaryOp.Negate | HirUnaryOp.Identity), inner, _, _) -> isNumberSum ctx inner
+    | Binary((HirBinaryOp.Add | HirBinaryOp.Subtract | HirBinaryOp.SliceRange), left, right, _, _) -> isNumberSum ctx left && isNumberSum ctx right
+    | _ -> false
+
 let private lowerSelectRangeCondition pos selector rangeExpr =
     match rangeExpr with
     | Binary(HirBinaryOp.SliceRange, low, high, _, _) ->
         let lowerBound = Binary(HirBinaryOp.GreaterThanOrEqual, selector, low, HirType.Int, pos)
         let upperBound = Binary(HirBinaryOp.LessThanOrEqual, selector, high, HirType.Int, pos)
-        Binary(HirBinaryOp.BitwiseAnd, lowerBound, upperBound, HirType.Int, pos)
-    | value -> Binary(HirBinaryOp.Equal, selector, value, HirType.Int, pos)
+        let both = if isPlainSelectValue selector high then HirBinaryOp.BitwiseAnd else HirBinaryOp.AndAlso
+        Binary(both, lowerBound, upperBound, HirType.Int, pos)
+    // SELect ON compares a single value as == does, though a range exactly.
+    | value ->
+        let isInteger expr = hirExprType expr = HirType.Int
+        let equality = if isInteger selector && isInteger value then HirBinaryOp.Equal else HirBinaryOp.AlmostEqual
+        Binary(equality, selector, value, HirType.Int, pos)
 
-/// ON x = 1, 3 TO 5 matches when any of its ranges does.
-let private lowerSelectClauseCondition pos selector ranges =
-    ranges
-    |> List.map (lowerSelectRangeCondition pos selector)
-    |> List.reduce (fun left right -> Binary(HirBinaryOp.BitwiseOr, left, right, HirType.Int, pos))
+/// ON x = 1, 3 TO 5 matches when any of its ranges does. As on the QL, they are worked out in order as far
+/// as the one that matches, and an error on the way is no error: the clause doesn't match. Plain values need
+/// neither, and a sum of numbers must only not be worked out in vain, since in QL code it can be too large.
+let private lowerSelectClauseCondition ctx pos selector ranges =
+    let anyOf op =
+        ranges
+        |> List.map (lowerSelectRangeCondition pos selector)
+        |> List.reduce (fun left right -> Binary(op, left, right, HirType.Int, pos))
+    let isPlain = isPlainSelectValue selector
+    if ranges |> List.forall isPlain then anyOf HirBinaryOp.BitwiseOr
+    elif hirExprType selector <> HirType.String && ranges |> List.forall (fun range -> isPlain range || isNumberSum ctx range) then
+        anyOf HirBinaryOp.OrElse
+    else Unary(HirUnaryOp.FalseOnError, anyOf HirBinaryOp.OrElse, HirType.Int, pos)
 
-let rec private lowerSelectClauses selector (clauses: LoweredSelectClause list) =
+let rec private lowerSelectClauses ctx selector (clauses: LoweredSelectClause list) =
     match clauses with
     | [] -> ok []
     | clause :: tail ->
@@ -437,8 +515,8 @@ let rec private lowerSelectClauses selector (clauses: LoweredSelectClause list) 
             // A clause without statements still matches: its values do nothing rather than
             // reach a later clause or REMAINDER. Turbo's parser relies on this (P 27406-27438).
             let body = clause.Body |> Option.defaultValue []
-            lowerSelectClauses selector tail
-            |> map (fun rest -> [If(lowerSelectClauseCondition clause.Position selector ranges, body, (if rest.IsEmpty then None else Some rest), clause.Position)])
+            lowerSelectClauses ctx selector tail
+            |> map (fun rest -> [If(lowerSelectClauseCondition ctx clause.Position selector ranges, body, (if rest.IsEmpty then None else Some rest), clause.Position)])
 
 /// True when evaluating the expression may call a function, which can assign a variable.
 let rec private mayCall expr =
@@ -449,6 +527,25 @@ let rec private mayCall expr =
     | Binary(_, left, right, _, _) -> mayCall left || mayCall right
     | Literal _ | ReadVar _ | DynamicReadVar _ | Missing _ -> false
 
+/// The statement that works out a value and keeps it in storage of its own, and the expression that reads it there.
+let private saveValue ctx pos value =
+    let index = ctx.NextGeneratedId.Value
+    ctx.NextGeneratedId.Value <- index + 1
+    let symbol = SymbolId index
+    let typ = match value with Missing _ -> HirType.Float | _ -> hirExprType value
+    // The suffix keeps the name's type for backends that type by name (Turbo IR).
+    let suffix =
+        match typ with
+        | HirType.String -> "$"
+        | HirType.Int -> "%"
+        | _ -> ""
+    let storage =
+        { Symbol = symbol; Slot = StorageSlotId index; Name = $"__sb_select_{index}{suffix}"; Type = typ
+          Dimensions = None; Class = if ctx.CurrentScope = globalScope then GlobalStorage else RoutineLocalStorage ctx.CurrentScope
+          Position = pos }
+    ctx.GeneratedStorage.Add storage
+    Assign(WriteVar(symbol, typ, pos), value, pos), ReadVar(symbol, typ, pos)
+
 /// The selector each clause tests, and the statements that save it first. A plain variable is
 /// read again by each clause, as SuperBASIC's SELect ON and Turbo read it: only clause values run
 /// between two reads, and without a function call none of them can assign it. A copy would cost
@@ -458,28 +555,87 @@ let private captureSelector ctx pos selector ranges =
     | Literal _ -> [], selector
     | ReadVar _ | DynamicReadVar _ when not (List.exists mayCall ranges) -> [], selector
     | _ ->
-        let index = ctx.NextGeneratedId.Value
-        ctx.NextGeneratedId.Value <- index + 1
-        let symbol = SymbolId index
-        let typ =
-            match selector with
-            | ReadVar(_, t, _) | DynamicReadVar(_, t, _) | CallFunc(_, _, t, _)
-            | ReadArrayElem(_, _, t, _) | ReadStringChar(_, _, t, _)
-            | DynamicReadArrayElem(_, _, t, _) | DynamicReadStringChar(_, _, t, _)
-            | Unary(_, _, t, _) | Binary(_, _, _, t, _) -> t
-            | _ -> HirType.Float
-        // The suffix keeps the name's type for backends that type by name (Turbo IR).
-        let suffix =
-            match typ with
-            | HirType.String -> "$"
-            | HirType.Int -> "%"
-            | _ -> ""
-        let storage =
-            { Symbol = symbol; Slot = StorageSlotId index; Name = $"__sb_select_{index}{suffix}"; Type = typ
-              Dimensions = None; Class = if ctx.CurrentScope = globalScope then GlobalStorage else RoutineLocalStorage ctx.CurrentScope
-              Position = pos }
-        ctx.GeneratedStorage.Add storage
-        [Assign(WriteVar(symbol, typ, pos), selector, pos)], ReadVar(symbol, typ, pos)
+        let save, saved = saveValue ctx pos selector
+        [ save ], saved
+
+/// READ, INPUT, GET and BGET work out the subscripts of all their variables before they read anything, so that
+/// READ n,a(n) uses the old n. Subscripts that would come to something else later, or that call a function, are
+/// therefore kept: the result is the statements that do so, and the variables, each as the expression that reads it.
+let private saveSubscripts ctx pos (variables: HirExpr list) =
+    let isParameter = isParameter ctx
+    // A parameter can be another name for any variable, and so can one that is found by its name.
+    let mayBeOne left right =
+        match left, right with
+        | ReadVar(left, _, _), ReadVar(right, _, _) -> left = right || isParameter left || isParameter right
+        | ReadVar _, (ReadArrayElem _ | DynamicReadArrayElem _)
+        | (ReadArrayElem _ | DynamicReadArrayElem _), ReadVar _ -> false
+        | _ -> true
+    let rec reads expr =
+        match expr with
+        | Literal _ | Missing _ | CallFunc _ -> []
+        | ReadVar _ | DynamicReadVar _ -> [ expr ]
+        | ReadArrayElem(_, indexes, _, _) | DynamicReadArrayElem(_, indexes, _, _) -> expr :: List.collect reads indexes
+        | ReadStringChar(_, inner, _, _) | DynamicReadStringChar(_, inner, _, _) -> expr :: reads inner
+        | Unary(_, inner, _, _) -> reads inner
+        | Binary(_, left, right, _, _) -> reads left @ reads right
+    let saves = ResizeArray()
+    let save earlier expr =
+        match expr with
+        // A range is not a value, but its ends are.
+        | Binary(HirBinaryOp.SliceRange, _, _, _, _) -> expr
+        | _ when mayCall expr || reads expr |> List.exists (fun read -> earlier |> List.exists (mayBeOne read)) ->
+            let statement, saved = saveValue ctx pos expr
+            saves.Add statement
+            saved
+        | _ -> expr
+    let rec keep earlier expr =
+        match expr with
+        | Unary(FollowedBy separator, inner, typ, itemPos) -> Unary(FollowedBy separator, keep earlier inner, typ, itemPos)
+        | ReadArrayElem(symbol, indexes, typ, itemPos) -> ReadArrayElem(symbol, List.map (save earlier) indexes, typ, itemPos)
+        | DynamicReadArrayElem(name, indexes, typ, itemPos) -> DynamicReadArrayElem(name, List.map (save earlier) indexes, typ, itemPos)
+        | ReadStringChar(symbol, index, typ, itemPos) -> ReadStringChar(symbol, save earlier index, typ, itemPos)
+        | DynamicReadStringChar(name, index, typ, itemPos) -> DynamicReadStringChar(name, save earlier index, typ, itemPos)
+        | _ -> expr
+    let kept, _ =
+        (([], []), variables)
+        ||> List.fold (fun (kept, earlier) variable ->
+            let variable = keep earlier variable
+            kept @ [ variable ], (match variable with Unary(FollowedBy _, inner, _, _) -> inner | _ -> variable) :: earlier)
+    List.ofSeq saves, kept
+
+/// The same for the variables of READ and INPUT.
+let private saveTargetSubscripts ctx pos targets =
+    let asRead target =
+        match target with
+        | WriteVar(symbol, typ, pos) -> ReadVar(symbol, typ, pos)
+        | WriteArrayElem(symbol, indexes, typ, pos) -> ReadArrayElem(symbol, indexes, typ, pos)
+        | WriteStringChar(symbol, index, typ, pos) -> ReadStringChar(symbol, index, typ, pos)
+        | DynamicWriteVar(name, typ, pos) -> DynamicReadVar(name, typ, pos)
+        | DynamicWriteArrayElem(name, indexes, typ, pos) -> DynamicReadArrayElem(name, indexes, typ, pos)
+        | DynamicWriteStringChar(name, index, typ, pos) -> DynamicReadStringChar(name, index, typ, pos)
+    let withSubscripts target kept =
+        match target, kept with
+        | WriteArrayElem(symbol, _, typ, pos), ReadArrayElem(_, indexes, _, _) -> WriteArrayElem(symbol, indexes, typ, pos)
+        | WriteStringChar(symbol, _, typ, pos), ReadStringChar(_, index, _, _) -> WriteStringChar(symbol, index, typ, pos)
+        | DynamicWriteArrayElem(name, _, typ, pos), DynamicReadArrayElem(_, indexes, _, _) -> DynamicWriteArrayElem(name, indexes, typ, pos)
+        | DynamicWriteStringChar(name, _, typ, pos), DynamicReadStringChar(_, index, _, _) -> DynamicWriteStringChar(name, index, typ, pos)
+        | _ -> target
+    let saves, kept = saveSubscripts ctx pos (List.map asRead targets)
+    saves, List.map2 withSubscripts targets kept
+
+/// The statements of a call to a built-in procedure.
+let private builtInStatements ctx kind channel args pos =
+    match kind with
+    | NamedBuiltIn("GET" | "BGET") ->
+        // The place to start from, as in GET #7\0,x, is not a variable to read.
+        let placeCount =
+            match channel with
+            | Some(ExplicitChannel(Unary(FollowedBy ArgumentSeparator.Backslash, _, _, _))) -> min 1 (List.length args)
+            | _ -> 0
+        let place, variables = List.splitAt placeCount args
+        let saves, kept = variables |> List.map withoutBrackets |> saveSubscripts ctx pos
+        saves @ [ BuiltInCall(kind, channel, place @ kept, pos) ]
+    | _ -> [ BuiltInCall(kind, channel, args, pos) ]
 
 let private tryParseHexInt (value: string) =
     if value.StartsWith("$") && value.Length > 1 then
@@ -489,10 +645,6 @@ let private tryParseHexInt (value: string) =
     else
         None
 
-let private tryParseDouble (value: string) =
-    match tryParseHexInt value with
-    | Some integer -> true, float integer
-    | None -> System.Double.TryParse(value, NumberStyles.Float ||| NumberStyles.AllowThousands, CultureInfo.InvariantCulture)
 
 let private unquoteString (value: string) =
     if value.Length >= 2 && value.StartsWith("\"") && value.EndsWith("\"") then
@@ -502,18 +654,21 @@ let private unquoteString (value: string) =
     else
         value
 
-let private lowerLiteral (pos: SourcePosition) (value: string) =
+let private lowerLiteral ctx (pos: SourcePosition) (value: string) =
     match tryParseHexInt value with
-    | Some n -> Literal(HirConst.ConstInt n, HirType.Int, pos)
+    | Some n -> ok (Literal(HirConst.ConstInt n, HirType.Int, pos))
     | None ->
         match System.Int32.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture) with
-        | true, n -> Literal(HirConst.ConstInt n, HirType.Int, pos)
+        | true, n -> ok (Literal(HirConst.ConstInt n, HirType.Int, pos))
         | _ when (value.StartsWith("\"") && value.EndsWith("\"")) || (value.StartsWith("'") && value.EndsWith("'")) ->
-            Literal(HirConst.ConstString (unquoteString value), HirType.String, pos)
+            ok (Literal(HirConst.ConstString (unquoteString value), HirType.String, pos))
+        | _ when not (fst (System.Double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture))) ->
+            ok (Literal(HirConst.ConstString value, HirType.String, pos))
         | _ ->
-            match tryParseDouble value with
-            | true, n -> Literal(HirConst.ConstFloat n, HirType.Float, pos)
-            | _ -> Literal(HirConst.ConstString value, HirType.String, pos)
+            // The QL's float for these digits, which is not always the nearest.
+            match SBRuntime.RuntimeValues.tryParseNumber value with
+            | Some n -> ok (Literal(HirConst.ConstFloat n, HirType.Float, pos))
+            | None -> fail ctx.CurrentScope (Some pos) $"The number {value} is out of range."
 
 let private unsupported ctx pos construct =
     fail ctx.CurrentScope (Some pos) $"HIR lowering does not support {construct} yet."
@@ -548,8 +703,8 @@ let private isSingleStringIndexAccess ctx expr (args: Expr list) =
 let rec private lowerExpr ctx expr =
     match expr with
     | GroupedExpr(_, _, inner) -> lowerExpr ctx inner
-    | NumberLiteral(_, pos, value) -> ok (lowerLiteral pos value)
-    | StringLiteral(_, pos, value) -> ok (lowerLiteral pos value)
+    | NumberLiteral(_, pos, value) -> lowerLiteral ctx pos value
+    | StringLiteral(_, pos, value) -> lowerLiteral ctx pos value
     | Identifier(_, pos, "")
     | PostfixName(_, pos, "", None) -> ok (Missing pos)
     | Identifier(_, pos, _)
@@ -558,7 +713,7 @@ let rec private lowerExpr ctx expr =
         match tryLookupResolvedSymbol ctx expr with
         | Some(ConstantSym { Common = { EvaluatedType = SBType.String }; ValueText = Some value }) ->
             ok (Literal(ConstString(unquoteString value), HirType.String, pos))
-        | Some(ConstantSym { ValueText = Some value }) -> ok (lowerLiteral pos value)
+        | Some(ConstantSym { ValueText = Some value }) -> lowerLiteral ctx pos value
         | _ -> fail ctx.CurrentScope (Some pos) "Missing MANIFEST value."
     | Identifier(_, pos, name) ->
         match getRecordedResolvedSymbol ctx expr with
@@ -813,6 +968,19 @@ and private lowerTarget ctx expr =
 and private lowerExprList ctx exprs =
     exprs |> List.map (lowerExpr ctx) |> collectResults
 
+/// The arguments of a built-in statement. The brackets of (n) are kept, as they make a value of a name.
+and private lowerArguments ctx exprs =
+    let rec markBrackets expr lowered =
+        match expr, lowered with
+        | GroupedExpr _, (ReadVar _ | ReadArrayElem _ | ReadStringChar _ | DynamicReadVar _ | DynamicReadArrayElem _ | DynamicReadStringChar _)
+        | GroupedExpr _, CallFunc(_, _, HirType.String, _) -> Unary(Brackets, lowered, hirExprType lowered, hirExprPosition lowered)
+        | FollowedBySeparator(inner, _), Unary(FollowedBy separator, lowered, hirType, pos) ->
+            Unary(FollowedBy separator, markBrackets inner lowered, hirType, pos)
+        | SliceRange(_, _, start, finish), Binary(HirBinaryOp.SliceRange, loweredStart, loweredFinish, hirType, pos) ->
+            Binary(HirBinaryOp.SliceRange, markBrackets start loweredStart, markBrackets finish loweredFinish, hirType, pos)
+        | _ -> lowered
+    lowerExprList ctx exprs |> map (List.map2 markBrackets exprs)
+
 and private lowerTargetList ctx exprs =
     exprs |> List.map (lowerTarget ctx) |> collectResults
 
@@ -825,6 +993,19 @@ and private lowerCallArg ctx expr =
     // pass by reference, and SuperBASIC passes it as an expression.
     | PostfixName(_, _, _, Some args), _ when args |> List.exists (function SliceRange _ -> true | _ -> false) ->
         lowerExpr ctx expr |> map ValueArg
+    // A variable of the caller's, or one that a caller's may hide, is found by name, as it is when
+    // it is read or assigned.
+    | (Identifier(_, pos, name) | PostfixName(_, pos, name, None)), symbol when mayBeCallersVariable ctx expr name ->
+        getRecordedExprType ctx expr
+        |> map (fun hirType ->
+            let argType = if namesArray ctx name symbol then HirType.Array hirType else hirType
+            RefArg(DynamicWriteVar(normalizeIdentifier name, argType, pos)))
+    // A number with a subscript is always an element; a string's may be one of its characters.
+    | PostfixName(_, pos, name, Some args), symbol
+        when mayBeCallersVariable ctx expr name
+             && (namesArray ctx name symbol || getRecordedExprType ctx expr <> ok HirType.String) ->
+        zip (getRecordedExprType ctx expr) (args |> List.map (lowerExpr ctx) |> collectResults)
+        |> map (fun (hirType, loweredArgs) -> RefArg(DynamicWriteArrayElem(normalizeIdentifier name, loweredArgs, hirType, pos)))
     | (Identifier(_, pos, name) | PostfixName(_, pos, name, None)), Some(VariableSym _ | ParameterSym _) ->
         zip (getRecordedExprType ctx expr) (requireSymbolIdForExpr ctx expr name pos)
         |> map (fun (hirType, symbolId) -> RefArg(WriteVar(symbolId, hirType, pos)))
@@ -920,11 +1101,15 @@ let private lowerInputArgs ctx pos (args: Expr list) =
             prompts, targets, (targets.IsEmpty && runs.Length > 1)))
 
 /// The statements of an INPUT (see lowerInputArgs).
-let private inputStatements channel pos runs =
-    runs
-    |> List.map (fun (prompts, targets, printOnly) ->
-        if printOnly then BuiltInCall(BuiltInKind.Print, channel, prompts, pos)
-        else Input(channel, prompts, targets, pos))
+let private inputStatements ctx channel pos runs =
+    let saves, kept = runs |> List.collect (fun (_, targets, _) -> targets) |> saveTargetSubscripts ctx pos
+    let inputs, _ =
+        (kept, runs)
+        ||> List.mapFold (fun left (prompts, targets, printOnly) ->
+            let own, others = List.splitAt (List.length targets) left
+            // The prompts behind the last variable: INPUT a;"x".
+            (if printOnly then BuiltInCall(NamedBuiltIn "INPUT", channel, prompts, pos) else Input(channel, prompts, own, pos)), others)
+    saves @ inputs
 
 let rec private lowerStmt ctx stmt =
     // DIM and LOCal bounds become Dim statements where they stand (see HIR.Dim). A name with no
@@ -963,11 +1148,11 @@ let rec private lowerStmt ctx stmt =
         |> map (fun (loweredSelector, loweredTargets) -> [ OnGosub(loweredSelector, loweredTargets, pos) ])
     | ProcedureCall(pos, name, args) ->
         if normalizeIdentifier name = "INPUT" then
-            lowerInputArgs ctx pos args |> map (inputStatements None pos)
+            lowerInputArgs ctx pos args |> map (inputStatements ctx None pos)
         else
             if lowersToBuiltInCall ctx name then
-                lowerExprList ctx args
-                |> map (fun loweredArgs -> [ BuiltInCall(lowerBuiltInKind name, None, loweredArgs, pos) ])
+                lowerArguments ctx args
+                |> map (fun loweredArgs -> builtInStatements ctx (lowerBuiltInKind name) None loweredArgs pos)
             else
                 lowerCallArgList ctx (fitRoutineArgs ctx name pos args)
                 |> bind (fun loweredArgs ->
@@ -977,10 +1162,10 @@ let rec private lowerStmt ctx stmt =
         lowerExpr ctx channel
         |> bind (fun loweredChannel ->
             if normalizeIdentifier name = "INPUT" then
-                lowerInputArgs ctx pos args |> map (inputStatements (Some(ExplicitChannel loweredChannel)) pos)
+                lowerInputArgs ctx pos args |> map (inputStatements ctx (Some(ExplicitChannel loweredChannel)) pos)
             elif lowersToBuiltInCall ctx name then
-                lowerExprList ctx args
-                |> map (fun loweredArgs -> [ BuiltInCall(lowerBuiltInKind name, Some(ExplicitChannel loweredChannel), loweredArgs, pos) ])
+                lowerArguments ctx args
+                |> map (fun loweredArgs -> builtInStatements ctx (lowerBuiltInKind name) (Some(ExplicitChannel loweredChannel)) loweredArgs pos)
             else
                 lowerCallArgList ctx args
                 |> bind (fun loweredArgs ->
@@ -990,10 +1175,10 @@ let rec private lowerStmt ctx stmt =
         lowerExpr ctx channel
         |> bind (fun loweredChannel ->
             if normalizeIdentifier name = "INPUT" then
-                lowerInputArgs ctx pos args |> map (inputStatements (Some(ImplicitChannel loweredChannel)) pos)
+                lowerInputArgs ctx pos args |> map (inputStatements ctx (Some(ImplicitChannel loweredChannel)) pos)
             elif lowersToBuiltInCall ctx name then
-                lowerExprList ctx args
-                |> map (fun loweredArgs -> [ BuiltInCall(lowerBuiltInKind name, Some(ImplicitChannel loweredChannel), loweredArgs, pos) ])
+                lowerArguments ctx args
+                |> map (fun loweredArgs -> builtInStatements ctx (lowerBuiltInKind name) (Some(ImplicitChannel loweredChannel)) loweredArgs pos)
             else
                 lowerCallArgList ctx args
                 |> bind (fun loweredArgs ->
@@ -1059,20 +1244,24 @@ let rec private lowerStmt ctx stmt =
             | Identifier(_, _, name) when normalizeIdentifier name = "REMAINDER" -> ok (Missing clausePos)
             | _ -> lowerExpr ctx rangeExpr
         let lowerClause (clausePos, ranges, body) =
+            let body =
+                match body with
+                | Some(StatementBlock stmts) when clausePos.BasicLineNo <> pos.BasicLineNo -> Some(LineBlock [ Line(clausePos, None, stmts) ])
+                | _ -> body
             zip (ranges |> List.map (lowerRange clausePos) |> collectResults) (lowerOptionalBlock ctx body)
             |> map (fun (loweredRanges, loweredBody) -> { Ranges = loweredRanges; Body = loweredBody; Position = clausePos })
         zip (lowerExpr ctx selector) (groups |> List.map lowerClause |> collectResults)
         |> bind (fun (loweredSelector, loweredClauses) ->
             let ranges = loweredClauses |> List.collect (fun clause -> clause.Ranges)
             let prefix, saved = captureSelector ctx pos loweredSelector ranges
-            lowerSelectClauses saved loweredClauses |> map (fun body -> prefix @ body))
+            lowerSelectClauses ctx saved loweredClauses |> map (fun body -> prefix @ body))
     | WhenStmt(pos, condition, body, trapLevel) ->
         let loweredCondition =
             match condition with
             | Some expr -> lowerExpr ctx expr |> map Some
             | None -> ok None
 
-        zip loweredCondition (lowerLineList ctx body)
+        zip loweredCondition (lowerLineList { ctx with InClause = condition.IsNone } body)
         |> map (fun (loweredConditionExpr, loweredBody) ->
             match loweredConditionExpr with
             | Some cond -> [ If(cond, loweredBody, None, pos) ]
@@ -1085,13 +1274,18 @@ let rec private lowerStmt ctx stmt =
         ok []
     | ReadStmt(pos, exprs) ->
         lowerTargetList ctx exprs
-        |> map (fun lowered -> [ Read(lowered, pos) ])
+        |> map (fun lowered ->
+            let saves, kept = saveTargetSubscripts ctx pos lowered
+            saves @ [ Read(kept, pos) ])
     | RestoreStmt(pos, value) ->
         match value with
         | Some expr -> lowerExpr ctx expr |> map (fun lowered -> [ Restore(Some lowered, pos) ])
         | None -> ok [ Restore(None, pos) ]
     | ExitStmt(pos, label) -> resolveLoopTarget ctx label pos |> map (fun loopId -> [ Exit(loopId, pos) ])
-    | NextStmt(pos, label) -> resolveLoopTarget ctx label pos |> map (fun loopId -> [ Next(loopId, pos) ])
+    | NextStmt(pos, label) ->
+        match resolveLoopTarget ctx label pos with
+        | Result.Error _ when (tryFindOneLineLoop ctx.CurrentScope label ctx.State.Ast).IsSome -> ok []
+        | target -> target |> map (fun loopId -> [ Next(loopId, pos) ])
     | SyntaxAst.Remark(pos, text) -> ok [ HIR.Remark(text, pos) ]
 
 and private lowerStmtList ctx stmts =
@@ -1108,16 +1302,17 @@ and private lowerStmtList ctx stmts =
         | [] -> ok []
     lower stmts
 
-and private lowerLine ctx (Line(pos, lineNumber, stmts)) =
-    lowerStmtList ctx stmts
-    |> map (fun lowered ->
-        match lineNumber with
-        | Some n -> LineNumber(n, pos) :: lowered
-        | None -> lowered)
-
+/// A line without a number of its own still says which line its statements are on, if the last one did not.
 and private lowerLineList ctx lines =
-    lines
-    |> List.map (lowerLine ctx)
+    (None, lines)
+    ||> List.mapFold (fun lastNumber (Line(pos, lineNumber, stmts)) ->
+        let start =
+            match lineNumber, pos.BasicLineNo with
+            | Some n, _ -> [ LineNumber(n, pos) ]
+            | None, Some n when not stmts.IsEmpty && lastNumber <> Some n -> [ SourceLine(n, pos) ]
+            | _ -> []
+        (lowerStmtList ctx stmts |> map (fun lowered -> start @ lowered)), (lineNumber |> Option.orElse pos.BasicLineNo))
+    |> fst
     |> collectResults
     |> map List.concat
 
@@ -1131,15 +1326,16 @@ and private lowerOptionalBlock ctx block =
     | Some body -> lowerBlock ctx body |> map Some
     | None -> ok None
 
-let private lowerRoutine symbolIds nextGeneratedId state routine =
+let private lowerRoutine symbolIds nextLoopId nextGeneratedId state routine =
     let slotMap = lowerStorageSlotMap state.SymTab symbolIds
     let buildRoutine pos name parameters body returnType endLineNumber =
         let ctx =
             { State = state
               SymbolIds = symbolIds
               CurrentScope = name
+              InClause = false
               LoopStack = []
-              NextLoopId = ref 0
+              NextLoopId = nextLoopId
               NextGeneratedId = nextGeneratedId
               GeneratedStorage = ResizeArray() }
 
@@ -1189,7 +1385,8 @@ let private lowerRoutine symbolIds nextGeneratedId state routine =
                           Locals = locals @ List.ofSeq ctx.GeneratedStorage
                           Body = loweredBody
                           ReturnType = returnType
-                          EndLineNumber = endLineNumber
+                          // Statements before the END DEFine on its line have the number.
+                          EndLineNumber = endLineNumber |> Option.filter (fun line -> not (List.contains line (lineNumbersIn loweredBody)))
                           Position = pos }))
             | None -> fail name (Some pos) $"Unable to resolve routine symbol id for '{name}'."
         | None -> fail name (Some pos) $"Unable to resolve routine '{name}'."
@@ -1294,13 +1491,16 @@ let private collectDataItems ctx lines =
 
 let lowerToHir (state: ProcessingState) : Result<HirProgram, LoweringError list> =
     let symbolIds = buildSymbolIdMap state.SymTab
+    // Every loop of the program has a number of its own: a FOR variable tells which loop has it.
+    let nextLoopId = ref 0
     let nextGeneratedId = ref symbolIds.Count
     let rootCtx =
         { State = state
           SymbolIds = symbolIds
           CurrentScope = globalScope
+          InClause = false
           LoopStack = []
-          NextLoopId = ref 0
+          NextLoopId = nextLoopId
           NextGeneratedId = nextGeneratedId
           GeneratedStorage = ResizeArray() }
 
@@ -1330,7 +1530,7 @@ let lowerToHir (state: ProcessingState) : Result<HirProgram, LoweringError list>
 
     let routines =
         lineRoutineDefinitions lines
-        |> List.map (lowerRoutine symbolIds nextGeneratedId state)
+        |> List.map (lowerRoutine symbolIds nextLoopId nextGeneratedId state)
         |> collectResults
 
     let slotMap = lowerStorageSlotMap state.SymTab symbolIds

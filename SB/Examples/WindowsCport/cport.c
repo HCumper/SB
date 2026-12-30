@@ -43,17 +43,20 @@ chanid_t fgetchid(FILE* fp)
 static FILE* open_new_file(const char* path)
 {
     int descriptor;
-    if (_sopen_s(&descriptor, path, _O_CREAT | _O_EXCL | _O_RDWR | _O_TEXT,
-                 _SH_DENYNO, _S_IREAD | _S_IWRITE) != 0)
+    if (_sopen_s(&descriptor, path, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY,
+                 _SH_DENYRW, _S_IREAD | _S_IWRITE) != 0)
         return NULL;
-    FILE* fp = _fdopen(descriptor, "w+");
+    FILE* fp = _fdopen(descriptor, "w+b");
     if (!fp) _close(descriptor);
     return fp;
 }
 
 int _SB_Open(SBChannel* channel, char* path, char* mode)
 {
-    FILE* fp = strcmp(mode, "n+") == 0 ? open_new_file(path) : fopen(path, mode);
+    /* As on the QL, a file that is open can be opened again only when both are for reading, and one that exists
+       is never replaced. */
+    int writes = strpbrk(mode, "wa+") != NULL;
+    FILE* fp = mode[0] == 'w' ? open_new_file(path) : _fsopen(path, mode, writes ? _SH_DENYRW : _SH_DENYWR);
     if (!fp) return -1;
     _SB_Close(channel);
     channel->fp = fp;

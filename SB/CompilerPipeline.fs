@@ -55,6 +55,10 @@ type ParseError =
     | FileNotFound of string
     | ParseError of string
 
+/// Arguments that make no sense, with what to tell the user.
+exception CommandLineError of message: string with
+    override this.Message = this.message
+
 type HirLoweringError = {
     Message: string
     Scope: string
@@ -151,12 +155,23 @@ let private tryInferBackendFromOutput (output: string) =
     | ".ir" -> Some "turboir"
     | _ -> None
 
+/// The keywords that --extensions or AppSettings:Extensions gives: names, or a file of them.
+let private extensionNames (value: string) =
+    let names = ExtensionNames.parse value
+    let isKeyword (name: string) =
+        name = ExtensionNames.anyUndefined || Text.RegularExpressions.Regex.IsMatch(name, @"^[A-Za-z][A-Za-z0-9_]*[$%]?$")
+    match names |> Seq.tryFind (isKeyword >> not) with
+    | Some name when File.Exists value ->
+        raise (CommandLineError $"'{name}' in the file '{value}' for --extensions is not the name of a keyword.")
+    | Some _ -> raise (CommandLineError $"--extensions needs names of keywords or a file of them, and there is no file '{value}'.")
+    | None -> names
+
 let getSettings argv : RuntimeSettings =
     let configSettings = buildConfig ()
     let mutable turboNativeRegions = configSettings.GetValue<bool>("AppSettings:TurboNativeRegions", true)
     let mutable turboLocalRegisterAllocation = configSettings.GetValue<bool>("AppSettings:TurboLocalRegisterAllocation", true)
     let mutable turboArguments = configSettings.GetValue<bool>("AppSettings:TurboArguments", false)
-    let mutable extensions = ExtensionNames.parse (configSettings.GetValue<string>("AppSettings:Extensions", ""))
+    let mutable extensions = extensionNames (configSettings.GetValue<string>("AppSettings:Extensions", ""))
     let mutable turboHirOptimization =
         { HirTurboOptimizer.defaultOptions with
             Enabled = configSettings.GetValue<bool>("AppSettings:TurboHirOptimization", true) }
@@ -188,13 +203,15 @@ let getSettings argv : RuntimeSettings =
                 turboHirOptimization <- { turboHirOptimization with Enabled = true }
                 false
             | arg when arg.StartsWith("--extensions=", StringComparison.Ordinal) ->
-                extensions <- Set.union extensions (ExtensionNames.parse (arg.Substring("--extensions=".Length)))
+                extensions <- Set.union extensions (extensionNames (arg.Substring("--extensions=".Length)))
                 false
             | arg when arg.StartsWith("--dump-hir=", StringComparison.Ordinal) ->
                 let prefix = arg.Substring("--dump-hir=".Length)
-                if String.IsNullOrWhiteSpace prefix then invalidArg "argv" "--dump-hir needs a nonempty output prefix."
+                if String.IsNullOrWhiteSpace prefix then raise (CommandLineError "--dump-hir needs a nonempty output prefix.")
                 turboHirOptimization <- { turboHirOptimization with DumpPrefix = Some prefix }
                 false
+            | arg when arg.StartsWith("--", StringComparison.Ordinal) ->
+                raise (CommandLineError $"Unknown option '{arg}'. SB --help lists the options.")
             | _ -> true)
     let appName = configSettings.GetValue<string>("ApplicationName")
     let inputFileName = configSettings.GetValue<string>("AppSettings:InputFile")
@@ -211,114 +228,7 @@ let getSettings argv : RuntimeSettings =
 
     let defaultRuntimeHost = if String.IsNullOrWhiteSpace runtimeHost then "console" else runtimeHost
 
-    match argv with
-    | [| input; output |] ->
-        let resolvedInput = resolveInputFileName input
-        let resolvedOutput = resolveSiblingOutputPath resolvedInput output
-        match tryInferBackendFromOutput resolvedOutput with
-        | Some inferredBackend ->
-            { InputFileName = resolvedInput
-              OutputFileName = resolvedOutput
-              Verbose = verbosityLevel
-              Backend = inferredBackend
-              RuntimeHost = defaultRuntimeHost
-              ExecutionThrottleEnabled = executionThrottleEnabled
-              ExecutionThrottleTargetStatementsPerSecond = executionThrottleTargetStatementsPerSecond
-              ExecutionThrottleMaxRunAheadMilliseconds = executionThrottleMaxRunAheadMilliseconds
-              SyntaxChecking = syntaxChecking
-              TurboHirOptimization = turboHirOptimization
-              TurboNativeRegions = turboNativeRegions
-              TurboLocalRegisterAllocation = turboLocalRegisterAllocation
-              TurboArguments = turboArguments
-              Extensions = extensions
-              AppName = appName
-              Logger = logger }
-        | None ->
-            { InputFileName = resolvedInput
-              OutputFileName = resolvedOutput
-              Verbose = verbosityLevel
-              Backend = defaultBackend
-              RuntimeHost = defaultRuntimeHost
-              ExecutionThrottleEnabled = executionThrottleEnabled
-              ExecutionThrottleTargetStatementsPerSecond = executionThrottleTargetStatementsPerSecond
-              ExecutionThrottleMaxRunAheadMilliseconds = executionThrottleMaxRunAheadMilliseconds
-              SyntaxChecking = syntaxChecking
-              TurboHirOptimization = turboHirOptimization
-              TurboNativeRegions = turboNativeRegions
-              TurboLocalRegisterAllocation = turboLocalRegisterAllocation
-              TurboArguments = turboArguments
-              Extensions = extensions
-              AppName = appName
-              Logger = logger }
-    | [| input; output; verbose; backendName; runtimeHostName |] ->
-        { InputFileName = resolveInputFileName input
-          OutputFileName = output
-          Verbose = Boolean.Parse(verbose)
-          Backend = backendName
-          RuntimeHost = runtimeHostName
-          ExecutionThrottleEnabled = executionThrottleEnabled
-          ExecutionThrottleTargetStatementsPerSecond = executionThrottleTargetStatementsPerSecond
-          ExecutionThrottleMaxRunAheadMilliseconds = executionThrottleMaxRunAheadMilliseconds
-          SyntaxChecking = syntaxChecking
-          TurboHirOptimization = turboHirOptimization
-          TurboNativeRegions = turboNativeRegions
-          TurboLocalRegisterAllocation = turboLocalRegisterAllocation
-          TurboArguments = turboArguments
-          Extensions = extensions
-          AppName = appName
-          Logger = logger }
-    | [| input; output; verbose; backendName |] ->
-        { InputFileName = resolveInputFileName input
-          OutputFileName = output
-          Verbose = Boolean.Parse(verbose)
-          Backend = backendName
-          RuntimeHost = defaultRuntimeHost
-          ExecutionThrottleEnabled = executionThrottleEnabled
-          ExecutionThrottleTargetStatementsPerSecond = executionThrottleTargetStatementsPerSecond
-          ExecutionThrottleMaxRunAheadMilliseconds = executionThrottleMaxRunAheadMilliseconds
-          SyntaxChecking = syntaxChecking
-          TurboHirOptimization = turboHirOptimization
-          TurboNativeRegions = turboNativeRegions
-          TurboLocalRegisterAllocation = turboLocalRegisterAllocation
-          TurboArguments = turboArguments
-          Extensions = extensions
-          AppName = appName
-          Logger = logger }
-    | [| input; output; verbose |] ->
-        { InputFileName = resolveInputFileName input
-          OutputFileName = output
-          Verbose = Boolean.Parse(verbose)
-          Backend = defaultBackend
-          RuntimeHost = defaultRuntimeHost
-          ExecutionThrottleEnabled = executionThrottleEnabled
-          ExecutionThrottleTargetStatementsPerSecond = executionThrottleTargetStatementsPerSecond
-          ExecutionThrottleMaxRunAheadMilliseconds = executionThrottleMaxRunAheadMilliseconds
-          SyntaxChecking = syntaxChecking
-          TurboHirOptimization = turboHirOptimization
-          TurboNativeRegions = turboNativeRegions
-          TurboLocalRegisterAllocation = turboLocalRegisterAllocation
-          TurboArguments = turboArguments
-          Extensions = extensions
-          AppName = appName
-          Logger = logger }
-    | [| input |] ->
-        { InputFileName = resolveInputFileName input
-          OutputFileName = outputFileName
-          Verbose = verbosityLevel
-          Backend = "interpret"
-          RuntimeHost = defaultRuntimeHost
-          ExecutionThrottleEnabled = executionThrottleEnabled
-          ExecutionThrottleTargetStatementsPerSecond = executionThrottleTargetStatementsPerSecond
-          ExecutionThrottleMaxRunAheadMilliseconds = executionThrottleMaxRunAheadMilliseconds
-          SyntaxChecking = syntaxChecking
-          TurboHirOptimization = turboHirOptimization
-          TurboNativeRegions = turboNativeRegions
-          TurboLocalRegisterAllocation = turboLocalRegisterAllocation
-          TurboArguments = turboArguments
-          Extensions = extensions
-          AppName = appName
-          Logger = logger }
-    | _ ->
+    let settings =
         { InputFileName = inputFileName
           OutputFileName = outputFileName
           Verbose = verbosityLevel
@@ -335,6 +245,30 @@ let getSettings argv : RuntimeSettings =
           Extensions = extensions
           AppName = appName
           Logger = logger }
+    let withFiles input output (verbose: string) =
+        match Boolean.TryParse verbose with
+        | true, value -> { settings with InputFileName = resolveInputFileName input; OutputFileName = output; Verbose = value }
+        | _ -> raise (CommandLineError $"The third argument is true or false, for whether to print the compiler's reports, and not '{verbose}'.")
+    let runtimeHostOf (name: string) =
+        match name.Trim().ToLowerInvariant() with
+        | "" | "console" | "avalonia" | "gui" -> name
+        | _ -> raise (CommandLineError $"Unknown runtime host '{name}'. The hosts are console and avalonia.")
+
+    match argv with
+    | [||] -> settings
+    | [| input |] -> { settings with InputFileName = resolveInputFileName input; Backend = "interpret" }
+    | [| input; output |] ->
+        let resolvedInput = resolveInputFileName input
+        let resolvedOutput = resolveSiblingOutputPath resolvedInput output
+        { settings with
+            InputFileName = resolvedInput
+            OutputFileName = resolvedOutput
+            Backend = tryInferBackendFromOutput resolvedOutput |> Option.defaultValue defaultBackend }
+    | [| input; output; verbose |] -> withFiles input output verbose
+    | [| input; output; verbose; backendName |] -> { withFiles input output verbose with Backend = backendName }
+    | [| input; output; verbose; backendName; runtimeHostName |] ->
+        { withFiles input output verbose with Backend = backendName; RuntimeHost = runtimeHostOf runtimeHostName }
+    | _ -> raise (CommandLineError $"Too many arguments: '{argv[5]}' is the sixth. A name with spaces in it needs quotation marks.")
 
 let createLexer (input: AntlrInputStream) =
     let factory = CommonTokenFactory() :> ITokenFactory
@@ -442,7 +376,8 @@ let private lineTokens (text: string) start =
             while i < text.Length && isNamePart text[i] do i <- i + 1
             if i < text.Length && (text[i] = '$' || text[i] = '%') then i <- i + 1
             let word = text.Substring(at, i - at).ToUpperInvariant()
-            if word = "REM" || word.StartsWith("REMARK", StringComparison.Ordinal) then
+            // As in the grammar: remark_1 is a name, but remark$ is a remark.
+            if word = "REM" || word.TrimEnd('$', '%') = "REMARK" then
                 i <- text.Length
                 tokens.Add(at, OtherToken)
             else
@@ -464,11 +399,16 @@ type private InlineBlock =
 /// an earlier line are moved: an ELSE or END IF after a short IF on the same line stays with that IF.
 /// Each piece keeps the line's number and its own column. The result pairs each piece with whether
 /// it continues the line, which leaves the number's branch target with an earlier piece.
-let private layOutLine (line: string) =
+/// Colons at the end of a line mean nothing, so "FOR i=1 TO 3:" opens a loop as it does without one.
+let private layOutLine (sourceLine: string) =
     let numberEnd =
-        let digits = line |> Seq.skipWhile Char.IsWhiteSpace |> Seq.takeWhile Char.IsAsciiDigit |> Seq.length
-        if digits = 0 then 0 else (line.Length - line.TrimStart().Length) + digits
-    let tokens = lineTokens line numberEnd
+        let digits = sourceLine |> Seq.skipWhile Char.IsWhiteSpace |> Seq.takeWhile Char.IsAsciiDigit |> Seq.length
+        if digits = 0 then 0 else (sourceLine.Length - sourceLine.TrimStart().Length) + digits
+    let line, tokens =
+        let tokens = lineTokens sourceLine numberEnd
+        match tokens |> Array.tryFindIndexBack (fun (_, token) -> token <> Separator) with
+        | Some last when last + 1 < tokens.Length -> sourceLine.Substring(0, fst tokens[last + 1]).TrimEnd(), Array.take (last + 1) tokens
+        | _ -> sourceLine, tokens
     let wordAt index =
         if index < tokens.Length then
             match tokens[index] with
@@ -570,9 +510,12 @@ type private BlockKind =
     | WhenBlock
 
 /// A block statement on a laid-out line: one that opens a block running on to later lines, or an
-/// END of a block opened on an earlier line, with the END's character range.
+/// END of a block opened on an earlier line, with the END's character range. A loop with statements after
+/// it on its line is no block, but a later END may name it, and an END can be under a short IF.
 type private BlockEvent =
     | Opens of BlockKind * name: string
+    | OneLineLoop of BlockKind * name: string
+    | ClosesInShortIf of BlockKind * name: string * start: int * finish: int
     | Closes of BlockKind * name: string * start: int * finish: int
     | Else of start: int * finish: int
 
@@ -597,8 +540,10 @@ let private blockEvents (line: string) =
         match wordAt index with
         | "" -> ""
         | word -> line.Substring(fst tokens[index], word.Length)
+    // lineTokens gives a remark as an OtherToken, and a name such as remaining as a Word.
     let isRemark (first, _) =
-        Text.RegularExpressions.Regex.IsMatch(line.Substring(fst tokens[first]), @"^REM", Text.RegularExpressions.RegexOptions.IgnoreCase)
+        snd tokens[first] = OtherToken
+        && line.Substring(fst tokens[first]).StartsWith("REM", StringComparison.OrdinalIgnoreCase)
     // Statements as token ranges [first, next); a closing remark is no statement.
     let statements =
         let ranges = ResizeArray<int * int>()
@@ -612,6 +557,26 @@ let private blockEvents (line: string) =
     let events = ResizeArray<BlockEvent>()
     let mutable shortLoops: (BlockKind * string) list = []
     let mutable stopped = false
+    let isLoop kind name (loopKind, loopName) = loopKind = kind && String.Equals(loopName, name, StringComparison.OrdinalIgnoreCase)
+    // The statements that a short IF governs, from the one at a token of statement position: a loop there is a
+    // one-line loop, and an END FOR or END REPeat may be of a loop outside the IF.
+    let rec underShortIf first next =
+        match wordAt first, wordAt (first + 1) with
+        | "ELSE", _ -> underShortIf (first + 1) next
+        | "IF", _ ->
+            match seq { first .. next - 1 } |> Seq.tryFind (fun index -> wordAt index = "THEN") with
+            | Some thenAt -> underShortIf (thenAt + 1) next
+            | None -> ()
+        | ("FOR" | "REPEAT" | "REP") as keyword, _ ->
+            let loop = (if keyword = "FOR" then ForBlock else RepeatBlock), nameAt (first + 1)
+            events.Add(OneLineLoop loop)
+            shortLoops <- loop :: shortLoops
+        | "END", ("FOR" | "REPEAT" | "REP" as keyword) ->
+            let kind, name = (if keyword = "FOR" then ForBlock else RepeatBlock), nameAt (first + 2)
+            match shortLoops |> List.tryFindIndex (isLoop kind name) with
+            | Some found -> shortLoops <- List.skip (found + 1) shortLoops
+            | None -> if name <> "" then events.Add(ClosesInShortIf(kind, name, fst tokens[first], textEnd next))
+        | _ -> ()
     let opens isLast kind name =
         if isLast && shortLoops.IsEmpty then events.Add(Opens(kind, name)) else stopped <- true
     for position in 0 .. statements.Length - 1 do
@@ -619,7 +584,7 @@ let private blockEvents (line: string) =
             let first, next = statements[position]
             let isLast = position = statements.Length - 1
             let closes kind name =
-                match shortLoops |> List.tryFindIndex (fun (loopKind, loopName) -> loopKind = kind && String.Equals(loopName, name, StringComparison.OrdinalIgnoreCase)) with
+                match shortLoops |> List.tryFindIndex (isLoop kind name) with
                 | Some found -> shortLoops <- List.skip (found + 1) shortLoops
                 | None when shortLoops.IsEmpty -> events.Add(Closes(kind, name, fst tokens[first], textEnd next))
                 | None -> stopped <- true
@@ -627,11 +592,17 @@ let private blockEvents (line: string) =
             | "IF", _ ->
                 let thenAt = seq { first .. next - 1 } |> Seq.tryFind (fun index -> wordAt index = "THEN")
                 let statementAfterThen = thenAt |> Option.exists (fun index -> index < next - 1)
+                if not isLast || statementAfterThen then
+                    underShortIf first next
+                    for first, next in Seq.skip (position + 1) statements do underShortIf first next
                 opens (isLast && not statementAfterThen) IfBlock ""
             | ("FOR" | "REPEAT" | "REP") as keyword, _ ->
                 let kind = if keyword = "FOR" then ForBlock else RepeatBlock
                 let name = nameAt (first + 1)
-                if isLast then opens true kind name else shortLoops <- (kind, name) :: shortLoops
+                if isLast then opens true kind name
+                else
+                    events.Add(OneLineLoop(kind, name))
+                    shortLoops <- (kind, name) :: shortLoops
             | ("SELECT" | "SEL"), _ ->
                 // SELect ON x=1 TO 9 : ... is a one-line SELect.
                 let hasClause = line.Substring(fst tokens[first], textEnd next - fst tokens[first]).Contains '='
@@ -660,9 +631,12 @@ let private blockEvents (line: string) =
 ///   ignored, as is the END IF after it;
 /// - an END FOR or END REPeat reached through open IF and SELect blocks is a NEXT; those blocks
 ///   then end, and the loop is left ("END treated as NEXT.", "EXIT ... assumed."). Through any
-///   other block it closes the blocks inside its loop, and with no such loop open it is ignored.
+///   other block it closes the blocks inside its loop, and with no such loop open it is ignored;
+/// - but as on the QL, an END FOR or END REPeat of a loop that is on one line, or one under a short IF,
+///   is a NEXT;
+/// - a WHEN ERRor with statements after it on its line and no END WHEN ends with that line, as on the QL.
 /// The result is the new lines, each with whether it continues its source line and the source line,
-/// and a warning for each change; none when nothing needed changing.
+/// and a warning for each change that is not what the QL does; none when nothing needed changing.
 let private repairBlocks (lines: (string * bool * int) array) (basicLineNumbers: int option array) =
     let output = ResizeArray<string * bool * int>()
     let warnings = ResizeArray<string>()
@@ -711,22 +685,50 @@ let private repairBlocks (lines: (string * bool * int) array) (basicLineNumbers:
     let emit continues source (text: string) (before: ResizeArray<string>) (after: ResizeArray<string>) =
         let prefix = text.Substring(0, numberPrefixLength text)
         let added (statement: string) = if prefix = "" then statement else prefix + " " + statement
-        before |> Seq.iteri (fun index statement -> output.Add(added statement, (if index = 0 then continues else true), source))
-        output.Add(text, (continues || before.Count > 0), source)
+        // The line's own text keeps its number, for GO TO goes there and not to an END that is assumed before it.
+        for statement in before do output.Add(added statement, true, source)
+        output.Add(text, continues, source)
         for statement in after do output.Add(added statement, true, source)
-    for text, continues, source in lines do
+    let events = lines |> Array.map (fun (text, _, _) -> blockEvents text)
+    /// The last piece of the line of a WHEN ERRor that has statements after it there and no END WHEN.
+    let endOfOneLineClause index =
+        let sourceOf piece = let (_, _, source) = lines[piece] in source
+        let last = seq { index .. lines.Length - 1 } |> Seq.takeWhile (fun piece -> sourceOf piece = sourceOf index) |> Seq.last
+        let next =
+            seq { index + 1 .. lines.Length - 1 }
+            |> Seq.collect (fun piece -> events[piece])
+            |> Seq.tryFind (function Opens((WhenBlock | DefineBlock), _) | Closes((WhenBlock | DefineBlock), _, _, _) -> true | _ -> false)
+        match next with
+        | Some(Closes(WhenBlock, _, _, _)) -> None
+        | _ when last = index -> None
+        | _ -> Some last
+    let mutable clauseEnd = None
+    let mutable changed = false
+    // The one-line loops so far of the main program and of the routine that is open.
+    let mainLoops = Collections.Generic.HashSet<BlockKind * string>(HashIdentity.Structural)
+    let routineLoops = Collections.Generic.HashSet<BlockKind * string>(HashIdentity.Structural)
+    let oneLineLoops () =
+        if stack.Exists(fun (kind, _, _) -> kind = DefineBlock) then routineLoops else mainLoops
+    for index in 0 .. lines.Length - 1 do
+        let text, continues, source = lines[index]
         let before = ResizeArray<string>()
         let after = ResizeArray<string>()
         let mutable current = text
         let replace start finish (replacement: string) =
             current <- current.Substring(0, start) + replacement.PadRight(finish - start) + current.Substring(finish)
-        for event in blockEvents text do
+        for event in events[index] do
             match event with
+            | Opens(WhenBlock, _) when clauseEnd.IsNone && (endOfOneLineClause index).IsSome -> clauseEnd <- endOfOneLineClause index
             | Opens(DefineBlock, name) ->
                 match findBack 0 (fun (kind, _, _) -> kind = DefineBlock) with
                 | Some routine -> closeAbove routine before source 1
                 | None -> ()
                 stack.Add(DefineBlock, name, source)
+                routineLoops.Clear()
+            | OneLineLoop(kind, name) -> oneLineLoops().Add(kind, name.ToUpperInvariant()) |> ignore
+            | ClosesInShortIf(_, name, start, finish) ->
+                replace start finish $"NEXT {name}"
+                changed <- true
             | Opens(kind, name) -> stack.Add(kind, name, source)
             | Closes(DefineBlock, _, start, _) ->
                 match findBack 0 (fun (kind, _, _) -> kind = DefineBlock) with
@@ -771,9 +773,16 @@ let private repairBlocks (lines: (string * bool * int) array) (basicLineNumbers:
                     | Some index ->
                         closeAbove (index + 1) before source start
                         stack.RemoveAt index
+                    | None when oneLineLoops().Contains(kind, name.ToUpperInvariant()) ->
+                        replace start finish $"NEXT {name}"
+                        changed <- true
                     | None ->
                         replace start finish ""
                         warn source start $"spare {endText kind name} ignored, as Turbo ignores it."
+        if clauseEnd = Some index then
+            clauseEnd <- None
+            after.Add(endText WhenBlock "")
+            warn source 1 $"END WHEN assumed at the end of {lineName source}, where a WHEN ERRor on one line ends."
         emit continues source current before after
     // The end of the program closes what is still open, after its last numbered line.
     if stack.Count > 0 then
@@ -783,7 +792,7 @@ let private repairBlocks (lines: (string * bool * int) array) (basicLineNumbers:
         closeAbove 0 atEnd source 1
         let prefix = text.Substring(0, numberPrefixLength text)
         for statement in atEnd do output.Add((if prefix = "" then statement else prefix + " " + statement), true, source)
-    if warnings.Count = 0 then None else Some(output.ToArray(), List.ofSeq warnings)
+    if warnings.Count = 0 && not changed then None else Some(output.ToArray(), List.ofSeq warnings)
 
 /// The order of a program's lines, as indexes, and a warning for each line moved or replaced.
 /// QDOS's LOAD enters each line by its number, so a line out of order moves to its place and a
@@ -967,6 +976,7 @@ let private moveReferencesIntoRoutines lines =
     if lines |> List.exists (fun (Line(_, _, stmts)) -> List.exists isReference stmts) then loop [] [] lines else lines
 
 let normalizeAst ast =
+    let holdsLoop = List.exists (function ForStmt _ | RepeatStmt _ -> true | _ -> false)
     let routineNames =
         let (Program(_, lines)) = ast
         lines
@@ -1072,65 +1082,133 @@ let normalizeAst ast =
     and normalizeLine (Line(pos, lineNumber, stmts)) =
         Line(pos, lineNumber, List.map normalizeStmt stmts)
 
-    and tryExtractFlatFor stmts =
-        match stmts with
-        | [ ForStmt(pos, name, prefixExprs, startExpr, endExpr, suffixExprs, stepExpr, StatementBlock inlineStmts, closingName) ] ->
-            Some(pos, name, prefixExprs, startExpr, endExpr, suffixExprs, stepExpr, inlineStmts, closingName)
+    // A loop with statements after it on its line repeats those, and a later NEXT finds it finished. But of
+    // two such loops on a line, only the inner one ends there on the QL: the other goes on to its NEXT.
+    and tryExtractFlatLoop stmts =
+        match List.tryLast stmts with
+        | Some(ForStmt(pos, name, _, _, _, _, _, StatementBlock inlineStmts, _) as stmt)
+        | Some(RepeatStmt(pos, name, StatementBlock inlineStmts, _) as stmt) when holdsLoop inlineStmts ->
+            Some(pos, name, inlineStmts, List.take (stmts.Length - 1) stmts, stmt)
         | _ -> None
 
+    /// The statements of a line before and after the NEXT of a loop.
     and tryMatchClosingNext loopName stmts =
-        let normalizedLoopName = normalizeIdentifier loopName
-        match stmts with
-        | NextStmt(_, nextName) :: trailing ->
-            let normalizedNext =
-                if String.IsNullOrWhiteSpace nextName then ""
-                else normalizeIdentifier nextName
-            if normalizedNext = "" || normalizedNext = normalizedLoopName then
-                Some trailing
-            else
-                None
-        | _ -> None
+        let closes stmt =
+            match stmt with
+            | NextStmt(_, nextName) -> String.IsNullOrWhiteSpace nextName || normalizeIdentifier nextName = normalizeIdentifier loopName
+            | _ -> false
+        match List.tryFindIndex closes stmts with
+        | Some index -> Some(List.take index stmts, List.skip (index + 1) stmts)
+        | None -> None
+
+    /// Whether a line has a statement of one of two kinds about a loop in it: a NEXT outside other loops of that
+    /// name, or another loop of that name.
+    and mentionsLoop asNext loopName (Line(_, _, stmts)) =
+        let isLoop name = normalizeIdentifier name = normalizeIdentifier loopName
+        let rec inBlock block =
+            match block with
+            | StatementBlock stmts -> List.exists inStmt stmts
+            | LineBlock lines -> List.exists (mentionsLoop asNext loopName) lines
+        and inStmt stmt =
+            match stmt with
+            | NextStmt(_, name) -> asNext && isLoop name
+            | ForStmt(_, name, _, _, _, _, _, body, _)
+            | RepeatStmt(_, name, body, _) -> if isLoop name then not asNext else inBlock body
+            | IfStmt(_, _, thenBlock, elseBlock) -> inBlock thenBlock || Option.exists inBlock elseBlock
+            | SelectStmt(_, _, clauses) -> clauses |> List.exists (fun (SelectClause(_, _, _, body)) -> Option.exists inBlock body)
+            | _ -> false
+        List.exists inStmt stmts
+
+    /// The rest of the body of a loop that goes on to its NEXT, and the lines after it. There can be more than
+    /// one: when there is no further pass, the program goes on after the NEXT.
+    and tryTakeToLastNext loopName lines =
+        let endsSearch (Line(_, _, stmts) as line) =
+            stmts |> List.exists (function ProcedureDef _ | FunctionDef _ -> true | _ -> false) || mentionsLoop false loopName line
+        let candidates = lines |> List.takeWhile (endsSearch >> not)
+        candidates
+        |> List.tryFindIndexBack (mentionsLoop true loopName)
+        |> Option.map (fun last ->
+            let (Line(pos, lineNumber, stmts)) = candidates[last]
+            let before, after = List.take last lines, List.skip (last + 1) lines
+            match List.tryFindIndexBack (function NextStmt(_, name) -> normalizeIdentifier name = normalizeIdentifier loopName | _ -> false) stmts with
+            | Some index ->
+                // A GO TO the line of the NEXT goes to the end of the loop's body.
+                let trailing = List.skip (index + 1) stmts
+                before @ [ Line(pos, lineNumber, List.take index stmts) ],
+                (if trailing.IsEmpty then after else Line(pos, None, trailing) :: after)
+            | None ->
+                // The NEXT is inside another block, and the end of that block leaves the loop.
+                before @ [ candidates[last]; Line(pos, None, [ ExitStmt(pos, loopName) ]) ], after)
+
+    and withLines body stmt =
+        match stmt with
+        | ForStmt(pos, name, prefixExprs, startExpr, endExpr, suffixExprs, stepExpr, _, closingName) ->
+            ForStmt(pos, name, prefixExprs, startExpr, endExpr, suffixExprs, stepExpr, LineBlock body, closingName)
+        | RepeatStmt(pos, name, _, closingName) -> RepeatStmt(pos, name, LineBlock body, closingName)
+        | other -> other
+
+    /// Whether a FOR can have no value at all to go through.
+    and canBeEmpty stmt =
+        let isRange item = match item with SliceRange _ | BinaryExpr(_, _, _, SliceRange _, _) -> true | _ -> false
+        // A bound like $FF is not read here, and the loop is then taken as one that can be empty.
+        let number (text: string) =
+            match Double.TryParse(text, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
+            | true, value -> Some value
+            | _ -> None
+        match stmt with
+        | ForStmt(_, _, [], NumberLiteral(_, _, first), NumberLiteral(_, _, last), _, None, _, _) when Option.isSome (number first) && Option.isSome (number last) ->
+            number first > number last
+        | ForStmt(_, _, [], _, _, laterItems, _, _, _) -> List.forall isRange laterItems
+        | _ -> false
+
+    /// A loop that goes on to its NEXT after a line it shares with another loop. When it has no pass at all, the QL
+    /// skips only that line and runs the lines up to the NEXT once, which then finds the loop finished.
+    and withLinesOfEmptyLoop pos linesAfter loopStmt =
+        let isEmptyLine (Line(_, _, stmts)) = stmts |> List.forall (function Remark _ -> true | _ -> false)
+        match linesAfter |> List.tryPick (fun (Line(_, number, _)) -> number), loopStmt with
+        | Some target, ForStmt(_, name, prefixExprs, startExpr, endExpr, suffixExprs, stepExpr, LineBlock body, closingName)
+            when canBeEmpty loopStmt && not (List.forall isEmptyLine linesAfter) ->
+            let number text = NumberLiteral(freshNodeId (), pos, text)
+            let hadPass () = Identifier(freshNodeId (), pos, $"for_{target}_had_pass%%")
+            let setPass value = Assignment(pos, hadPass (), number value)
+            let loop =
+                ForStmt(pos, name, prefixExprs, startExpr, endExpr, suffixExprs, stepExpr,
+                        LineBlock(Line(pos, None, [ setPass "1" ]) :: body), closingName)
+            let runLines = StatementBlock [ setPass "1"; GotoStmt(pos, number (string target)) ]
+            [ setPass "0"; loop; IfStmt(pos, BinaryExpr(freshNodeId (), pos, "=", hadPass (), number "0"), runLines, None) ]
+        | _ -> [ loopStmt ]
 
     and normalizeLines lines =
-        let rec consumeFlatFor loopName depth collected remaining =
+        let rec consumeFlatLoop loopName depth collected remaining =
             match remaining with
             | [] -> None
             | (Line(_, _, stmts) as line) :: tail ->
                 match tryMatchClosingNext loopName stmts with
-                | Some trailingStmts when depth = 0 ->
-                    let remainingLines =
-                        match trailingStmts with
-                        | [] -> tail
-                        | _ ->
-                            match line with
-                            | Line(pos, lineNumber, _) -> Line(pos, lineNumber, trailingStmts) :: tail
-                    Some(List.rev collected, remainingLines)
+                | Some(leadingStmts, trailingStmts) when depth = 0 ->
+                    // A GO TO the line of the NEXT goes to the end of the loop's body.
+                    let (Line(pos, lineNumber, _)) = line
+                    let remainingLines = if trailingStmts.IsEmpty then tail else Line(pos, None, trailingStmts) :: tail
+                    Some(List.rev (Line(pos, lineNumber, leadingStmts) :: collected), remainingLines)
                 | _ ->
                     let nextDepth =
-                        match tryExtractFlatFor stmts, stmts with
+                        match tryExtractFlatLoop stmts, stmts with
                         | Some _, _ -> depth + 1
                         | None, NextStmt _ :: _ when depth > 0 -> depth - 1
                         | _ -> depth
-                    consumeFlatFor loopName nextDepth (line :: collected) tail
+                    consumeFlatLoop loopName nextDepth (line :: collected) tail
 
         let rec loop acc remaining =
             match remaining with
             | [] -> List.rev acc
             | (Line(linePos, lineNumber, stmts) as line) :: tail ->
-                match tryExtractFlatFor stmts with
-                | Some(forPos, name, prefixExprs, startExpr, endExpr, suffixExprs, stepExpr, inlineStmts, closingName) ->
-                    match consumeFlatFor name 0 [] tail with
+                match tryExtractFlatLoop stmts with
+                | Some(loopPos, name, inlineStmts, leadingStmts, loopStmt) ->
+                    match tryTakeToLastNext name tail |> Option.orElseWith (fun () -> consumeFlatLoop name 0 [] tail) with
                     | Some(bodyLines, rest) ->
-                        let normalizedBodyLines = normalizeLines bodyLines
-                        let bodyBlock =
-                            match inlineStmts, normalizedBodyLines with
-                            | [], bodyOnly -> LineBlock(bodyOnly)
-                            | inlineOnly, [] -> StatementBlock(List.map normalizeStmt inlineOnly)
-                            | inlineOnly, bodyOnly ->
-                                LineBlock(Line(forPos, forPos.BasicLineNo, List.map normalizeStmt inlineOnly) :: bodyOnly)
-                        let normalizedFor =
-                            ForStmt(forPos, name, prefixExprs, startExpr, endExpr, suffixExprs, stepExpr, bodyBlock, closingName)
-                        loop (Line(linePos, lineNumber, [ normalizedFor ]) :: acc) rest
+                        // An inner loop on the line may have its own NEXT later, too.
+                        let body = normalizeLines (Line(loopPos, None, inlineStmts) :: bodyLines)
+                        let normalizedLoop = loopStmt |> withLines [] |> normalizeStmt |> withLines body |> withLinesOfEmptyLoop loopPos bodyLines
+                        loop (Line(linePos, lineNumber, List.map normalizeStmt leadingStmts @ normalizedLoop) :: acc) rest
                     | None ->
                         loop (normalizeLine line :: acc) tail
                 | None ->
@@ -1255,6 +1333,7 @@ let runSemanticAnalysisWithExtensions extensions (astRoot: Ast) =
           RoutineSymbols = Map.empty
           ParameterSymbols = Map.empty
           ActiveLoops = []
+          InClause = false
           WholeArrayArguments = Set.empty }
 
     let (finalState: ProcessingState, _) = State.run (semanticAnalysisState extensions) initialState
@@ -1290,7 +1369,7 @@ let turboIrOptionsFromState (state: ProcessingState) =
         | true, value -> Some(HIR.ConstInt value)
         | _ ->
             match Double.TryParse(valueText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
-            | true, value -> Some(HIR.ConstFloat value)
+            | true, _ -> SBRuntime.RuntimeValues.tryParseNumber valueText |> Option.map HIR.ConstFloat
             | _ -> None
 
     let manifests =

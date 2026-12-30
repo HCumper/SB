@@ -1,7 +1,9 @@
 module SBRuntimeTests.AvaloniaControllerTests
 
+open System
 open NUnit.Framework
 
+open SBRuntime
 open SBRuntimeTests.HostInputContract
 
 [<Test>]
@@ -70,6 +72,31 @@ let ``avalonia controller queues printable text to runtime input when no prompt 
     | _ -> Assert.Fail("Printable text was not queued to the runtime input device as expected.")
 
 [<Test>]
+let ``avalonia controller queues the QL's codes for ENTER and the cursor keys`` () =
+    let harness = createAvaloniaHarness ()
+    let codes =
+        [ for windowCode in [ 13; 28; 29; 30; 31; 27 ] do
+            harness.HandleSpecialKey.Invoke(harness.Controller, [| box (keyInfo windowCode) |]) |> ignore
+            yield! harness.Host.Input.ReadKey() |> Option.map _.KeyCode |> Option.toList ]
+    Assert.That(codes, Is.EqualTo<int list> [ 10; 192; 200; 208; 216; 27 ])
+
+[<Test>]
+let ``console keys have the QL's codes`` () =
+    let code (key: ConsoleKey) (character: char) = QlKeys.ofConsoleKey (ConsoleKeyInfo(character, key, false, false, false))
+    let codes =
+        [ code ConsoleKey.Enter '\r'
+          // Input that is redirected has no key, only the character.
+          code (enum 0) '\r'
+          code (enum 0) '\n'
+          code ConsoleKey.LeftArrow '\000'
+          code ConsoleKey.RightArrow '\000'
+          code ConsoleKey.UpArrow '\000'
+          code ConsoleKey.DownArrow '\000'
+          code ConsoleKey.A 'a'
+          code ConsoleKey.Escape '\027' ]
+    Assert.That(codes, Is.EqualTo<int list> [ 10; 10; 10; 192; 200; 208; 216; 97; 27 ])
+
+[<Test>]
 let ``avalonia controller queues special keys and exposes transient key rows without prompt`` () =
     let harness = createAvaloniaHarness ()
     let enter = keyInfo 13
@@ -84,7 +111,7 @@ let ``avalonia controller queues special keys and exposes transient key rows wit
 
     match queued with
     | Some key ->
-        Assert.That(key.KeyCode, Is.EqualTo(13))
+        Assert.That(key.KeyCode, Is.EqualTo(10))
         Assert.That(key.Character, Is.EqualTo(None))
     | None -> Assert.Fail("Enter key was not queued to the runtime input device.")
 

@@ -4,13 +4,13 @@ Current status of recognized SuperBASIC and project-specific built-ins.
 
 Primary references:
 
-- [SB/BuiltIns.fs](/C:/Source/SB/SB/BuiltIns.fs)
-- [SB/Interpreter.fs](/C:/Source/SB/SB/Interpreter.fs)
-- [SB/CSharpRuntime/GeneratedRuntime.cs](/C:/Source/SB/SB/CSharpRuntime/GeneratedRuntime.cs)
-- [SB/CRuntime/sbruntime_c.c](/C:/Source/SB/SB/CRuntime/sbruntime_c.c)
-- [SBRuntime/BuiltInFunctions.fs](/C:/Source/SB/SBRuntime/BuiltInFunctions.fs)
-- [SBRuntime/BuiltInStatements.fs](/C:/Source/SB/SBRuntime/BuiltInStatements.fs)
-- [SBRuntime/ManagedBuiltInBridge.fs](/C:/Source/SB/SBRuntime/ManagedBuiltInBridge.fs)
+- [SB/BuiltIns.fs](SB/BuiltIns.fs)
+- [SB/Interpreter.fs](SB/Interpreter.fs)
+- [SB/CSharpRuntime/GeneratedRuntime.cs](SB/CSharpRuntime/GeneratedRuntime.cs)
+- [SB/CRuntime/sbruntime_c.c](SB/CRuntime/sbruntime_c.c)
+- [SBRuntime/BuiltInFunctions.fs](SBRuntime/BuiltInFunctions.fs)
+- [SBRuntime/BuiltInStatements.fs](SBRuntime/BuiltInStatements.fs)
+- [SBRuntime/ManagedBuiltInBridge.fs](SBRuntime/ManagedBuiltInBridge.fs)
 
 Status markers:
 
@@ -55,7 +55,7 @@ Implemented in `SBRuntime/BuiltInFunctions.fs` and usable by the interpreter and
 - `[x] FILL$`
 - `[x] GETENV$`
 - `[x] INKEY`
-- `[x] INKEY$`
+- `[x] INKEY$`, with the QL's codes for ENTER (10) and the cursor keys (192, 200, 208 and 216: left, right, up and down)
 - `[x] INSTR`
 - `[x] INT`
 - `[x] KEYROW`
@@ -83,14 +83,14 @@ Shared statement helpers in `SBRuntime/BuiltInStatements.fs`:
 
 - `[x] PRINT` formatting, including comma zones and trailing semicolon continuation markers. Items after `;` are written with nothing between them, as on the QL.
 - `[x]` Number text, as the QL ROM writes it: 7 significant digits, no leading zero (`.5`), and E form below .1 and from one million (`1E-2`, `1E6`), from `RuntimeValues.formatNumber`. The generated C runtime follows the same rule.
-- `[x] INPUT` line splitting and typed value parsing.
+- `[x] INPUT` typed value parsing. Each variable takes a line of its own: a string the whole of it, a number the one it starts with (`7.5x` is 7.5). A line that starts with no number is error -17, and the end of a file is error -10, as on the QL.
 
 ## Interpreter
 
 Interpreter-only or interpreter-reference support in `SB/Interpreter.fs`:
 
 - `[x] PRINT`
-- `[x] INPUT`
+- `[x] INPUT`. From a file it works out its prompts but does not write them, as on the QL.
 - `[x] REFERENCE`
 - `[x] RANDOMISE`
 - `[x] STOP`
@@ -118,6 +118,11 @@ Interpreter file, channel, and program-management built-ins:
 - `[~] COPY`
 - `[~] COPY_N`
 - `[~] MOVE`
+- `[~] RENAME`
+- `[~] SET_POSITION`
+- `[~] TRUNCATE`
+- `[x] FPOS`
+- `[x] GET`, `PUT`, `BGET` and `BPUT`, with the QL's format of the numbers and strings in the file. A float variable that gives the place to start, as in `GET #7\n,x`, is given the place after the last item, unless a FOR loop has used it, as in Toolkit II.
 - `[~] LOAD`
 - `[~] LRUN`
 - `[~] MERGE`
@@ -215,7 +220,7 @@ Interpreter no-op compatibility placeholders:
 Generated C# has direct runtime support for:
 
 - `[x] PRINT`
-- `[x] INPUT`
+- `[x] INPUT`. From a file it works out its prompts but does not write them, as on the QL.
 - `[x] REFERENCE`
 - `[x] RANDOMISE`
 - `[x] STOP`
@@ -254,6 +259,12 @@ Generated C# delegates these statement families through `ManagedBuiltInBridge` o
 - `[~] COPY`
 - `[~] COPY_N`
 - `[~] MOVE`
+- `[~] RENAME`
+- `[~] SET_POSITION`
+- `[~] TRUNCATE`
+- `[~] SET_CHANNEL`
+- `[x] FPOS`
+- `[x] GET`, `PUT`, `BGET` and `BPUT`, with the QL's format of the numbers and strings in the file. A float variable that gives the place to start, as in `GET #7\n,x`, is given the place after the last item, unless a FOR loop has used it, as in Toolkit II.
 - `[~] DIR`
 - `[~] CLS`
 - `[~] WINDOW`
@@ -371,7 +382,7 @@ Generated C function support includes:
 Generated C statement support includes:
 
 - `[x] PRINT`
-- `[x] INPUT`
+- `[x] INPUT`. From a file it works out its prompts but does not write them, as on the QL.
 - `[x] REFERENCE`
 - `[x] RANDOMISE`
 - `[x] STOP`
@@ -394,6 +405,9 @@ Generated C statement support includes:
 - `[~] DELETE`
 - `[~] COPY`
 - `[~] COPY_N`
+- `[~] RENAME`
+- `[x] FPOS`
+- `[x] GET`, `PUT`, `BGET` and `BPUT`, with the QL's format of the numbers and strings in the file. A float variable that gives the place to start, as in `GET #7\n,x`, is given the place after the last item, unless a FOR loop has used it, as in Toolkit II.
 - `[~] CLS`
 - `[~] WINDOW`
 - `[~] AT`
@@ -502,6 +516,7 @@ Language keywords handled by parser/lowering rather than callable built-ins:
 - Host/channel behavior is pragmatic and file-system based, not full QL device semantics.
 - Only the interpreter draws as the QL does. Generated C# and C do not share its screen: they do not produce the picture, and their `LINE` joins points that have no `TO` between them.
 - Generated C# has better parity than generated C, but neither generated backend should be treated as fully equivalent to the interpreter: both support fewer built-ins. Arithmetic, comparisons, loops, arrays and strings follow the QL ROM in all three.
+- `BEEP` takes the QL's duration, in units of 72 millionths of a second, and pitch, and the program goes on while it sounds. The interpreter's console host is silent, though `BEEPING` tells when the sound would end. Generated C# plays the pitch, and generated C the console's bell.
 - `PAUSE` counts 50 units a second and ends with a key, as on the QL. Without a value, or with a negative one, it waits for a key as long as it takes. When the input comes from a file, generated C# and C end such a `PAUSE` when the file does, but the interpreter's console host has no keys then and goes on waiting.
 - `WAIT`, which is SB's own, counts milliseconds.
 - Generated C# and C programs stop at `RETRY_HERE` with a "not supported" error, and their `RETRY` always retries the statement that failed.

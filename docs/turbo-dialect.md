@@ -21,6 +21,8 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
 - A string literal can be sliced, and either end of a slice left out: `"JanFebMar"(4 TO 6)` is
   `Feb`, `"abcdef"(3)` is `c`, `a$( TO 3)` and `a$(5 TO )` take the start and the rest.
 - `REM` is short for `REMark` when no letter, digit, `_`, `$` or `%` follows it.
+- `REMark` starts a remark when no letter, digit or `_` follows it. A longer name, such as
+  `remark_1` or `remarkLoop`, is an ordinary name, as on the QL.
 
 ## Statements and lines
 
@@ -36,11 +38,36 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
 - `SELect ON` a plain variable tests the variable itself at each clause, as Turbo does, rather
   than a copy declared LOCal on every call of the routine (Getsym, P 24858). The selector is
   copied only when it is not a plain variable or a clause value calls a function.
+- A clause's values are worked out in order, as on the QL, up to the first that matches. A range's
+  upper bound is left out when its lower one already rules a match out. An error in a value, as in
+  `=1/z`, is not reported, and the clause does not match. One inside a function of the program
+  that a value calls is reported.
+- A single value in a clause matches when `==` would say so: numbers that are nearly equal, and
+  strings without regard to case.
 - `IF a THEN` or `IF a :` with nothing after it starts a long-form IF; anything after the
   `THEN` or colon, a `REMark` included, makes it short-form (P 22298). The THEN part may be
   empty: `IF a THEN : ELSE b`, `IF a : ELSE b` and `IF a THEN ELSE b`.
+- Colons at the end of a line do nothing, as on the QL. `FOR i=1 TO 3:` starts a block, and so do
+  `REPeat a:`, `ELSE:` and `SELect ON x:`.
+- A loop with statements after it on its line ends with that line, as on the QL: `FOR i=1 TO 3 :
+  PRINT i`. A `NEXT i` or `END FOR i` on a later line does nothing, and SB gives a warning. When the
+  line holds another loop inside the first, a later `NEXT`, `END FOR` or `END REPeat` for the outer
+  one ends the outer loop there, as on the QL. If such an outer `FOR` has nothing to go through, as
+  in `FOR i=1 TO 0`, the QL and SB skip only its own line and run the lines up to its end once.
+- `NEXT` goes on with the loop when there is another pass. When there is none, the program goes on
+  with the statement after the `NEXT`, as on the QL and in Turbo, and not after the loop: with
+  `FOR i=1 TO 5`, `IF t(i)=5 THEN EXIT i`, `NEXT i`, `PRINT "not found"` and `END FOR i`, the
+  message comes only when no `EXIT` was made. An `END FOR` under a short-form IF does the same.
+  One case differs in code for the QL: when only a range with nothing in it is left of a list, as in
+  `FOR i=3,7 TO 6`, such a `NEXT` leaves the loop.
 - `FOR` takes a list of values and ranges, run in order: `FOR i = 1 TO 3, 7, 10 TO 6 STEP -2, 20`
-  gives 1, 2, 3, 7, 10, 8, 6, 20.
+  gives 1, 2, 3, 7, 10, 8, 6, 20. As on the QL, FOR sets its variable to 0 before it works out
+  the values, and to a range's start before that range's end and step: `FOR n=n TO 5` starts at 0,
+  and `FOR n=1 TO n+2` ends at 3. A parameter that stands for the variable changes with it: after
+  `DEFine PROCedure p(last)`, `FOR n=1 TO last` makes one pass when `p n` is called.
+- A variable belongs to the last `FOR` loop that it was in, as on the QL. So a loop ends early when it
+  calls a procedure that runs a `FOR` on the same variable to its end. Make the variable `LOCal` in the
+  procedure to keep them apart.
 - `SELect` can test on its own line: `SELect ON j=0,8,32 : PRINT "hit"`, or `SELect ON j :
   =1 : a : =8 : b`. Several `=` clauses may share a line; the lines after it belong to the last.
 - A routine can be defined on one line: `DEFine PROCedure p(x) : PRINT x : END DEFine`. It
@@ -55,6 +82,10 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
 - A name that looks like a device or file, such as `ram1_x`, `flp1_`, `win1_dir_f`, `ser1` or
   `con_512x256a0x0`, is passed to a resident routine as its own name when the program never
   assigns or declares it, as SuperBASIC passes an unset name: `OPEN #3,ser1`, `DELETE ram1_x`.
+- `OPEN_NEW`, `COPY` and `RENAME` never replace a file: when there is one with the new name they
+  report "already exists" (error -8), as the ROM does. `DELETE` it first; that is no error when there
+  is no such file. A file that is open for writing is in use (error -9) for anything else that
+  would open, copy, rename or delete it. Several channels can have a file open for reading.
 - `INPUT` lays out its prompts with PRINT's separators, and a prompt may follow a variable:
   `INPUT "Name";n$,"Age";a`. Turbo compiles one INPUT context (IR 282) for the statement; SB
   compiles one for each run of prompts and the variables after them, which looks the same on
@@ -83,12 +114,25 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
   resumes after the last `RETRY_HERE` for its level, as in Turbo, even when the error
   happened inside a procedure or function. Before the first `RETRY_HERE`, compiled code
   resumes at the start of the program, and the interpreter retries the statement that
-  failed, as SuperBASIC does. The interpreter stops with "not found" when the block
+  failed, as SuperBASIC does. The interpreter stops with "not found" when the routine
   that ran `RETRY_HERE` has finished, where Turbo would resume there. The C and C# back ends
   always retry the statement, and their programs stop at `RETRY_HERE` with a "not
   supported" error.
+- A `WHEN ERRor` clause that reaches its `END WHEN` goes on after the statement that failed, as
+  `CONTINUE` does. A clause with statements on the line of its `WHEN ERRor`, and no `END WHEN`
+  later, ends with that line, with a warning.
+- A `WHEN ERRor` clause in the main program can use the names that only procedures and functions
+  declare. While such a routine runs, they are its variables, as on the QL.
 - Lines out of number order are put in order, as LOAD puts them, with a warning; a later line
   with the same number replaces an earlier one. This applies when every line is numbered.
+- A `GO TO` or `GO SUB` to a line that does not exist goes to the next one that does, as on the
+  QL, and after the last line the program ends. The line of an `END FOR` or `END REPeat` goes on
+  with the loop's next pass. That of an `ELSE`, `END IF`, `ON` or `END SELect` goes on after the
+  block, and that of a routine's own `END DEFine` returns from it.
+- A line number worked out above 32767, as in `GO TO 32768`, is an overflow error (-18), as on the
+  QL. This is so for `GO SUB`, `RESTORE`, `RETRY` and `CONTINUE` too.
+- `ON n GO TO` and `ON n GO SUB` round `n` to a whole number. When their list has no such line
+  that is error -4, "out of range", as on the QL.
 - A block left unfinished is closed where Turbo's parser closes it, with a warning
   (P 22842-23058, 23466, 23602-23714). A `DEFine`, an `END DEFine` or the end of the program
   closes the blocks open in a routine. An `END IF`, `END SELect` or `END WHEN` closes the
@@ -147,7 +191,9 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
   the array passed. Each name must be a formal parameter. Multiple shaped declarations of the
   same parameter must agree on its rank.
 - A routine may index an array that a caller declares with `LOCal`: SuperBASIC's LOCal names
-  are visible to the routines a routine calls. A routine's own scalar still cannot be indexed.
+  are visible to the routines a routine calls. Such a name can also be passed on to another
+  routine, where it is the caller's variable even if a global one has the same name. A
+  routine's own scalar still cannot be indexed.
 - `LEN` takes any value; a number is measured as its string form, so `LEN(123)` is 3.
 - `RETurn` converts its value to the function's type, as an assignment would.
 - Compile with `--turbo-arguments` to pass arguments as Turbo does. Only a formal that a
@@ -167,7 +213,7 @@ SB follows for it; "P" numbers are lines of Turbo's parser source.
 
 ## Corrections to Turbo's library
 
-SB corrects two faults in Turbo's own runtime library, `lib537`, in the programs it compiles. The
+SB corrects four faults in Turbo's own runtime library, `lib537`, in the programs it compiles. The
 `turboir` output holds no library code, so Turbo's code generator still builds them in.
 
 - A FOR loop with a floating point variable could run past its end, never end, or make no pass. It
@@ -180,6 +226,11 @@ SB corrects two faults in Turbo's own runtime library, `lib537`, in the programs
   Turbo pushes one in a way that clears the register.
 - A negative subscript in an array element passed to a resident routine by reference reached memory
   outside the array. It now stops the program with "out of range".
+- `x+1` gave 1 when `x` was 2^31 or more. So did `x+2` from 2^32 and `x+4` from 2^33. The library has
+  a short way to add these constants, and took it for a number below 1 when `x` was that large.
+- A power of 2 usually lost a fraction of .25, .5 or .75: `2^.5` gave 1, `2^1.5` gave 2 and `2^2.75`
+  gave 4. `2^2047` and more did not stop with an overflow. Both came from the library's short way for
+  whole powers of 2.
 
 ## Where compiled programs differ from SuperBASIC
 
@@ -194,19 +245,60 @@ the JS ROM; the interpreter and the C and C# back ends follow the ROM in all of 
   fewer: `FOR i=1 TO 0 STEP -.1` makes 10 passes, not 11.
 - `STEP 0` repeats until something leaves the loop. SuperBASIC makes one pass, or none when the
   start is not below the end.
-- A power of 2 usually loses a fraction of .25, .5 or .75: `2^.5` gives 1, `2^1.5` gives 2 and
-  `2^2.75` gives 4. This is a fault in Turbo's short cut for base 2. Fractions such as .3, other
-  bases and `SQRT(2)` are right.
 - Assigning outside a string's text, as in `a$(9)="x"` when `a$` has 6 characters, is ignored.
   SuperBASIC stops with "out of range".
 - A character between the end of a string's text and the size DIM gave it is whatever was in
   memory. In SuperBASIC it is a space.
-- After `CONTINUE` in a level 0 handler, the program stops with the error. SuperBASIC goes on with
-  the next statement. Use `RETRY_HERE` and `RETRY`.
+- After `CONTINUE` in a level 0 handler, or at its `END WHEN`, the program stops with the error.
+  SuperBASIC goes on with the next statement. Use `RETRY_HERE` and `RETRY`.
+- An error in a value of a `SELect` clause, as in `=1/z`, stops the program or goes to its handler.
+  SuperBASIC passes over the clause, though Minerva reports the error too.
+- A string variable with no `DIM` or `LOCal` size holds 100 characters, and what is longer is cut off
+  without an error. SuperBASIC strings grow up to 32767. Give the variable a size: `DIM a$(500)`.
+- `PRINT` writes numbers with 9 digits, where SuperBASIC writes 7: `1/3` is `.333333333`.
+- `!` followed at once by `,` or `TO` in a `PRINT` does nothing. In SuperBASIC its space counts.
+- `PRINT` works out and prints its items one after the other. SuperBASIC works out all of them first,
+  and reads the variables among them last. So when `f` changes `x`, `PRINT x;f(1)` prints the old `x`
+  in a compiled program and the new one in SuperBASIC, which also prints nothing when an item has an
+  error. Call the function first to get the same: `y=f(1):PRINT x;y`.
+
+In one way they are closer to the JS ROM than Turbo's own programs. The ROM clears a FOR variable first,
+so `FOR i=6-i TO 5` starts at 6, and SB does the same in every back end. Turbo and the Minerva ROM keep
+the variable's old value until the loop's values are worked out. A program written for Minerva can depend
+on that: copy the value to another variable first, as in `j=i:FOR i=6-j TO 5`.
 
 One difference is SB's own, in every back end. When a line has one FOR inside another, as in
 `FOR i=1 TO 2:FOR j=1 TO 2:PRINT i;j;`, SB runs both loops in full. The JS ROM finishes the inner
-loop once and goes on to the next line.
+loop once and goes on to the next line. With a `NEXT i` or `END FOR i` on a later line, both do the
+same.
+
+## Where programs on a PC differ from SuperBASIC
+
+The interpreter and the C and C# back ends calculate, convert and print as the JS ROM does. They
+cannot follow it in these:
+
+- Numbers are a PC's: they go up to about 1.8E308, where the QL's go up to 1.6E616. A larger result
+  is an overflow error, and one smaller than about 1E-308 is 0. A number written in the program that
+  is too large, such as `1E400`, is an error when SB reads the program, whatever it is compiled for.
+- `INPUT` from a file reads a last line that does not end in a line feed, as PC programs often leave
+  it. The QL reports the end of the file instead.
+- When a loop calls a procedure that leaves a `FOR` loop on the same variable before its end, the QL goes
+  on in that loop at the outer loop's `END FOR` or `NEXT`, even though the procedure has returned. On a PC
+  the program stops there with "not found" (error -7).
+- When a procedure runs a variable's first `FOR` loop, a parameter that stands for the variable still does.
+  On the QL the parameter is left with memory that is no longer the variable's, and can have any value.
+- In `PRINT a$(1);f(1)`, where `f` changes `a$`, the character is the old one. The QL can print the new
+  one, when the new text happens to fit where the old one was.
+- A simple variable that has no value yet is 0, or an empty string. The ROM prints `*` for it.
+- A file such as `win1_data` is `RuntimeDevices/win1/DATA` in the current folder for the interpreter,
+  and `win1_data` in the current folder for a program compiled with the C or C# back end. So an
+  interpreted program and a compiled one do not see each other's files on QL devices.
+- `!` in a `PRINT` starts a new line when the next item does not fit in the window. The interpreter
+  counts 80 columns for a terminal, and compiled programs leave long lines to the terminal.
+- `BEEP` plays the duration and the first pitch. The six numbers after them are read and left out.
+- A program compiled with the C back end draws only where its console library can. The Windows
+  one that SB comes with cannot, and stops at a drawing statement with a message.
+- [BuiltInStatus.md](../BuiltInStatus.md) lists what each of them supports.
 
 ## Toolkit keywords
 
@@ -277,7 +369,12 @@ was built with them, and they decide its speed: see the
 ## Limits
 
 - A row of an array, or a range of its elements as in `SORT a$(1 TO 5)`, cannot be passed to a
-  resident routine, as Turbo passes it. SB reports an error.
-- Only the `turbo` and `turboir` back ends can assign a slice.
+  resident routine, as Turbo passes it. SB reports an error. In a program compiled for the QL, a
+  row cannot be passed to the program's own routines either.
+- In a program compiled for the QL, `GO TO`, `GO SUB` and `RESTORE` need a line number that is a
+  constant: `GO TO x` does not compile. `ON x GO TO` with a list of lines does. The interpreter
+  and the C and C# back ends take any line number.
+- In a program compiled for the QL a name is an array or a simple variable, and not both. A
+  parameter `z` that takes an array in one routine cannot take a number in another.
 - `$hex` literals are accepted, but the JS ROM's SuperBASIC does not load them; Minerva and
   SMSQ/E do.

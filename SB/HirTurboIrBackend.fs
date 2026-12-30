@@ -227,7 +227,6 @@ module private Op =
     let divideInt = 8
     let geqInt = 9
     let gtInt = 10
-    let mostEqInt = 11
     let eqInt = 12
     let neqInt = 13
     let leqInt = 14
@@ -755,9 +754,7 @@ let encodeQdosFloat (value: float) : Result<int * int * int, string> =
         while scaled < 1073741824.0 do
             shift <- shift + 1
             scaled <- Math.ScaleB(magnitude, shift)
-        // TURBO-IR ASSUMPTION: round half away from zero from the double. QDOS converts the
-        // decimal text directly, so a literal that falls exactly between two 31-bit mantissas
-        // after the double rounding could differ in the last bit.
+        // A literal is the ROM's float for its digits already (RuntimeValues.parseNumber).
         let mutable mantissa = int64 (Math.Round(scaled, MidpointRounding.AwayFromZero))
         if mantissa = 2147483648L then
             mantissa <- 1073741824L
@@ -820,6 +817,8 @@ type private LoopInfo =
 
 type private Scope = {
     Routine: HirRoutine option
+    /// The parameters that stand for a caller's variable in this copy of the routine.
+    References: Set<SymbolId>
     /// Copies of a routine use private anchors for jumps within that copy.
     LineLabels: Map<int, int>
     Loops: Map<LoopId, LoopInfo>
@@ -864,19 +863,7 @@ let private romTypeCode turboType =
     | TurboFloat -> 2
     | TurboInt -> 3
 
-let private exprPos expr =
-    match expr with
-    | Literal(_, _, pos)
-    | ReadVar(_, _, pos)
-    | ReadArrayElem(_, _, _, pos)
-    | ReadStringChar(_, _, _, pos)
-    | DynamicReadVar(_, _, pos)
-    | DynamicReadArrayElem(_, _, _, pos)
-    | DynamicReadStringChar(_, _, _, pos)
-    | Unary(_, _, _, pos)
-    | Binary(_, _, _, _, pos)
-    | CallFunc(_, _, _, pos)
-    | Missing pos -> pos
+let private exprPos = hirExprPosition
 
 let private targetAsExpr target =
     match target with
@@ -1045,6 +1032,8 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
     let variantEntries = Dictionary<SymbolId * Set<SymbolId>, int>()
     let routineVariants = ResizeArray<HirRoutine * Set<SymbolId> * int>()
     let localForSymbols = HashSet<SymbolId>()
+    /// The NEXTs after which nothing is left of their loop.
+    let closingNexts = HashSet<HirStmt>(HashIdentity.Reference)
     let nativeForLoopProofs = Dictionary<int,NativeForLoopProof>()
     let memoryForLoops = Dictionary<int,int>()
     let nativeProcedureCalls = Dictionary<int,int>()
@@ -1191,7 +1180,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             | DynamicReadArrayElem(name, _, _, _) -> this.VectorType name
             | ReadStringChar _
             | DynamicReadStringChar _ -> TurboString
-            | Unary((Identity | Hash | FollowedBy _), inner, _, _) -> this.TypeOf inner
+            | Unary((Identity | Hash | FollowedBy _ | Brackets | FalseOnError), inner, _, _) -> this.TypeOf inner
             | Missing _ -> TurboInt
             | Unary(Negate, inner, _, _)
             | Unary(BitwiseNot, inner, _, _) -> if this.TypeOf inner = TurboInt then TurboInt else TurboFloat
@@ -1317,8 +1306,9 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
         | DynamicReadArrayElem(name, indexes, _, pos) -> this.EmitFetchElement(scope, name, indexes, pos)
         | ReadStringChar(symbol, index, _, pos) -> this.EmitFetchChar(scope, this.SymbolName symbol, index, pos)
         | DynamicReadStringChar(name, index, _, pos) -> this.EmitFetchChar(scope, name, index, pos)
-        | Unary(Identity, inner, _, _) ->
-            // Unary plus (2/34) is ignored by codegen, so nothing is emitted for it.
+        | Unary((Identity | Brackets | FalseOnError), inner, _, _) ->
+            // Unary plus (2/34) is ignored by codegen, so nothing is emitted for it. Turbo's library
+            // ends the program at an error, so in a SELect clause's values it is still one.
             this.EmitExpr(scope, inner)
         | Unary(Negate, inner, _, _) ->
             if this.TypeOf inner = TurboInt then
@@ -1407,8 +1397,10 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
         // logical in SuperBASIC and Turbo, so they map to the float logical operators 54/53/55.
         // TURBO-IR ASSUMPTION: as for NOT, this follows SuperBASIC rather than SB's interpreter,
         // which applies them bitwise; the two agree on comparison results.
-        | BitwiseAnd -> fixedType TurboFloat Op.logicalAndFloat TurboFloat
-        | BitwiseOr -> fixedType TurboFloat Op.logicalOrFloat TurboFloat
+        | BitwiseAnd
+        | AndAlso -> fixedType TurboFloat Op.logicalAndFloat TurboFloat
+        | BitwiseOr
+        | OrElse -> fixedType TurboFloat Op.logicalOrFloat TurboFloat
         | BitwiseXor -> fixedType TurboFloat Op.logicalXorFloat TurboFloat
         // SuperBASIC &&, || and ^^ are bitwise on their operands converted to integers.
         | IntegerAnd -> fixedType TurboInt Op.bitwiseAndInt TurboInt
@@ -1417,7 +1409,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
         | GreaterThanOrEqual -> comparison Op.geqInt Op.geqFloat Op.geqString
         | GreaterThan -> comparison Op.gtInt Op.gtFloat Op.gtString
         | Equal -> comparison Op.eqInt Op.eqFloat Op.eqString
-        | AlmostEqual -> comparison Op.mostEqInt Op.mostEqFloat Op.mostEqString
+        | AlmostEqual -> comparison Op.eqInt Op.mostEqFloat Op.mostEqString
         | NotEqual -> comparison Op.neqInt Op.neqFloat Op.neqString
         | LessThanOrEqual -> comparison Op.leqInt Op.leqFloat Op.leqString
         | LessThan -> comparison Op.lessInt Op.lessFloat Op.lessString
@@ -2193,8 +2185,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
 
     /// PRINT (P 21758-21870): channel, 281, each item as a string then 186, 201 for a comma,
     /// and 203 unless the statement ends with a separator.
-    /// '!' is 204 and 'TO n' the column then 205; SB turns '\' into a separate PRINT, which
-    /// gives the same 203 between the parts.
+    /// '!' is 204, 'TO n' the column then 205, and '\' 203.
     member private this.EmitPrint(scope: Scope, channel: HirChannel option, args: HirExpr list, pos: SourcePosition) =
         this.EmitChannel(scope, channel, "PRINT", pos)
         op0 Op.printContext
@@ -2338,11 +2329,35 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             fail pos $"FOR variable '{vector.Name}' must be a numeric simple variable."
         vector
 
+    /// Whether an expression can see a variable: it names it, or calls one of the program's functions. A parameter
+    /// that stands for a caller's variable can be the same one, but not when the routine has it as a LOCal.
+    member private this.CanRead(scope: Scope, vector: VectorInfo, expr: HirExpr) =
+        let isLocal =
+            scope.Routine
+            |> Option.exists (fun routine -> routine.Locals |> List.exists (fun local -> this.NamedVector(local.Name, local.Position).Id = vector.Id))
+        let mutable found = false
+        expr |> iterExpr (function
+            | ReadVar(symbol, _, _) when String.Equals(this.SymbolName symbol, vector.Name, StringComparison.OrdinalIgnoreCase) -> found <- true
+            | DynamicReadVar(name, _, _) when String.Equals(name, vector.Name, StringComparison.OrdinalIgnoreCase) -> found <- true
+            | ReadVar(symbol, _, _) when not isLocal && scope.References.Contains symbol -> found <- true
+            | CallFunc(symbol, _, _, _) when routines.ContainsKey symbol -> found <- true
+            | _ -> ())
+        found
+
+    /// Sets a FOR variable before the FOR does, where the expressions worked out next can see it.
+    member private this.EmitForStore(scope: Scope, vector: VectorInfo, symbol: SymbolId, value: HirExpr) =
+        this.EmitStore(scope, WriteVar(symbol, HirType.Float, hirExprPosition value), fun _ -> this.EmitAs(scope, vector.Type, value))
+
     /// One FOR range (spec 7.3, For_List P 23722-23826): start, end and step, 357 with the end
-    /// label, then the range template with the loop variable and body label.
-    member private this.EmitForRange(scope: Scope, vector: VectorInfo, start: HirExpr, finish: HirExpr, step: HirExpr, top: int, endLabel: int) =
+    /// label, then the range template with the loop variable and body label. On the QL the variable
+    /// has the start before the end and the step are worked out: FOR n=1 TO n+2 goes to 3.
+    member private this.EmitForRange(scope: Scope, vector: VectorInfo, symbol: SymbolId, start: HirExpr, finish: HirExpr, step: HirExpr, top: int, endLabel: int) =
         let turboType = vector.Type
-        this.EmitAs(scope, turboType, start)
+        if this.CanRead(scope, vector, finish) || this.CanRead(scope, vector, step) then
+            this.EmitForStore(scope, vector, symbol, start)
+            this.EmitAs(scope, turboType, ReadVar(symbol, HirType.Float, hirExprPosition start))
+        else
+            this.EmitAs(scope, turboType, start)
         this.EmitAs(scope, turboType, finish)
         let stepIsOne =
             match this.TryConstant step with
@@ -2363,7 +2378,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
         this.EmitAs(scope, vector.Type, value)
         opc (if vector.Type = TurboInt then Op.forInstanceInt else Op.forInstanceFloat) [ Word vector.Id; LabelRef top ] vector.Name
 
-    member private this.EmitForLoop(scope: Scope, loopId: LoopId, symbol: SymbolId, emitList: VectorInfo -> int -> int -> unit, body: HirBlock, pos: SourcePosition) =
+    member private this.EmitForLoop(scope: Scope, loopId: LoopId, symbol: SymbolId, items: HirForItem list, body: HirBlock, pos: SourcePosition) =
         let vector = this.ForVector(symbol, scope, pos)
         let top = newLabel pos
         let endLabel = newLabel pos
@@ -2374,9 +2389,23 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
         | _ -> ()
         if vector.Type=TurboInt && options.CertifiedMemoryForLoops.Contains(scope.Routine |> Option.map _.Symbol,loopId) then
             memoryForLoops[top]<-vector.Id
-        emitList vector top endLabel
+        // As on the QL, FOR n=n TO 5 starts from 0: the variable is cleared before the first value is worked out.
+        match items with
+        | (ForValue first | ForRange(first, _, _)) :: _ when this.CanRead(scope, vector, first) ->
+            this.EmitForStore(scope, vector, symbol, Literal(ConstInt 0, HirType.Int, pos))
+        | _ -> ()
+        for item in items do
+            match item with
+            | ForValue value -> this.EmitForInstance(scope, vector, value, top)
+            | ForRange(start, finish, step) -> this.EmitForRange(scope, vector, symbol, start, finish, step, top, endLabel)
         op0 Op.doneFor
         define top $"FOR {vector.Name}"
+        let rec addClosing block =
+            match block |> List.tryFindBack (function LineNumber _ -> false | _ -> true) with
+            | Some(Next(id, _) as stmt) when id = loopId -> closingNexts.Add stmt |> ignore
+            | Some(If(_, yes, no, _)) -> addClosing yes; Option.iter addClosing no
+            | _ -> ()
+        addClosing body
         let nextLabel = ref None
         let loopScope = { scope with Loops = scope.Loops.Add(loopId, ForLoop(vector, top, endLabel, nextLabel)) }
         this.EmitBlock(loopScope, body)
@@ -2430,9 +2459,10 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                     nativeProcedureCalls[entry]<-routine.Parameters.Length
                 opc Op.gosub [ LabelRef entry ] vector.Name
             | _ -> fail pos $"'{this.SymbolName symbol}' is not a compiled procedure."
-        | BuiltInCall(Print, channel, args, pos) -> this.EmitPrint(scope, channel, args, pos)
+        | BuiltInCall((Print | NamedBuiltIn "INPUT"), channel, args, pos) ->
+            this.EmitPrint(scope, channel, args |> List.map withoutBrackets, pos)
         | BuiltInCall(NamedBuiltIn name, channel, args, pos) ->
-            this.EmitBuiltInStatement(scope, normalizeIdentifier name, channel, args, pos)
+            this.EmitBuiltInStatement(scope, normalizeIdentifier name, channel, args |> List.map withoutBrackets, pos)
         | BuiltInCall(Reference, _, _, _) ->
             // REFERENCE is a Turbo compile-time declaration; HIR has already applied it as the
             // parameters' ReferenceBinding, which selects 294 and 246.
@@ -2454,9 +2484,31 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             define after "END WHEN"
         | If(condition, thenBlock, elseBlock, pos) ->
             // IF (P 22298-22394): a float condition, 239 to the ELSE label, 242 over the ELSE part.
-            this.EmitAs(scope, TurboFloat, condition)
+            // Of the values of a SELect clause, those after the one that matches are jumped over, and so is
+            // a range's upper bound when its lower one rules a match out.
+            let rec alternatives condition =
+                match condition with
+                | Unary(FalseOnError, inner, _, _) -> alternatives inner
+                | Binary(OrElse, left, right, _, _) -> alternatives left @ alternatives right
+                | Binary(AndAlso, left, right, _, _) -> [ [ left; right ] ]
+                | _ -> [ [ condition ] ]
+            let conditions = alternatives condition
+            let thenLabel = if conditions.Tail.IsEmpty then None else Some(newLabel pos)
             let elseLabel = newLabel pos
-            op Op.ifFalse [ LabelRef elseLabel ]
+            conditions
+            |> List.iteri (fun index tests ->
+                let emitTests otherwise =
+                    for test in tests do
+                        this.EmitAs(scope, TurboFloat, test)
+                        op Op.ifFalse [ LabelRef otherwise ]
+                match thenLabel with
+                | Some matched when index < conditions.Length - 1 ->
+                    let next = newLabel pos
+                    emitTests next
+                    op Op.jump [ LabelRef matched ]
+                    define next "ELSE"
+                | _ -> emitTests elseLabel)
+            thenLabel |> Option.iter (fun label -> define label "THEN")
             this.EmitBlock(scope, thenBlock)
             match elseBlock with
             | Some block ->
@@ -2467,15 +2519,8 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                 define endLabel "END IF"
             | None -> define elseLabel "END IF"
         | For(loopId, symbol, start, finish, step, body, pos) ->
-            this.EmitForLoop(scope, loopId, symbol, (fun vector top endLabel ->
-                this.EmitForRange(scope, vector, start, finish, step, top, endLabel)), body, pos)
-        | ForSequence(loopId, symbol, items, body, pos) ->
-            // Each item in turn, as For_List does (P 23722): a value is one instance, a range a run.
-            this.EmitForLoop(scope, loopId, symbol, (fun vector top endLabel ->
-                for item in items do
-                    match item with
-                    | ForValue value -> this.EmitForInstance(scope, vector, value, top)
-                    | ForRange(start, finish, step) -> this.EmitForRange(scope, vector, start, finish, step, top, endLabel)), body, pos)
+            this.EmitForLoop(scope, loopId, symbol, [ ForRange(start, finish, step) ], body, pos)
+        | ForSequence(loopId, symbol, items, body, pos) -> this.EmitForLoop(scope, loopId, symbol, items, body, pos)
         | Repeat(loopId, _, body, pos) ->
             // REPeat (P 22686-22702, 23222-23238): top label, body, 242 back, end label.
             let top = newLabel pos
@@ -2491,10 +2536,12 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             | None -> fail pos "EXIT is not inside the loop it names."
         | Next(loopId, pos) ->
             match scope.Loops.TryFind loopId with
+            | Some(ForLoop(vector, _, _, _)) when not (closingNexts.Contains stmt) ->
+                // As Turbo's parser does: when the loop is exhausted, the program goes on after the NEXT.
+                opc (if vector.Type = TurboInt then Op.nextForInt else Op.nextForFloat) [ Word vector.Id ] vector.Name
             | Some(ForLoop(_, _, _, nextLabel)) ->
-                // TURBO-IR ASSUMPTION: a NEXT inside a FOR body jumps to the loop's closing
-                // 230/232, so an exhausted loop ends as SB's backends do. Turbo's parser emits
-                // 230/232 in place, where an exhausted loop carries on after the NEXT.
+                // Nothing is left of the body after this NEXT, so the loop's own 230/232 serves for it,
+                // and the loop keeps the single one that native loops need.
                 let label =
                     match nextLabel.Value with
                     | Some label -> label
@@ -2538,6 +2585,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             | None, Some routine when routine.ReturnType.IsSome ->
                 fail pos $"function '{routine.Name}' must RETurn a value."
             | None, _ -> op0 Op.returnOp
+        | SourceLine(line, _) -> if options.LineNumbers then op Op.lineNumber [ Word line ]
         | LineNumber(line, pos) ->
             if referencedLines.Contains line then
                 if line > 32767 then fail pos $"line {line} is above 32767 and cannot be a branch target."
@@ -2642,6 +2690,8 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             else Map.empty
         let suffix = if isVariant then " (alternate argument bindings)" else ""
         define entry $"DEFine {keyword} {vector.Name}{suffix}"
+        // A variable that is a FOR variable, here or in a routine that this one calls, needs FOR's larger storage.
+        let isForVariable symbol (vector: VectorInfo) = localForSymbols.Contains symbol || vector.IsGlobalForVariable
         // Formals bind in reverse order: the last argument is on top (spec 7.2, P 23962-24006).
         for parameter in List.rev routine.Parameters do
             let formal = this.NamedVector(parameter.Storage.Name, parameter.Storage.Position)
@@ -2651,10 +2701,10 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                 match formal.Type with
                 | TurboString -> opc Op.passString [ Word formal.Id ] formal.Name
                 | TurboInt ->
-                    opc Op.localInt [ Word formal.Id ] formal.Name
+                    opc (if formal.IsGlobalForVariable then Op.localForInt else Op.localInt) [ Word formal.Id ] formal.Name
                     opc Op.storeInt [ Word formal.Id ] formal.Name
                 | TurboFloat ->
-                    opc Op.localFloat [ Word formal.Id ] formal.Name
+                    opc (if formal.IsGlobalForVariable then Op.localForFloat else Op.localFloat) [ Word formal.Id ] formal.Name
                     opc Op.storeFloat [ Word formal.Id ] formal.Name
         // LOCal declarations follow the formals (P 24198-24254). SB folds LOCal into the routine's
         // locals, so they are all declared at entry.
@@ -2671,10 +2721,10 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                     this.EmitInt options.LocalStringLength
                     opc Op.localString [ Word localVector.Id ] localVector.Name
                 | TurboInt ->
-                    opc (if localForSymbols.Contains local.Symbol then Op.localForInt else Op.localInt) [ Word localVector.Id ] localVector.Name
+                    opc (if isForVariable local.Symbol localVector then Op.localForInt else Op.localInt) [ Word localVector.Id ] localVector.Name
                 | TurboFloat ->
-                    opc (if localForSymbols.Contains local.Symbol then Op.localForFloat else Op.localFloat) [ Word localVector.Id ] localVector.Name
-        let scope = { Routine = Some routine; LineLabels = lineLabels; Loops = Map.empty; InPrintInput = false; InHandler = false }
+                    opc (if isForVariable local.Symbol localVector then Op.localForFloat else Op.localFloat) [ Word localVector.Id ] localVector.Name
+        let scope = { Routine = Some routine; References = refs; LineLabels = lineLabels; Loops = Map.empty; InPrintInput = false; InHandler = false }
         this.EmitBlock(scope, routine.Body)
         routine.EndLineNumber |> Option.iter (fun line -> this.EmitStmt(scope, LineNumber(line, routine.Position)))
         // A function must leave a result even when execution reaches END DEFine.
@@ -2851,6 +2901,63 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                 | ForSequence(_, symbol, _, _, _) when locals.Contains symbol -> localForSymbols.Add symbol |> ignore
                 | _ -> ())
 
+        // A formal that its routine never indexes is an array as well when a call passes it a whole one, or when
+        // the routine passes it on to a formal that is one. That can go through several calls.
+        let passedNames = HashSet<struct (string * string)>()
+        let calls =
+            [ for formals, block in ([], program.Main) :: (program.Routines |> List.map (fun routine -> routine.Parameters |> List.map _.Storage.Symbol, routine.Body)) do
+                let found = ResizeArray<SymbolId * HirCallArg list>()
+                block
+                |> iterStatements (fun stmt ->
+                    match stmt with
+                    | ProcCall(symbol, _, args, _) -> found.Add(symbol, args)
+                    | _ -> ()
+                    for expr in statementExprs stmt do
+                        expr |> iterExpr (function CallFunc(symbol, args, _, _) -> found.Add(symbol, args) | _ -> ()))
+                for symbol, args in found do
+                    match routines.TryGetValue symbol with
+                    | true, routine ->
+                        for parameter, arg in Seq.zip routine.Parameters args do
+                            match arg with
+                            | RefArg(WriteVar(actual, _, _))
+                            | ValueArg(ReadVar(actual, _, _)) -> passedNames.Add(struct (this.SymbolName actual, parameter.Storage.Name)) |> ignore
+                            | RefArg(DynamicWriteVar(actual, _, _))
+                            | ValueArg(DynamicReadVar(actual, _, _)) -> passedNames.Add(struct (actual, parameter.Storage.Name)) |> ignore
+                            | _ -> ()
+                            match arg with
+                            | RefArg(WriteVar(actual, _, _))
+                            | ValueArg(ReadVar(actual, _, _))
+                                when storages.ContainsKey actual
+                                     && this.TypeOfName storages[actual].Name = this.TypeOfName parameter.Storage.Name ->
+                                yield Set.ofList formals, actual, parameter.Storage.Symbol
+                            | _ -> ()
+                    | _ -> () ]
+        let isWholeArray symbol =
+            arrayFormals.Contains symbol || (match storages[symbol].Type with Array _ -> true | _ -> false)
+        let mutable found = true
+        while found do
+            found <- false
+            for formals, actual, formal in calls do
+                let isNew symbol = arrayFormals.Add symbol && (referenceFormals.Add symbol |> ignore; true)
+                if isWholeArray actual && isNew formal then found <- true
+                if arrayFormals.Contains formal && formals.Contains actual && isNew actual then found <- true
+        // The arrays passed also tell how many bounds it has, when they all have the same number.
+        let boundCount symbol =
+            match arrayFormalBounds.TryGetValue symbol, storages[symbol].Dimensions with
+            | (true, count), _ -> Some count
+            | _, Some dimensions when not dimensions.IsEmpty -> Some dimensions.Length
+            | _ -> None
+        found <- true
+        while found do
+            found <- false
+            for formal, passed in calls |> List.groupBy (fun (_, _, formal) -> formal) do
+                if arrayFormals.Contains formal && not (arrayFormalBounds.ContainsKey formal) then
+                    match passed |> List.map (fun (_, actual, _) -> boundCount actual) |> List.distinct with
+                    | [ Some count ] ->
+                        arrayFormalBounds[formal] <- count
+                        found <- true
+                    | _ -> ()
+
         // Vector ids: globals, then each routine's name, formals and locals, in HIR order. Names
         // first met during emission (dynamic references, resident routines) follow.
         let register (storage: HirStorage) =
@@ -2950,6 +3057,16 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
         markGlobalFor None program.Main
         for routine in program.Routines do
             markGlobalFor (Some routine) routine.Body
+        // A variable given to a parameter with the name of such a FOR variable needs its storage as well.
+        let mutable hasGrown = true
+        while hasGrown do
+            hasGrown <- false
+            for struct (actual, formal) in passedNames do
+                match vectors.TryGetValue(normalizeIdentifier actual), vectors.TryGetValue(normalizeIdentifier formal) with
+                | (true, given), (true, parameter) when parameter.IsGlobalForVariable && not given.IsGlobalForVariable ->
+                    given.IsGlobalForVariable <- true
+                    hasGrown <- true
+                | _ -> ()
 
     member this.Run() : Result<TurboIrOutput, string list> =
         this.Prepare()
@@ -2961,7 +3078,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             match storage.Type with
             | Array _ when not (dimmedSymbols.Contains storage.Symbol) -> this.EmitDim(storage, true)
             | _ -> ()
-        let mainScope = { Routine = None; LineLabels = Map.empty; Loops = Map.empty; InPrintInput = false; InHandler = false }
+        let mainScope = { Routine = None; References = Set.empty; LineLabels = Map.empty; Loops = Map.empty; InPrintInput = false; InHandler = false }
         this.EmitBlock(mainScope, program.Main)
         // Runtime end before the routines, so control cannot fall into a definition (spec 7.2).
         op0 Op.progEnd

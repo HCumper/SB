@@ -102,12 +102,12 @@ let ``parse and lower compact select on clauses with multiline bodies`` () =
                 _,
                 NumberLiteral(_, _, "9"),
                 [ SelectClause(_, NumberLiteral(_, _, "9"), NumberLiteral(_, _, "0"), Some(LineBlock [ Line(_, Some 30, [ GotoStmt(_, NumberLiteral(_, _, "100")) ]) ]))
-                  SelectClause(_, NumberLiteral(_, _, "9"), NumberLiteral(_, _, "9"), Some(LineBlock [ Line(_, Some 50, [ GotoStmt(_, NumberLiteral(_, _, "200")) ]) ])) ]) ]) ]) ->
+                  SelectClause(_, NumberLiteral(_, _, "9"), NumberLiteral(_, _, "9"), Some(LineBlock [ Line(_, Some 50, [ GotoStmt(_, NumberLiteral(_, _, "200")) ]); Line(_, Some 20, []); Line(_, Some 40, []); Line(_, Some 60, []) ])) ]) ]) ]) ->
         let hir = lowerProgram ast
 
         match hir.Main with
         | [ LineNumber(10, _)
-            If(_, [ LineNumber(30, _); Goto(Literal(ConstInt 100, Int, _), _) ], Some [ If(_, [ LineNumber(50, _); Goto(Literal(ConstInt 200, Int, _), _) ], None, _) ], _) ] -> ()
+            If(_, [ LineNumber(30, _); Goto(Literal(ConstInt 100, Int, _), _) ], Some [ If(_, [ LineNumber(50, _); Goto(Literal(ConstInt 200, Int, _), _); LineNumber(20, _); LineNumber(40, _); LineNumber(60, _) ], None, _) ], _) ] -> ()
         | other -> Assert.Fail($"Unexpected compact SELECT HIR: %A{other}")
     | other -> Assert.Fail($"Unexpected compact SELECT AST: %A{other}")
 
@@ -129,7 +129,7 @@ let ``parse and lower compact select on clauses with comma separated matches`` (
                 Identifier(_, _, "e"),
                 [ SelectClause(_, Identifier(_, _, "e"), NumberLiteral(_, _, "1"), Some(LineBlock [ Line(_, Some 40, [ GotoStmt(_, NumberLiteral(_, _, "100")) ]) ]))
                   SelectClause(_, Identifier(_, _, "e"), NumberLiteral(_, _, "5"), Some(LineBlock [ Line(_, Some 40, [ GotoStmt(_, NumberLiteral(_, _, "100")) ]) ]))
-                  SelectClause(_, Identifier(_, _, "e"), NumberLiteral(_, _, "2"), Some(LineBlock [ Line(_, Some 60, [ GotoStmt(_, NumberLiteral(_, _, "200")) ]) ])) ]) ]) ]) ->
+                  SelectClause(_, Identifier(_, _, "e"), NumberLiteral(_, _, "2"), Some(LineBlock [ Line(_, Some 60, [ GotoStmt(_, NumberLiteral(_, _, "200")) ]); Line(_, Some 30, []); Line(_, Some 50, []); Line(_, Some 70, []) ])) ]) ]) ]) ->
         let hir = lowerProgram ast
 
         match hir.Main with
@@ -138,7 +138,7 @@ let ``parse and lower compact select on clauses with comma separated matches`` (
             LineNumber(20, _)
             // The range list =1,5 is one test of both ranges, so line 40 is lowered once. Each
             // test reads e itself, as SuperBASIC and Turbo do.
-            If(Binary(BitwiseOr, Binary(Equal, ReadVar(firstMatch, _, _), Literal(ConstInt 1, _, _), _, _), Binary(Equal, ReadVar(secondMatch, _, _), Literal(ConstInt 5, _, _), _, _), _, _), [ LineNumber(40, _); Goto(Literal(ConstInt 100, Int, _), _) ], Some [ If(Binary(Equal, ReadVar(thirdMatch, _, _), Literal(ConstInt 2, _, _), _, _), [ LineNumber(60, _); Goto(Literal(ConstInt 200, Int, _), _) ], None, _) ], _) ] ->
+            If(Binary(BitwiseOr, Binary(AlmostEqual, ReadVar(firstMatch, _, _), Literal(ConstInt 1, _, _), _, _), Binary(AlmostEqual, ReadVar(secondMatch, _, _), Literal(ConstInt 5, _, _), _, _), _, _), [ LineNumber(40, _); Goto(Literal(ConstInt 100, Int, _), _) ], Some [ If(Binary(AlmostEqual, ReadVar(thirdMatch, _, _), Literal(ConstInt 2, _, _), _, _), [ LineNumber(60, _); Goto(Literal(ConstInt 200, Int, _), _); LineNumber(30, _); LineNumber(50, _); LineNumber(70, _) ], None, _) ], _) ] ->
             Assert.That([firstMatch; secondMatch; thirdMatch], Is.All.EqualTo(selector))
             Assert.That(hir.Globals |> List.exists (fun storage -> storage.Name.StartsWith "__sb_select_"), Is.False)
         | other -> Assert.Fail($"Unexpected comma-separated compact SELECT HIR: %A{other}")
@@ -155,7 +155,7 @@ let ``a routine selecting on a global reads it with no LOCal copy`` () =
     Assert.That(selectCopies routine.Locals, Is.Empty)
     match routine.Body |> List.filter (function LineNumber _ -> false | _ -> true) with
     | [ If(Binary(BitwiseAnd, Binary(GreaterThanOrEqual, DynamicReadVar("E", _, _), _, _, _), Binary(LessThanOrEqual, DynamicReadVar("E", _, _), _, _, _), _, _), _,
-           Some [ If(Binary(Equal, DynamicReadVar("E", _, _), _, _, _), _, None, _) ], _) ] -> ()
+           Some [ If(Binary(AlmostEqual, DynamicReadVar("E", _, _), _, _, _), _, None, _) ], _) ] -> ()
     | other -> Assert.Fail($"Unexpected SELECT HIR: %A{other}")
 
 // A clause value that calls a function could assign the selector between two clause tests,
@@ -205,13 +205,13 @@ let ``parse and lower for sequence with discrete prefix range and suffix`` () =
                 NumberLiteral(_, _, "7"),
                 [ NumberLiteral(_, _, "9") ],
                 None,
-                LineBlock [ Line(_, Some 20, [ ProcedureCall(_, "PRINT", [ Identifier(_, _, "x") ]) ]) ],
+                LineBlock [ Line(_, Some 20, [ ProcedureCall(_, "PRINT", [ Identifier(_, _, "x") ]) ]); Line(_, Some 30, []) ],
                 None) ]) ]) ->
         let hir = lowerProgram ast
 
         match hir.Main with
         | [ LineNumber(10, _)
-            ForSequence(_, _, [ ForValue(Literal(ConstInt 1, Int, _)); ForValue(Literal(ConstInt 2, Int, _)); ForRange(Literal(ConstInt 5, Int, _), Literal(ConstInt 7, Int, _), Literal(ConstInt 1, Int, _)); ForValue(Literal(ConstInt 9, Int, _)) ], [ LineNumber(20, _); BuiltInCall(Print, None, [ ReadVar(_, _, _) ], _) ], _) ] -> ()
+            ForSequence(_, _, [ ForValue(Literal(ConstInt 1, Int, _)); ForValue(Literal(ConstInt 2, Int, _)); ForRange(Literal(ConstInt 5, Int, _), Literal(ConstInt 7, Int, _), Literal(ConstInt 1, Int, _)); ForValue(Literal(ConstInt 9, Int, _)) ], [ LineNumber(20, _); BuiltInCall(Print, None, [ ReadVar(_, _, _) ], _); LineNumber(30, _) ], _) ] -> ()
         | other -> Assert.Fail($"Unexpected FOR sequence HIR: %A{other}")
     | other -> Assert.Fail($"Unexpected FOR sequence AST: %A{other}")
 
@@ -495,9 +495,10 @@ let ``lowerToHir keeps parameter accesses static inside routines`` () =
     | [ routine ] ->
         match routine.Body with
         | [ LineNumber(100, _)
-            Assign(WriteVar(_, _, _), Binary(Add, ReadVar(_, _, _), Literal(ConstInt 1, HirType.Int, _), HirType.Int, _), _)
+            Assign(WriteVar(_, _, _), Binary(Add, ReadVar(_, _, _), Literal(ConstInt 1, HirType.Int, _), HirType.Float, _), _)
             LineNumber(110, _)
-            BuiltInCall(Print, None, [ ReadVar(_, HirType.Int, _) ], _) ] -> ()
+            // A parameter is what its argument is, whatever the routine stores in it.
+            BuiltInCall(Print, None, [ ReadVar(_, HirType.Void, _) ], _) ] -> ()
         | other -> Assert.Fail($"Unexpected lowered routine body for static parameter access: %A{other}")
     | other -> Assert.Fail($"Unexpected lowered routines: %A{other}")
 
@@ -612,7 +613,7 @@ let ``lowerToHir preserves spaced rnd range call syntax`` () =
     | other -> Assert.Fail($"Unexpected lowered spaced RND HIR: %A{other}")
 
 [<Test>]
-let ``lowerToHir expands print backslash separators and unquotes single quoted strings`` () =
+let ``lowerToHir marks print backslash separators and unquotes single quoted strings`` () =
     let ast =
         parseProgram "10 PRINT 'alpha'\\'beta'\n"
 
@@ -620,8 +621,27 @@ let ``lowerToHir expands print backslash separators and unquotes single quoted s
 
     match hir.Main with
     | [ LineNumber(10, _)
-        BuiltInCall(Print, None, [ Literal(ConstString "alpha", HirType.String, _) ], _)
-        BuiltInCall(Print, None, [ Literal(ConstString "beta", HirType.String, _) ], _) ] -> ()
+        BuiltInCall(Print, None, [ Literal(ConstString "alpha", _, _); Literal(ConstString "\uE000PRINT_NEWLINE\uE000", _, _); Literal(ConstString "beta", _, _) ], _) ] -> ()
     | other -> Assert.Fail($"Unexpected lowered PRINT separator HIR: %A{other}")
 
+/// The condition of a SELect's first clause.
+let private firstClauseTest clause =
+    let hir = lowerProgram (parseProgram $"10 k=3:a$=\"3\"\n20 SELect ON k\n30 ={clause}:PRINT 1\n40 END SELect\n50 STOP\n60 DEFine FuNction f(n)\n70 RETurn n\n80 END DEFine\n")
+    hir.Main |> List.pick (function If(condition, _, _, _) -> Some condition | _ -> None)
 
+// Only values that can cause an error, or call a function, need the guard. Those after a match aren't worked out.
+[<TestCase("1,3 TO k,-2,+4.5", "OR")>]
+[<TestCase("1,k+1,2 TO k-1", "OR ELSE")>]
+[<TestCase("1,a$+1", "false on error")>]
+[<TestCase("1,3/k", "false on error")>]
+[<TestCase("a$", "false on error")>]
+[<TestCase("SQRT(k)", "false on error")>]
+[<TestCase("f(1),f(2)/k", "false on error")>]
+let ``a select clause guards only the values that need it`` clause expected =
+    let kind =
+        match firstClauseTest clause with
+        | Unary(FalseOnError, _, _, _) -> "false on error"
+        | Binary(BitwiseOr, _, _, _, _) -> "OR"
+        | Binary(OrElse, _, _, _, _) -> "OR ELSE"
+        | other -> $"%A{other}"
+    Assert.That(kind, Is.EqualTo(expected: string))

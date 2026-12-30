@@ -168,14 +168,10 @@ let ``numeric looking MANIFEST strings retain string type`` records =
     let source = "MANIFEST : digits$=\"123\" : real$=\"1.5\" : hex$=\"$ff\"\nPRINT digits$ & \"|\" & real$ & \"|\" & hex$\n"
     Assert.That(run [] (sourceWithRecords records source), Is.EqualTo("123|1.5|$ff"))
 
-[<TestCase(""); TestCase("PRINT \"inside but unrelated\"\n"); NonParallelizable>]
-let ``ordinary STOP errors do not append unrelated output`` output =
-    let source = "PRINT \"earlier unrelated output\"\nx=halt()\nSTOP\nDEFine FuNction halt\n" + output + "STOP\nEND DEFine\n"
-    match execute [] source with
-    | Ok _ -> Assert.Fail("Expected STOP to escape the expression-level routine")
-    | Error error ->
-        Assert.That(error.Message, Does.Not.Contain("unrelated"))
-        Assert.That(error.Message, Does.Not.Contain("Last output"))
+[<TestCase("", "before"); TestCase("PRINT \"inside\"\n", "before\ninside"); NonParallelizable>]
+let ``STOP in a function ends the program`` (output: string) (expected: string) =
+    let source = "PRINT \"before\"\nx=halt()\nPRINT \"wrong\"\nSTOP\nDEFine FuNction halt\n" + output + "STOP\nEND DEFine\n"
+    Assert.That(run [] source, Is.EqualTo expected)
 
 [<Test; NonParallelizable>]
 let ``repeated record declarations still reset array fields`` () =
@@ -216,8 +212,8 @@ let ``a SELECT range list compiles its body once for Turbo`` () =
 [<Test; NonParallelizable>]
 let ``a string SELECT compares strings for Turbo`` () =
     let output = turboIr [] "a$=\"b\"\nSELect ON a$\n=\"a\":PRINT 1\n=\"b\":PRINT 2\nEND SELect\n"
-    // 76 is eq_string; 317 would be the string-to-float conversion of a float selector.
-    Assert.That(opcodes output, Does.Contain(76))
+    // 75 is == for strings; 317 would be the string-to-float conversion of a float selector.
+    Assert.That(opcodes output, Does.Contain(75))
     Assert.That(opcodes output, Does.Not.Contain(317))
 
 [<Test; NonParallelizable>]

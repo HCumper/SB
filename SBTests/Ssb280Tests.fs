@@ -101,11 +101,9 @@ let ``record functions retain writable scalar references`` () =
 [<TestCase("Record pool exhausted", "a%=nodes_new%:b%=nodes_new%")>]
 [<TestCase("Record pool double free", "a%=nodes_new%:nodes_free a%:nodes_free a%")>]
 [<TestCase("Invalid pool handle", "nodes_free 2")>]
-let ``pool misuse fails predictably`` (expected: string) (body: string) =
+let ``pool misuse stops the program with a message`` (expected: string) (body: string) =
     let source = "TYPE p\n x\nEND TYPE\nDIM nodes(1) AS p POOL\n" + body + "\nPRINT \"wrong\"\nSTOP\n"
-    let error = Assert.Throws<Exception>(fun () -> run source |> ignore)
-    Assert.That(error.Message, Does.Contain("EscapedStop"))
-    Assert.That(error.Message, Does.Contain(expected))
+    Assert.That(run source, Is.EqualTo(expected))
 
 [<Test>]
 let ``multiline record array field loop counters are rejected`` () =

@@ -49,10 +49,12 @@ let private formatUnaryOp = function
     | BitwiseNot -> "NOT"
     | IntegerNot -> "~~"
     | Hash -> "#"
+    | Brackets -> "()"
     | FollowedBy ArgumentSeparator.Comma -> ","
     | FollowedBy ArgumentSeparator.Semicolon -> ";"
     | FollowedBy ArgumentSeparator.Backslash -> "\\"
     | FollowedBy ArgumentSeparator.Exclamation -> "!"
+    | FalseOnError -> "false on error:"
     | UnaryUnknown value -> value
 
 let private formatBinaryOp = function
@@ -66,6 +68,8 @@ let private formatBinaryOp = function
     | Modulo -> "MOD"
     | BitwiseAnd -> "AND"
     | BitwiseOr -> "OR"
+    | OrElse -> "OR ELSE"
+    | AndAlso -> "AND ALSO"
     | BitwiseXor -> "XOR"
     | IntegerAnd -> "&&"
     | IntegerOr -> "||"
@@ -216,6 +220,8 @@ and private appendStmt (builder: StringBuilder) level stmt =
         appendLine builder level $"Return{suffix} @{formatPosition pos}"
     | LineNumber(value, pos) ->
         appendLine builder level $"LineNumber {value} @{formatPosition pos}"
+    | SourceLine(value, pos) ->
+        appendLine builder level $"SourceLine {value} @{formatPosition pos}"
     | Restore(value, pos) ->
         let suffix =
             match value with

@@ -1,0 +1,3524 @@
+# Whole programs and what they print on the QL ROM's own SuperBASIC. SuperBasicConformanceTests runs them
+# through every back end. Benchmarks/QemuLator/Record-RomAnswers.py records the answers.
+#
+# A program starts after its name, and its answer after "--- prints". "not turbo" after the name leaves out
+# compiled QDOS code: Turbo takes only constants in DATA and GO TO, its CONTINUE ends the program, and the
+# tests' 68000 emulator has no files.
+
+=== fractions given to routines
+100 y=7.25:n%=0
+110 pr y,n%:PRINT y
+120 pr y,1:PRINT y
+130 z=1.5:addto z,2:PRINT z
+140 z=1.5:addto z,1/4:PRINT z
+150 PRINT half(3);" ";half(2.5);" ";half(3)+1;" ";sum(1.5,2);" ";neg(.5)
+160 x=1.5:setit x:PRINT x
+170 half2 3
+200 DEFine PROCedure pr(o,m)
+210 LOCal x
+220 x=m+1:o=o+m
+230 PRINT x;"/";o
+240 END DEFine
+250 DEFine PROCedure addto(o,m)
+260 o=o+m
+270 END DEFine
+280 DEFine FuNction half(k)
+290 RETurn k/2
+300 END DEFine
+310 DEFine FuNction sum(p,q)
+320 RETurn p+q
+330 END DEFine
+340 DEFine FuNction neg(p)
+350 RETurn -p
+360 END DEFine
+370 DEFine PROCedure setit(q)
+380 q=0
+390 q=2.75
+400 END DEFine
+410 DEFine PROCedure half2(n)
+420 IF n>2 THEN n=2
+430 n=n/4:PRINT n
+440 END DEFine
+--- prints
+1/7.25
+7.25
+2/8.25
+8.25
+3.5
+1.75
+1.5 1.25 2.5 3.5 -.5
+2.75
+.5
+
+=== RETurn from inside a block
+100 i=0:GO SUB 400:PRINT "back"
+110 FOR i=1 TO 3
+120 GO SUB 400
+130 PRINT "back in the loop ";i
+140 END FOR i
+150 IF 1 THEN
+160 GO SUB 400
+170 PRINT "back in the IF"
+180 END IF
+190 GO SUB 500
+200 n=0
+210 n=n+1:GO SUB 440
+220 IF n<3000 THEN GO TO 210
+230 PRINT "end ";n
+240 GO TO 600
+400 IF i=2 THEN PRINT "sub 2":RETurn
+410 PRINT "sub"
+420 RETurn
+440 IF n>0 THEN RETurn
+450 PRINT "wrong"
+460 RETurn
+500 REPeat r
+510 FOR k=1 TO 5
+520 IF k=2 THEN RETurn
+530 PRINT "k=";k
+540 END FOR k
+550 END REPeat r
+600 REMark the end
+--- prints
+sub
+back
+sub
+back in the loop 1
+sub 2
+back in the loop 2
+sub
+back in the loop 3
+sub
+back in the IF
+k=1
+end 3000
+
+=== jumps out of loops and back
+100 FOR i=1 TO 3
+110 IF i=2 THEN GO TO 200
+120 PRINT "pass ";i
+130 END FOR i
+140 PRINT "loop done ";i
+150 GO TO 220
+200 PRINT "outside"
+210 GO TO 120
+220 k=0
+230 REPeat r
+240 k=k+1
+250 IF k=2 THEN GO TO 300
+260 PRINT "repeat ";k
+270 IF k=3 THEN EXIT r
+280 END REPeat r
+290 GO TO 320
+300 PRINT "outside again"
+310 GO TO 260
+320 FOR i=1 TO 2
+330 FOR j=1 TO 3
+340 IF j=2 THEN GO TO 380
+350 PRINT i;j
+360 END FOR j
+370 END FOR i
+380 IF j=2 THEN PRINT "leaves both"
+--- prints
+pass 1
+outside
+pass 2
+pass 3
+loop done 3
+repeat 1
+outside again
+repeat 2
+repeat 3
+11
+leaves both
+
+=== GO SUB in loops
+100 FOR i=1 TO 3
+110 GO SUB 300
+120 FOR j=1 TO 2
+130 k=j:GO SUB 330
+140 END FOR j
+150 PRINT "pass ";i
+160 END FOR i
+170 FOR i=2,5 TO 6,9
+180 GO SUB 300
+190 PRINT i;
+200 END FOR i
+210 PRINT
+220 GO TO 350
+300 FOR k=1 TO 2
+310 n=k
+320 END FOR k
+330 RETurn
+350 PRINT "end"
+--- prints
+pass 1
+pass 2
+pass 3
+2569
+end
+
+=== function calls go from left to right
+100 c=0
+110 DIM a(5)
+120 PRINT n;n;n
+130 PRINT n+c;c+n
+140 PRINT c-n*10
+150 a(n-5)=n:PRINT a(1);c
+160 two n,n
+170 x$=n&n&c:PRINT x$
+180 PRINT add(c,n)
+200 DEFine FuNction n
+210 c=c+1
+220 RETurn c
+230 END DEFine
+240 DEFine PROCedure two(p,q)
+250 PRINT p;" ";q
+260 END DEFine
+270 DEFine FuNction add(p,q)
+280 RETurn p*100+q
+290 END DEFine
+--- prints
+123
+89
+-55
+08
+9 10
+111212
+1313
+
+=== DATA expressions and an awkward comment, not turbo
+100 n=3
+110 RESTORE 200
+120 FOR i=1 TO 6:READ d:PRINT d
+130 READ d$:PRINT d$
+140 REMark a comment that ends */ here
+150 RESTORE 210:READ d%,d$:PRINT d%;d$
+200 DATA -3,-.5,2*3,1/4,n+1,SQRT(16),"a"&"b"
+210 DATA -7,"/* c"
+--- prints
+-3
+-.5
+6
+.25
+4
+4
+ab
+-7/* c
+
+=== GO TO a line that is worked out, not turbo
+100 x=1
+110 GO TO 100+x*30
+120 PRINT "skipped"
+130 PRINT "arrived"
+140 p
+200 DEFine PROCedure p
+210 PRINT "in p"
+220 END DEFine
+--- prints
+arrived
+in p
+
+=== errors in the lines that start blocks, not turbo
+100 z=0
+110 WHEN ERRor
+120 PRINT "error"
+130 CONTINUE
+140 END WHEN
+150 IF 1/z THEN PRINT "then":PRINT "and"
+160 IF 1/z
+170 PRINT "in IF"
+180 ELSE
+190 PRINT "in ELSE"
+200 END IF
+210 IF 1
+220 k=1/z
+230 PRINT "still in IF"
+240 END IF
+250 FOR n=1 TO 1/z
+260 PRINT "in FOR"
+270 END FOR n
+280 PRINT "end"
+--- prints
+error
+then
+and
+error
+in IF
+error
+still in IF
+error
+in FOR
+error
+end
+
+=== errors in a procedure, not turbo
+100 z=0
+110 WHEN ERRor
+120 PRINT "error";ERNUM;" in ";ERLIN
+130 CONTINUE
+140 END WHEN
+150 work 3
+160 PRINT "back"
+170 r=1/z
+180 PRINT "end"
+200 DEFine PROCedure work(a)
+210 LOCal b
+220 b=a/z
+230 PRINT "still in work ";a
+240 IF a/z
+250 PRINT "in IF ";a
+260 END IF
+270 FOR m=1 TO 2
+280 c=m/z
+290 END FOR m
+300 END DEFine
+--- prints
+error-18 in 220
+still in work 3
+error-18 in 240
+in IF 3
+error-18 in 280
+error-18 in 280
+back
+error-18 in 170
+end
+
+=== RETRY, and an error in a routine that was called twice, not turbo
+100 z=0
+110 WHEN ERRor
+120 PRINT "trap ";z
+130 z=z+1
+140 IF z=1 THEN RETRY
+150 CONTINUE
+160 END WHEN
+170 p 5
+180 z=0
+190 p 6
+200 DEFine PROCedure p(a)
+210 b=a/z
+220 PRINT b
+230 END DEFine
+--- prints
+trap 0
+5
+trap 0
+6
+
+=== INPUT from a file, not turbo
+100 WHEN ERRor
+110 PRINT "error";ERNUM
+120 CONTINUE
+130 END WHEN
+140 OPEN_NEW#4,win1_p1
+150 PRINT#4,"one, two"
+160 PRINT#4,"  three  "
+170 PRINT#4,"7.5x"
+180 PRINT#4,"3,4"
+190 PRINT#4,"abc"
+200 PRINT#4,"3.7"
+210 PRINT#4,"12"
+220 CLOSE#4
+230 OPEN#4,win1_p1
+240 a$="":INPUT#4,a$,b$:PRINT a$;"/";b$;"/"
+250 INPUT#4,a,b:PRINT a!b
+260 c=9:INPUT#4,c:PRINT c
+270 INPUT#4,d%:PRINT d%
+280 a$="":INPUT#4,a$:n=a$:PRINT n+1
+290 PRINT EOF(#4)
+300 INPUT#4,e$
+310 CLOSE#4
+320 OPEN_IN#4,win1_p1
+330 INPUT#4,a$:PRINT a$
+340 CLOSE#4
+--- prints
+one, two/  three  /
+7.5 3
+error-17
+9
+3
+13
+1
+error-10
+one, two
+
+=== GO TO the lines that end blocks
+110 FOR j=1 TO 3
+120 IF j=2 THEN GO TO 140
+130 PRINT "for ";j
+140 END FOR j
+150 k=0
+160 REPeat r
+170 k=k+1
+180 IF k=2 THEN GO TO 210
+190 IF k>3 THEN EXIT r
+200 PRINT "rep ";k
+210 END REPeat r
+220 FOR j=1 TO 2
+230 IF j=1
+240 IF k>0 THEN GO TO 280
+250 PRINT "never"
+260 ELSE
+270 PRINT "else ";j
+280 END IF
+290 PRINT "after if ";j
+300 END FOR j
+310 SELect ON k
+320 ON k=4
+330 IF k=4 THEN GO TO 370
+340 PRINT "never"
+350 ON k=REMAINDER
+360 PRINT "never"
+370 END SELect
+380 PRINT "end"
+--- prints
+for 1
+for 3
+rep 1
+rep 3
+after if 1
+else 2
+after if 2
+end
+
+=== GO TO an ELSE line, an ON line and an END DEFine line
+110 IF 1
+120 GO TO 140
+130 PRINT "never"
+140 ELSE
+150 PRINT "in else"
+160 END IF
+170 PRINT "after if"
+180 k=1
+190 SELect ON k
+200 ON k=1
+210 PRINT "one"
+220 GO TO 250
+230 ON k=2
+240 PRINT "two"
+250 ON k=3
+260 PRINT "three"
+270 END SELect
+280 PRINT "after select"
+290 p 1:PRINT "back"
+300 PRINT f(2)
+310 GO TO 390
+320 DEFine PROCedure p(a)
+330 IF a=1 THEN GO TO 350
+340 PRINT "never"
+350 END DEFine
+360 DEFine FuNction f(a)
+370 IF a=1 THEN RETurn 5
+380 RETurn 6
+385 END DEFine
+390 PRINT "end"
+--- prints
+after if
+one
+after select
+back
+6
+end
+
+=== GO TO the ends of loops from elsewhere
+110 FOR i=1 TO 3
+120 FOR j=1 TO 3
+130 IF j=2 THEN GO TO 170
+140 IF i=2 THEN GO TO 180
+150 PRINT i;j
+160 REMark
+170 END FOR j
+180 END FOR i
+190 PRINT "i=";i;" j=";j
+200 n=0
+210 REPeat a
+220 n=n+1
+230 IF n>4 THEN EXIT a
+240 IF n MOD 2
+250 IF n=3 THEN GO TO 270
+260 PRINT "odd ";n
+270 END IF
+280 PRINT "n ";n
+290 GO SUB 310
+300 END REPeat a
+305 GO TO 340
+310 IF n=2 THEN GO TO 330
+320 PRINT "sub ";n
+330 RETurn
+340 FOR k=1 TO 3
+350 IF k=2 THEN GO TO 370
+360 PRINT "k";k
+370 NEXT k
+380 PRINT "done"
+390 FOR m=1,5,7 TO 9
+400 IF m=5 THEN GO TO 420
+410 PRINT "m";m
+420 PRINT "-":END FOR m
+430 PRINT "end"
+--- prints
+11
+13
+31
+33
+i=3 j=3
+odd 1
+n 1
+sub 1
+n 2
+n 3
+sub 3
+n 4
+sub 4
+k1
+k3
+done
+m1
+-
+-
+m7
+-
+m8
+-
+m9
+-
+end
+
+=== GO TO a line that does not exist
+100 GO TO 125
+110 PRINT "wrong"
+120 PRINT "wrong too"
+130 PRINT "next line"
+140 GO SUB 195
+150 PRINT "back"
+160 GO TO 250
+200 PRINT "sub":RETurn
+250 PRINT "end"
+--- prints
+next line
+sub
+back
+end
+
+=== computed jumps to lines that do not exist, not turbo
+110 k=1:GO TO 100+k*25
+120 PRINT "wrong"
+130 PRINT "at 130"
+140 ON k GO TO 155,200
+150 PRINT "wrong"
+160 PRINT "at 160"
+170 ON k GO SUB 295
+180 p
+190 FOR i=1 TO 2
+200 IF i=1 THEN GO TO 215
+210 PRINT "i=";i
+220 END FOR i
+230 GO SUB 230+k*65
+240 GO TO 325
+290 REMark subroutine
+300 PRINT "sub"
+310 RETurn
+320 PRINT "wrong"
+330 PRINT "at 330"
+340 GO TO 400
+350 DEFine PROCedure p
+360 GO TO 375
+370 PRINT "wrong"
+380 PRINT "at 380"
+390 END DEFine
+400 PRINT "end"
+--- prints
+at 130
+at 160
+sub
+at 380
+i=2
+sub
+at 330
+end
+
+=== RETRY and CONTINUE a line of the main program, not turbo
+110 n=0
+120 WHEN ERRor
+130 n=n+1
+140 PRINT "trap ";n
+150 IF n=1 THEN CONTINUE 330
+160 IF n=2 THEN RETRY 310
+170 IF n=3 THEN CONTINUE 210
+180 GO TO 9999
+190 END WHEN
+200 p
+210 PRINT "at 210"
+220 GO TO 9999
+300 DEFine PROCedure p
+310 PRINT "at 310 ";n
+320 PRINT 1/0
+330 PRINT "at 330"
+340 PRINT 1/0
+350 PRINT "at 350"
+360 END DEFine
+--- prints
+at 310 0
+trap 1
+at 330
+trap 2
+at 310 2
+trap 3
+at 210
+
+=== CONTINUE out of a procedure, whose LOCals stay, not turbo
+110 x=1:c=0:z=0
+120 WHEN ERRor
+130 c=c+1
+140 PRINT "trap ";c;" x=";x
+150 IF c<3 THEN CONTINUE 190
+160 CONTINUE 210
+170 END WHEN
+180 FOR i=1 TO 5
+190 PRINT "i=";i;" x=";x
+200 p i
+210 PRINT "after ";i;" x=";x
+220 END FOR i
+230 PRINT "end x=";x
+240 DEFine PROCedure p(a)
+250 LOCal x
+260 x=7
+270 IF a>1 THEN y=1/z
+280 PRINT "in p ";a
+290 q a
+300 PRINT "p done"
+310 END DEFine
+320 DEFine PROCedure q(b)
+330 LOCal x
+340 x=8
+350 y=1/z
+360 PRINT "q done"
+370 END DEFine
+--- prints
+i=1 x=1
+in p 1
+trap 1 x=8
+i=1 x=8
+in p 1
+trap 2 x=8
+i=1 x=8
+in p 1
+trap 3 x=8
+after 1 x=8
+i=2 x=8
+trap 4 x=7
+after 2 x=7
+i=3 x=7
+trap 5 x=7
+after 3 x=7
+i=4 x=7
+trap 6 x=7
+after 4 x=7
+i=5 x=7
+trap 7 x=7
+after 5 x=7
+end x=7
+
+=== GO TO out of a procedure in a clause, not turbo
+110 x=1:z=0
+120 WHEN ERRor
+130 PRINT "trap x=";x
+140 GO SUB 300
+150 PRINT "back in clause"
+160 GO TO 200
+170 END WHEN
+180 p 1
+190 PRINT "wrong"
+200 PRINT "at 200 x=";x
+210 PRINT "end"
+220 GO TO 400
+300 PRINT "sub x=";x
+310 RETurn
+320 DEFine PROCedure p(a)
+330 LOCal x
+340 x=7
+350 y=1/z
+360 PRINT "wrong"
+370 END DEFine
+400 PRINT "finish"
+--- prints
+trap x=7
+sub x=7
+back in clause
+at 200 x=7
+end
+finish
+
+=== an error in a FOR, and then its END FOR, not turbo
+110 z=0
+120 WHEN ERRor
+130 PRINT "error";ERNUM;" in ";ERLIN
+140 CONTINUE
+150 END WHEN
+160 FOR n=1 TO 1/z
+170 PRINT "a"
+180 END FOR n
+190 PRINT "n=";n
+200 FOR m=1/z TO 3
+210 PRINT "b"
+220 END FOR m
+230 FOR k=1 TO 2:j=k
+240 FOR k=5 TO 1/z
+250 PRINT "c ";k
+260 END FOR k
+270 PRINT "k=";k
+280 FOR p=1 TO 5 STEP 1/z
+290 PRINT "d ";p
+300 END FOR p
+310 PRINT "end"
+--- prints
+error-18 in 160
+a
+error-18 in 180
+n=1
+error-18 in 200
+b
+error-18 in 220
+error-18 in 240
+c 5
+error-18 in 260
+k=5
+error-18 in 280
+d 1
+error-18 in 300
+end
+
+=== a clause that uses the LOCal of a procedure that has ended, not turbo
+110 z=0:w=3
+120 p
+130 PRINT "back"
+140 y=1/z
+150 PRINT "end"
+160 DEFine PROCedure p
+170 LOCal v,w,g(3)
+180 v=5:w=6
+190 WHEN ERRor
+200 PRINT "trap w=";w
+220 CONTINUE
+230 END WHEN
+240 y=1/z
+250 PRINT "in p"
+260 END DEFine
+--- prints
+trap w=6
+in p
+back
+trap w=3
+end
+
+=== GO TO out of a procedure, not turbo
+110 x=1
+120 p
+130 PRINT "after p x=";x
+140 GO TO 200
+150 PRINT "at 150 x=";x
+160 GO TO 130
+200 PRINT "end"
+210 DEFine PROCedure p
+220 LOCal x
+230 x=5
+240 GO TO 150
+250 PRINT "wrong"
+260 END DEFine
+--- prints
+at 150 x=5
+after p x=5
+end
+
+=== GO SUB from a procedure to the main program, not turbo
+110 k=1:n=0
+120 SELect ON k
+130 ON k=1:PRINT "one"
+140 IF n=0 THEN n=1:GO TO 160
+150 PRINT "never"
+160 ON k=2:PRINT "two"
+170 PRINT "two more"
+180 ON k=REMAINDER :PRINT "rest"
+190 END SELect
+200 PRINT "after"
+210 p
+220 PRINT "back"
+230 GO TO 400
+300 PRINT "sub"
+310 IF n<3 THEN n=n+1:GO TO 300
+320 RETurn
+330 DEFine PROCedure p
+340 PRINT "in p"
+350 GO SUB 300
+360 PRINT "in p again"
+370 END DEFine
+400 PRINT "end"
+--- prints
+one
+after
+in p
+sub
+sub
+sub
+in p again
+back
+end
+
+=== CONTINUE after a clause left by GO TO, not turbo
+110 z=0:c=0
+120 WHEN ERRor
+130 c=c+1:PRINT "trap ";c
+140 GO TO 300
+150 END WHEN
+160 y=1/z
+170 PRINT "after first"
+180 y=1/z
+190 PRINT "after second"
+200 GO TO 400
+300 PRINT "at 300"
+310 CONTINUE
+400 PRINT "end"
+--- prints
+trap 1
+at 300
+after first
+trap 2
+at 300
+after second
+end
+
+=== a called routine's FOR and DIM of a caller's LOCal, not turbo
+110 i=50:x=7:DIM d(2):d(1)=9
+120 a
+130 PRINT "main i=";i;" x=";x;" d=";d(1)
+140 PRINT "end"
+150 DEFine PROCedure a
+160 LOCal i,x,d(3)
+170 i=1:x=2:d(1)=3
+180 b
+190 PRINT "a i=";i;" x=";x;" d=";d(1)
+200 END DEFine
+210 DEFine PROCedure b
+220 FOR i=5 TO 7:y=i
+230 READ x
+240 PRINT "b i=";i;" x=";x;" d=";d(1)
+250 DIM d(4)
+260 PRINT "b d=";d(1)
+270 d(1)=4
+280 END DEFine
+290 DATA x*10
+--- prints
+b i=7 x=20 d=3
+b d=0
+a i=7 x=20 d=4
+main i=50 x=7 d=9
+end
+
+=== GO TO out of a clause into the procedure that failed, not turbo
+110 z=0
+120 WHEN ERRor
+130 PRINT "trap ";ERLIN
+140 IF ERLIN=310 THEN GO TO 330
+160 CONTINUE
+170 END WHEN
+180 p
+190 PRINT "after p"
+220 PRINT "end"
+230 GO TO 9999
+300 DEFine PROCedure p
+310 y=1/z
+320 PRINT "no"
+330 PRINT "in p"
+340 END DEFine
+--- prints
+trap 310
+in p
+after p
+end
+
+=== RETurn in a clause, not turbo
+110 z=0
+120 WHEN ERRor
+130 PRINT "trap ";ERLIN
+140 RETurn
+150 END WHEN
+160 p
+170 PRINT "after p"
+190 PRINT "end"
+200 GO TO 9999
+300 DEFine PROCedure p
+310 y=1/z
+320 PRINT "no"
+330 END DEFine
+--- prints
+trap 310
+after p
+end
+
+=== RETurn in a clause from a subroutine, not turbo
+110 z=0
+120 WHEN ERRor
+130 PRINT "trap ";ERLIN
+140 RETurn
+150 END WHEN
+160 GO SUB 300
+170 PRINT "after sub"
+190 PRINT "end"
+200 GO TO 9999
+300 y=1/z
+310 PRINT "no"
+320 RETurn
+--- prints
+trap 300
+after sub
+end
+
+=== errors after computed jumps, not turbo
+110 z=0:n=0
+120 WHEN ERRor
+130 n=n+1:PRINT "trap ";n;" in ";ERLIN
+140 IF n>12 THEN PRINT "too many":GO TO 9999
+150 GO TO 160+n*0
+160 CONTINUE
+170 END WHEN
+180 k=20:GO TO 200+k
+200 PRINT "not here"
+220 PRINT "at 220"
+230 y=1/z:PRINT "after 230"
+240 y=1/z:PRINT "after 240"
+250 p
+260 PRINT "back"
+270 GO SUB 480+k
+280 PRINT "end"
+290 GO TO 9999
+300 DEFine PROCedure p
+310 LOCal m
+320 m=1:GO TO 330+m
+330 PRINT "not here either"
+340 y=1/z:PRINT "after 340"
+350 GO SUB 480+k
+360 y=1/z:PRINT "after 360"
+370 END DEFine p
+500 PRINT "sub"
+510 y=1/z:PRINT "after 510"
+520 RETurn
+--- prints
+at 220
+trap 1 in 230
+after 230
+trap 2 in 240
+after 240
+trap 3 in 340
+after 340
+sub
+trap 4 in 510
+after 510
+trap 5 in 360
+after 360
+back
+sub
+trap 6 in 510
+after 510
+end
+
+=== GO SUB in a clause of a procedure, not turbo
+110 z=0
+120 p 1
+130 PRINT "back 1"
+140 PRINT f(3)
+150 PRINT "end"
+160 GO TO 9999
+200 DEFine PROCedure p(a)
+210 LOCal b
+220 b=a+4
+230 WHEN ERRor
+240 PRINT "trap";a;b
+250 GO SUB 300
+260 GO SUB 400+a
+270 CONTINUE
+280 END WHEN
+290 y=1/z:PRINT "after":GO TO 390
+300 PRINT "sub in p";b
+310 RETurn
+390 END DEFine p
+400 PRINT "sub in main"
+410 GO SUB 430
+420 RETurn
+430 PRINT "inner"
+440 RETurn
+500 DEFine FuNction f(c)
+510 PRINT "in f"
+520 GO SUB 430
+530 RETurn c*2
+540 END DEFine f
+--- prints
+trap15
+sub in p5
+inner
+after
+back 1
+in f
+inner
+6
+end
+
+=== a FOR list is worked out as the loop goes on
+100 FOR i=f(1),f(2) TO f(3) STEP f(4),f(5):PRINT "BODY"
+110 FOR i=f(1),f(2) TO f(3) STEP f(4),f(5)
+120 PRINT "BODY";i
+130 END FOR i
+140 DEFine FuNction f(x)
+150 PRINT x
+160 RETurn x
+170 END DEFine
+--- prints
+1
+BODY
+2
+3
+4
+BODY
+5
+BODY
+1
+BODY1
+2
+3
+4
+BODY2
+5
+BODY5
+
+=== RETurn in a clause, for an error in a subroutine that a procedure called, not turbo
+100 REMark RETurn in a clause, for an error in a subroutine that a procedure called
+110 z=0:x=1
+120 WHEN ERRor
+130 PRINT "trap ";ERLIN
+140 IF ERLIN=510 THEN RETurn
+150 CONTINUE
+160 END WHEN
+170 p
+180 PRINT "main ";x
+190 STOP
+500 x=x+1
+510 y=1/z
+520 PRINT "no"
+530 RETurn
+600 DEFine PROCedure p
+610 LOCal w
+620 w=7
+630 GO SUB 500
+640 PRINT "p ";x;w
+650 END DEFine
+--- prints
+trap 510
+p 27
+main 2
+
+=== a clause with GO SUB, computed jumps and a line to go on at, not turbo
+100 REMark a clause with GO SUB, computed jumps and a line to go on at
+110 z=0:e=0
+120 WHEN ERRor
+130 e=e+1:PRINT "trap ";ERLIN
+140 GO SUB 400+e*10
+150 IF e=2 THEN CONTINUE 300
+160 CONTINUE
+170 END WHEN
+200 y=1/z
+210 PRINT "210"
+220 y=1/z
+230 PRINT "no"
+300 PRINT "300"
+310 STOP
+410 PRINT "one":RETurn
+420 PRINT "two":RETurn
+--- prints
+trap 200
+one
+210
+trap 220
+two
+300
+
+=== blocks left unfinished in procedures, and GO TO their END DEFine
+100 REMark blocks left unfinished in procedures, and GO TO their END DEFine
+110 b 1:b 2:c 1:c 2:d 1:d 2
+120 STOP
+300 DEFine PROCedure b(n)
+310 IF n=1 THEN GO TO 350
+320 IF n=2
+330 PRINT "b2"
+350 END DEFine
+400 DEFine PROCedure c(n)
+410 IF n=1 THEN GO TO 450
+420 REPeat r
+430 PRINT "c2"
+440 IF n=2 THEN GO TO 450
+450 END DEFine
+500 DEFine PROCedure d(n)
+510 IF n=1 THEN GO TO 540
+520 SELect ON n
+530 =2:PRINT "d2"
+540 PRINT "end ";n:END DEFine
+--- prints
+b2
+c2
+end 1
+d2
+end 2
+
+=== ON with numbers outside its list or too large, not turbo
+100 REMark ON with numbers outside its list or too large
+110 WHEN ERRor
+120 n=ERNUM:l=ERLIN:PRINT "trap ";n;" ";l
+130 CONTINUE
+140 END WHEN
+150 i=32767:ON i GO SUB 500
+160 i=32768:ON i GO SUB 500
+170 i=-32768:ON i GO SUB 500
+180 i=-32769:ON i GO SUB 500
+190 i=32767.6:ON i GO SUB 500
+200 i=1:z=0:ON i GO SUB 1/z
+210 i=2:ON i GO SUB 1/z,500
+220 i=1:ON i GO SUB 500,1/z
+250 i=2:ON i GO SUB -5,500
+260 i=1:ON i GO SUB 499.5,20
+270 i=1:ON i GO SUB 500.4,20
+278 j=1/z:PRINT "j"
+280 PRINT "end"
+290 STOP
+500 PRINT "one":RETurn
+--- prints
+trap -4 150
+trap -18 160
+trap -4 170
+trap -18 180
+trap -18 190
+trap -18 200
+trap -18 210
+one
+one
+one
+one
+trap -18 278
+j
+end
+
+=== ON works out its lines as far as the one chosen, not turbo
+100 REMark ON works out its lines as far as the one chosen
+110 WHEN ERRor
+120 n=ERNUM:l=ERLIN:PRINT "trap ";n;" ";l
+130 CONTINUE
+140 END WHEN
+150 z=0
+160 ON f(2) GO SUB g(500),g(510),g(520)
+170 ON f(4) GO SUB g(500),g(510),g(520)
+180 ON f(0) GO SUB g(500),g(510),g(520)
+190 ON 1/z GO SUB g(500),g(510),g(520)
+195 i=1:ON i GO SUB 505,510
+200 i=2:ON i GO SUB 505,215
+210 PRINT "end"
+220 STOP
+500 PRINT "one":RETurn
+510 PRINT "two":RETurn
+520 PRINT "three":RETurn
+600 DEFine FuNction f(x)
+610 PRINT "f";x
+620 RETurn x
+630 END DEFine
+700 DEFine FuNction g(x)
+710 PRINT "g";x
+720 RETurn x
+730 END DEFine
+--- prints
+f2
+g500
+g510
+two
+f4
+g500
+g510
+g520
+trap -4 170
+f0
+trap -4 180
+trap -18 190
+two
+
+=== ON in procedures, loops, one-line IFs and clauses, not turbo
+100 REMark ON in procedures, loops, one-line IFs and clauses
+110 e=0
+120 WHEN ERRor
+130 e=e+1:n=ERNUM:l=ERLIN:PRINT "trap ";n;" ";l
+140 ON e GO SUB 900,910,920
+150 IF e=4 THEN CONTINUE 400
+160 CONTINUE
+170 END WHEN
+200 FOR i=0 TO 3
+210 ON i GO SUB 900,910:PRINT "i";i
+220 END FOR i
+230 IF i=3 THEN ON i GO TO 400,400:PRINT "then":ELSE PRINT "else"
+240 PRINT "no"
+400 p 1:p 2:p 3
+410 PRINT "p done"
+420 e=4:k=2
+430 ON k GO TO 440,460
+440 PRINT "no"
+450 STOP
+460 ON k-1 GO TO 470
+465 PRINT "no"
+470 PRINT "end"
+480 STOP
+900 PRINT "one":RETurn
+910 PRINT "two":RETurn
+920 PRINT "three":RETurn
+1000 DEFine PROCedure p(a)
+1010 LOCal b
+1020 b=a+1
+1030 e=10
+1040 WHEN ERRor
+1050 n=ERNUM:l=ERLIN:PRINT "clause ";n;" ";l;" ";b:CONTINUE
+1060 END WHEN
+1070 ON b GO SUB 900,1100
+1080 ON a GO TO 1090,1095
+1085 PRINT "after"
+1090 PRINT "1090"
+1095 RETurn
+1100 PRINT "own ";b
+1110 RETurn
+1120 END DEFine
+--- prints
+trap -4 210
+one
+i0
+one
+i1
+two
+i2
+trap -4 210
+two
+i3
+trap -4 230
+three
+then
+no
+own 2
+1090
+clause -4 1070 3
+clause -4 1070 4
+clause -4 1080 4
+after
+1090
+p done
+end
+
+=== ON rounds its number
+100 REMark ON rounds its number
+110 FOR i=.5,.9,1.49,1.5,2.49,2.5,3.4
+120 PRINT i;" ";
+130 ON i GO SUB 500,510,520
+140 END FOR i
+150 k%=3:ON k% GO SUB 500,510,520
+160 ON k%-1 GO TO 500,170,500
+170 ON k% MOD 3+1 GO TO 190
+180 PRINT "no"
+190 PRINT "end"
+200 STOP
+500 PRINT "one":RETurn
+510 PRINT "two":RETurn
+520 PRINT "three":RETurn
+--- prints
+.5 one
+.9 one
+1.49 one
+1.5 two
+2.49 two
+2.5 three
+3.4 three
+three
+end
+
+=== errors in the values of a SELect, not turbo
+100 z=0:x=5
+105 WHEN ERRor
+106 en=ERNUM:el=ERLIN:PRINT "trap ";en;" ";el
+107 CONTINUE
+108 END WHEN
+110 SELect ON x
+120 =1/z:PRINT "a"
+130 =5:PRINT "b"
+140 =REMAINDER:PRINT "c"
+150 END SELect
+160 PRINT "160"
+170 SELect ON x
+180 =5,1/z:PRINT "d"
+190 =REMAINDER:PRINT "e"
+200 END SELect
+210 SELect ON x
+220 =1/z,5:PRINT "f"
+230 =REMAINDER:PRINT "g"
+240 END SELect
+250 SELect ON x
+260 =1 TO 1/z:PRINT "h"
+270 =5:PRINT "i"
+280 END SELect
+290 SELect ON x
+300 =1/z TO 9:PRINT "j"
+310 =REMAINDER:PRINT "k"
+320 END SELect
+330 SELect ON x=1/z:PRINT "l"
+340 SELect ON x=1,1/z,5:PRINT "m"
+350 PRINT "end"
+--- prints
+b
+160
+d
+g
+i
+k
+end
+
+=== a SELect works out its values as far as the one that matches
+100 x=5:c=0
+110 SELect ON x
+120 =f(1),f(5),f(7):PRINT "a"
+130 =f(6):PRINT "b"
+140 END SELect
+150 SELect ON x
+160 =5,1/c:PRINT "c"
+170 =REMAINDER :PRINT "no c"
+180 END SELect
+190 SELect ON x=f(1),f(2) TO f(3),x*x-20:PRINT "d"
+200 SELect ON x
+210 =f(8),f(9):PRINT "e"
+220 =f(4) TO f(6),f(0):PRINT "g"
+230 =REMAINDER :PRINT "rest"
+240 END SELect
+250 FOR i=1 TO 4
+260 SELect ON i
+270 =f(1),x-3:PRINT "h";i
+280 =x-2,x DIV 1-1:PRINT "i";i
+290 END SELect
+300 END FOR i
+310 a$="B":SELect ON x=LEN(a$)+3,LEN(a$)+4,LEN(a$)/0:PRINT "len"
+320 PRINT "end"
+330 DEFine FuNction f(n)
+340 PRINT "f";n
+350 RETurn n
+360 END DEFine
+--- prints
+f1
+f5
+a
+c
+f1
+f2
+f3
+d
+f8
+f9
+f4
+f6
+g
+f1
+h1
+f1
+h2
+f1
+i3
+f1
+i4
+len
+end
+
+=== FOR clears its variable, and has the start in it before the end is worked out
+100 n=7:FOR n=n+1,n+1,n TO n+2 STEP n+1:PRINT "a";n
+110 n=7:FOR n=f(1) TO f(3) STEP f(1):PRINT "b";n
+120 n=7:FOR n=n TO 2:PRINT "d";n
+130 n=7:FOR n=5 TO n-6:PRINT "e";n
+140 PRINT "e after ";n
+150 n=7:FOR n=1 TO 3 STEP n:PRINT "g";n
+160 n=7:FOR n=g(n) TO 2:PRINT "h";n
+170 p
+180 PRINT "end ";n
+190 STOP
+200 DEFine FuNction f(x)
+210 PRINT "f";x;"n";n
+220 RETurn x
+230 END DEFine
+240 DEFine FuNction g(x)
+250 PRINT "g";x;"n";n
+260 RETurn x+1
+270 END DEFine
+280 DEFine PROCedure p
+290 LOCal n
+300 n=4
+310 FOR n=f(n) TO n+f(2):PRINT "p";n
+320 FOR n=1,n+1,n+1 TO 2*n:PRINT "q";n
+330 END DEFine
+--- prints
+a1
+a2
+a2
+f1n0
+f3n1
+f1n1
+b1
+b2
+b3
+d0
+d1
+d2
+e after 5
+g1
+g2
+g3
+g0n0
+h1
+h2
+f0n0
+f2n0
+p0
+p1
+p2
+q1
+q2
+q3
+q4
+q5
+q6
+end 2
+
+=== errors in the values of a FOR, not turbo
+100 z=0:n=7
+110 WHEN ERRor
+120 en=ERNUM:el=ERLIN:PRINT "trap ";en;" ";el;" ";n
+130 CONTINUE
+140 END WHEN
+150 FOR n=2 TO 1/z
+160 PRINT "a";n
+170 END FOR n
+180 PRINT "180 ";n
+190 n=7
+200 FOR n=1/z TO 3
+210 PRINT "b";n
+220 END FOR n
+230 n=7
+240 FOR n=3 TO 4 STEP 1/z
+250 PRINT "c";n
+260 END FOR n
+270 PRINT "270 ";n
+280 FOR n=4,1/z,5
+290 PRINT "d";n
+300 END FOR n
+310 PRINT "end ";n
+--- prints
+trap -18 150 2
+a2
+trap -18 170 2
+180 2
+trap -18 200 0
+b0
+trap -18 220 0
+trap -18 240 3
+c3
+trap -18 260 3
+270 3
+d4
+trap -18 300 4
+end 4
+
+=== FOR with a parameter as its variable, not turbo
+100 p 3
+110 STOP
+120 DEFine PROCedure p(m)
+130 FOR m=m TO m+1:PRINT "p";m
+140 END DEFine
+--- prints
+p0
+p1
+
+=== END WHEN goes on as CONTINUE does, not turbo
+100 z=0:e=0
+110 WHEN ERRor :e=e+1:PRINT "trap ";e:END WHEN
+120 y=1/z:PRINT "next"
+130 p
+140 y=1/z
+150 FOR i=1 TO 2
+160 y=1/z
+170 PRINT "i";i
+180 END FOR i
+190 IF 1/z THEN PRINT "then"
+200 GO SUB 280
+210 WHEN ERRor :PRINT "one line"
+220 y=1/z:PRINT "next2"
+230 WHEN ERRor
+240 END WHEN
+250 y=1/z:PRINT "next3"
+260 PRINT "end"
+270 STOP
+280 y=1/z
+290 PRINT "sub":RETurn
+300 DEFine PROCedure p
+310 LOCal w
+320 w=1:y=1/z:PRINT "p";w
+330 END DEFine
+--- prints
+trap 1
+next
+trap 2
+p1
+trap 3
+trap 4
+i1
+trap 5
+i2
+trap 6
+then
+trap 7
+sub
+one line
+next2
+next3
+end
+
+=== colons at the ends of lines
+100 FOR j=1 TO 3:
+110 PRINT "a";j
+120 END FOR j
+130 FOR j=1 TO 3: : :
+140 PRINT "b";j
+150 END FOR j
+160 REPeat r:
+170 j=j+1:IF j>6:EXIT r
+180 PRINT "c";j
+190 END REPeat r
+200 IF j=7:
+210 PRINT "d"
+220 ELSE :
+230 PRINT "e"
+240 END IF
+250 IF j=9 THEN :
+260 PRINT "f"
+270 END IF
+310 SELect ON j
+320 =2:PRINT "h"
+330 END SELect
+340 PRINT "end":
+--- prints
+a1
+a2
+a3
+b1
+b2
+b3
+c4
+c5
+c6
+d
+end
+
+=== NEXT and END FOR after a loop on one line
+100 FOR i=1 TO 3:PRINT "a";i
+110 PRINT "b"
+120 IF i=3 THEN NEXT i:PRINT "after"
+130 NEXT i
+140 PRINT "c";i
+150 FOR j=1 TO 3:PRINT "d";j;
+160 PRINT "x"
+170 END FOR j
+180 FOR i=1 TO 2:FOR j=1 TO 2:PRINT "e";i;j
+190 PRINT "row ";i
+200 NEXT j
+210 PRINT "mid ";i
+220 NEXT i
+230 p
+240 PRINT "end ";i;j
+250 DEFine PROCedure p
+260 LOCal k
+270 FOR k=5 TO 6:PRINT "p";k
+280 NEXT k
+290 PRINT "q";k
+300 END DEFine
+--- prints
+a1
+a2
+a3
+b
+after
+c3
+d1d2d3x
+e11
+e12
+row 1
+mid 1
+e21
+e22
+row 2
+mid 2
+p5
+p6
+q6
+end 22
+
+=== a clause of the main program uses a procedure's names, not turbo
+100 z=0:t=0:x=1
+110 WHEN ERRor
+120 t=t+1
+130 IF t<3 THEN PRINT "x=";x;" a=";a;" b$=";b$;" i=";i;" c(2)=";c(2):a=a+1:b$=b$&"!":c(1)=c(2)*t:CONTINUE
+140 PRINT "x=";x:CONTINUE
+150 END WHEN
+160 p 5,"five"
+170 y=1/z:PRINT "main ";x
+180 DEFine PROCedure p(a,b$)
+190 LOCal x,i,c(3)
+200 x=2:c(2)=8:c(1)=0
+210 FOR i=1 TO 2
+220 y=1/z:PRINT "p ";a;" ";b$;" ";c(1)
+230 END FOR i
+240 END DEFine
+--- prints
+x=2 a=5 b$=five i=1 c(2)=8
+p 6 five! 8
+x=2 a=6 b$=five! i=2 c(2)=8
+p 7 five!! 16
+x=1
+main 1
+
+=== line numbers above 32767, not turbo
+100 WHEN ERRor
+110 en=ERNUM:el=ERLIN:PRINT "trap ";en;" ";el
+120 CONTINUE
+130 END WHEN
+140 GO TO 32768
+150 GO SUB 40000
+160 k=32768:GO TO k
+170 k=32768:GO SUB k
+180 ON 2 GO TO 40000,200
+190 ON 1 GO TO 40000,200
+200 ON 3 GO SUB 100,k,200
+210 k=-32769:GO TO k
+220 k=1E9:GO SUB k
+230 RESTORE 40000
+240 RESTORE k
+250 p
+260 GO TO 270.4
+270 PRINT "270"
+280 STOP
+290 DEFine PROCedure p
+300 GO TO 50000
+310 GO SUB k
+320 PRINT "p"
+330 END DEFine
+--- prints
+trap -18 140
+trap -18 150
+trap -18 160
+trap -18 170
+trap -18 180
+trap -18 190
+trap -18 200
+trap -18 210
+trap -18 220
+trap -18 230
+trap -18 240
+trap -18 300
+trap -18 310
+p
+270
+
+=== a range's upper bound is left out when the lower one rules a match out
+100 z=0:x=3
+110 SELect ON x
+120 =f(5) TO f(9):PRINT "a"
+130 =f(1) TO f(2):PRINT "b"
+140 =f(4) TO 1/x,f(2) TO f(4):PRINT "c"
+150 END SELect
+160 SELect ON x=f(3) TO f(3):PRINT "d"
+170 SELect ON x=f(4) TO f(5),f(3):PRINT "e"
+180 PRINT "end"
+200 DEFine FuNction f(n)
+210 PRINT "f";n
+220 RETurn n
+230 END DEFine
+--- prints
+f5
+f1
+f2
+f4
+f2
+f4
+c
+f3
+f3
+d
+f4
+f3
+e
+end
+
+=== functions with errors in the values of a SELect, not turbo
+100 z=0:x=3
+110 WHEN ERRor
+120 en=ERNUM:el=ERLIN:PRINT "trap ";en;" ";el
+130 END WHEN
+140 SELect ON x
+150 =f(2)/z,3:PRINT "a"
+160 =4 TO 1/z,f(3)+z:PRINT "b"
+170 END SELect
+180 SELect ON x=f(1)/z:PRINT "c"
+190 SELect ON x=1 TO 1/z,3:PRINT "d"
+200 SELect ON x=1/z,f(3):PRINT "e"
+220 y=1/z
+230 SELect ON x=h(1)+3:PRINT "h"
+240 PRINT "end"
+300 DEFine FuNction f(n)
+310 PRINT "f";n
+320 SELect ON n=1/z:PRINT "no"
+330 RETurn n
+340 END DEFine
+350 DEFine FuNction h(n)
+360 SELect ON n=n/z:PRINT "h1"
+370 SELect ON n=f(1)+0:PRINT "h2"
+390 RETurn 0
+400 END DEFine
+--- prints
+f2
+f3
+b
+f1
+trap -18 220
+f1
+h2
+h
+end
+
+=== NEXT of the outer of two loops on a line, not turbo
+100 z=0:n=0:e=0
+110 WHEN ERRor
+120 en=ERNUM:el=ERLIN:PRINT "trap ";en;" ";el
+130 END WHEN
+140 FOR i=1 TO 3:FOR j=i TO i+1:PRINT i;j
+150 PRINT "body ";i
+160 NEXT i:PRINT "after ";i
+170 FOR i=1 TO 3:FOR j=1 TO 2:y=1/(i-2):PRINT "y";y
+180 IF i=1 THEN GO TO 200
+190 PRINT "not one"
+200 NEXT i
+210 n=n+1:IF n<3 THEN GO TO 170
+220 FOR i=1 TO 2:PRINT i
+230 NEXT i:PRINT "next ";i
+240 PRINT "end"
+--- prints
+11
+12
+body 1
+22
+23
+body 2
+33
+34
+body 3
+after 3
+y-1
+y-1
+trap -18 170
+y-1
+trap -18 170
+y-1
+not one
+y1
+y1
+not one
+y-1
+y-1
+trap -18 170
+y-1
+trap -18 170
+y-1
+not one
+y1
+y1
+not one
+y-1
+y-1
+trap -18 170
+y-1
+trap -18 170
+y-1
+not one
+y1
+y1
+not one
+1
+2
+next 2
+end
+
+=== NEXT goes on after itself when the loop is over
+100 DIM t(3)
+110 FOR i=1 TO 3:t(i)=i*i
+120 FOR i=1 TO 3
+130 IF t(i)=5 THEN PRINT "found at ";i:EXIT i
+140 NEXT i
+150 PRINT "not found ";i
+160 END FOR i
+170 PRINT "done ";i
+180 FOR i=1 TO 2,7,9 TO 10
+190 PRINT "a";i
+200 NEXT i:PRINT "b";i
+210 PRINT "c";i
+220 END FOR i:PRINT "d";i
+230 PRINT "e";i
+240 FOR i=1 TO 5
+250 IF i MOD 2 THEN NEXT i:PRINT "odd end ";i
+260 PRINT "even ";i
+270 END FOR i
+280 PRINT "f";i
+290 FOR i=1 TO 3:IF i>1 THEN NEXT i:PRINT "g";i
+300 PRINT "h";i
+310 FOR i=1 TO 0
+320 NEXT i
+330 PRINT "not here"
+340 END FOR i
+350 PRINT "i";i
+360 FOR i=1 TO 3
+370 FOR j=1 TO 2
+380 IF j=2 THEN NEXT i:PRINT "end i ";i;j
+390 PRINT "j";i;j
+400 END FOR j
+410 PRINT "k";i;j
+420 END FOR i
+430 PRINT "l";i;j
+--- prints
+not found 3
+done 3
+a1
+a2
+a7
+a9
+a10
+b10
+c10
+d10
+e10
+even 2
+even 4
+odd end 5
+even 5
+f5
+g3
+h3
+i1
+j11
+j21
+j31
+end i 32
+j32
+k32
+l32
+
+=== NEXT in nested loops, SELects and procedures
+100 n=0
+110 REPeat r
+120 n=n+1
+130 FOR k=1 TO 2
+140 IF k=n THEN NEXT r
+150 PRINT "a";n;k
+160 NEXT k:EXIT k
+170 PRINT "never"
+180 END FOR k
+190 PRINT "b";n
+200 IF n<5 THEN NEXT r
+210 EXIT r
+220 END REPeat r
+230 p 2:p 5
+240 FOR a=1 TO 3
+250 SELect ON a
+260 =3:NEXT a:PRINT "sel ";a
+270 =REMAINDER :PRINT "rem ";a
+280 END SELect
+290 PRINT "after sel ";a
+300 END FOR a
+310 FOR a=1 TO 3
+320 NEXT a
+330 NEXT a
+340 NEXT a
+350 PRINT "m";a
+360 END FOR a
+390 PRINT "n";a
+400 STOP
+500 DEFine PROCedure p(x)
+510 LOCal q
+520 FOR q=1 TO 3
+530 IF q=x THEN RETurn
+540 PRINT "p";q
+550 NEXT q
+560 PRINT "none"
+570 END FOR q
+580 PRINT "p end"
+590 END DEFine
+--- prints
+a21
+a31
+a32
+b3
+a41
+a42
+b4
+a51
+a52
+b5
+p1
+p1
+p2
+p3
+none
+p end
+rem 1
+after sel 1
+rem 2
+after sel 2
+sel 3
+after sel 3
+m3
+n3
+
+=== NEXT of the outer of two loops that begin on a line
+100 FOR i=1 TO 3:FOR j=1 TO 2:PRINT "a";i;j
+110 PRINT "row ";i
+120 NEXT i
+130 PRINT "end 1"
+--- prints
+a11
+a12
+row 1
+a21
+a22
+row 2
+a31
+a32
+row 3
+end 1
+
+=== NEXT of both of two loops that begin on a line
+100 FOR i=1 TO 3:FOR j=1 TO 2:PRINT "a";i;j
+110 PRINT "row ";i
+120 NEXT j
+130 PRINT "mid ";i
+140 NEXT i
+150 PRINT "end 2"
+--- prints
+a11
+a12
+row 1
+mid 1
+a21
+a22
+row 2
+mid 2
+a31
+a32
+row 3
+mid 3
+end 2
+
+=== END FOR of the outer of two loops that begin on a line
+100 FOR i=1 TO 3:FOR j=1 TO 2:PRINT "a";i;j
+110 PRINT "row ";i
+120 END FOR i
+130 PRINT "end 4"
+--- prints
+a11
+a12
+row 1
+a21
+a22
+row 2
+a31
+a32
+row 3
+end 4
+
+=== END REPeat of a loop with another on its line
+100 c=0:REPeat r:FOR j=1 TO 2:PRINT "a";c;j
+110 c=c+1:PRINT "row ";c:IF c=3 THEN EXIT r
+120 END REPeat r
+130 PRINT "end ";c
+140 c=0:REPeat s:FOR j=1 TO 2:PRINT "b";c;j
+150 c=c+1:PRINT "row ";c:IF c=3 THEN EXIT s
+160 NEXT s
+170 PRINT "end ";c
+180 END REPeat s
+190 PRINT "after ";c
+--- prints
+a01
+a02
+row 1
+a11
+a12
+row 2
+a21
+a22
+row 3
+end 3
+b01
+b02
+row 1
+b11
+b12
+row 2
+b21
+b22
+row 3
+after 3
+
+=== END FOR of loops on one line, in a procedure and in an IF
+100 p 3:p 2
+110 FOR i=1 TO 2:FOR j=1 TO 2:PRINT "m";i;j
+120 IF i=1
+130 END FOR i
+140 END IF
+150 PRINT "end ";i;j
+160 STOP
+200 DEFine PROCedure p(n)
+210 LOCal i,j
+220 FOR i=1 TO n:FOR j=1 TO 2:PRINT "p";i;j
+230 PRINT "row ";i
+240 END FOR i:PRINT "over ";i;j
+250 FOR i=1 TO 2:PRINT "q";i
+260 END FOR i
+270 PRINT "done ";i
+280 END DEFine
+--- prints
+p11
+p12
+row 1
+p21
+p22
+row 2
+p31
+p32
+row 3
+over 32
+q1
+q2
+done 2
+p11
+p12
+row 1
+p21
+p22
+row 2
+over 22
+q1
+q2
+done 2
+m11
+m12
+m21
+m22
+end 22
+
+=== numbers that are nearly equal, not turbo
+100 x=.1+.2
+110 IF x=.3 THEN PRINT "eq":ELSE PRINT "ne"
+120 IF x==.3 THEN PRINT "aeq":ELSE PRINT "ane"
+130 SELect ON x=.3:PRINT "sel":=REMAINDER :PRINT "rem"
+140 y=.3000001
+150 SELect ON y=.3:PRINT "sel":=REMAINDER :PRINT "rem"
+160 y=.30000001
+170 SELect ON y=.3:PRINT "sel":=REMAINDER :PRINT "rem"
+180 IF y=.3 THEN PRINT "eq":ELSE PRINT "ne"
+190 IF 1/3*3=1 THEN PRINT "eq":ELSE PRINT "ne"
+200 s=0:FOR i=1 TO 10:s=s+.1
+210 IF s=1 THEN PRINT "eq":ELSE PRINT "ne"
+220 SELect ON s=1:PRINT "sel":=REMAINDER :PRINT "rem"
+230 SELect ON s=0 TO 1:PRINT "sel":=REMAINDER :PRINT "rem"
+240 SELect ON s=1 TO 2:PRINT "sel":=REMAINDER :PRINT "rem"
+250 y=.3000001
+260 SELect ON y=0 TO .3:PRINT "sel":=REMAINDER :PRINT "rem"
+270 y=.30000001
+280 SELect ON y=0 TO .3:PRINT "sel":=REMAINDER :PRINT "rem"
+290 IF .1*3=.3 THEN PRINT "eq":ELSE PRINT "ne"
+300 IF 1.1*1.1=1.21 THEN PRINT "eq":ELSE PRINT "ne"
+310 IF SQRT(2)^2=2 THEN PRINT "eq":ELSE PRINT "ne"
+320 IF .7-.6=.1 THEN PRINT "eq":ELSE PRINT "ne"
+330 PRINT .1+.2-.3;" ";1/3*3-1;" ";s-1;" ";.7-.6-.1;" ";INT(s);" ";INT(.29*100);" ";INT(4.35*100)
+340 IF y>.3 THEN PRINT "gt":ELSE PRINT "ngt"
+--- prints
+ne
+aeq
+sel
+rem
+sel
+ne
+eq
+eq
+sel
+sel
+sel
+rem
+rem
+eq
+ne
+eq
+ne
+-2.328306E-10 0 0 1.164153E-10 1 29 435
+gt
+
+=== errors of channels and files, not turbo
+90 DELETE win1_k44:DELETE win1_k45
+100 WHEN ERRor
+110 en=ERNUM:el=ERLIN:PRINT "err ";en;" ";el:CONTINUE
+120 END WHEN
+130 CLOSE #9:PRINT "closed"
+140 INK #9,2
+150 CLS #9
+160 DELETE win1_nofile
+170 COPY win1_nofile TO win1_x
+180 OPEN #7,"nodev1_x"
+190 OPEN_IN #7,win1_k44
+200 OPEN_NEW #7,win1_k44:PRINT #7,"one":PRINT #7,2.5:CLOSE #7
+210 COPY win1_k44 TO win1_k45:OPEN_IN #7,win1_k45
+220 INPUT #7,a$,b:PRINT a$;" ";b;" ";EOF(#7)
+230 a$="":INPUT #7,a$
+250 CLOSE #7:INPUT #7,a$
+260 PRINT "end ";a$
+990 DELETE win1_k44:DELETE win1_k45
+--- prints
+closed
+err -6 140
+err -6 150
+err -7 170
+err -7 180
+err -7 190
+one 2.5 1
+err -10 230
+err -6 250
+end
+
+=== PUT, GET, BPUT, BGET and FPOS, not turbo
+90 DELETE win1_a2
+100 OPEN_NEW #7,win1_a2:x%=258:y=1.5:PUT #7,y,"text",x%:BPUT #7,1,2,200:PUT #7,"":PUT #7,-3,x%+1:BPUT #7,"AB":CLOSE #7
+110 OPEN_IN #7,win1_a2
+120 REPeat l:IF EOF(#7) THEN EXIT l:ELSE BGET #7,b:PRINT b;" ";
+130 PRINT :CLOSE #7
+140 OPEN_IN #7,win1_a2
+150 GET #7,f,s$,i%:PRINT f;" ";s$;" ";i%:BGET #7,a,b:PRINT a;" ";b;" ";FPOS(#7):BGET #7\5,a:PRINT a;" ";FPOS(#7)
+160 CLOSE #7
+170 PRINT "end"
+990 DELETE win1_a2
+--- prints
+8 1 96 0 0 0 0 4 116 101 120 116 1 2 1 2 200 0 0 8 2 160 0 0 0 8 9 64 192 0 0 65 66 
+1.5 text 258
+1 2 16
+0 6
+end
+
+=== PRINT separators
+100 REMark
+110 PRINT !1;:PRINT !2;:PRINT !3
+120 PRINT "a";:PRINT !"b";:PRINT "c"!
+130 PRINT !"b"
+140 PRINT "a"!:PRINT "b"
+150 PRINT "a"!!"b"
+160 PRINT "a";!"b";!"c"
+170 PRINT "a";:PRINT ;!"b"
+180 PRINT "a";:PRINT "";!"b"
+190 PRINT "a";:PRINT ,"b"
+200 PRINT "abc";:PRINT TO 2;"b"
+210 PRINT "abc";:PRINT TO 8;"b"
+220 PRINT "end"
+--- prints
+1 2 3
+a bc b
+ab
+a  b
+a b c
+a b
+a b
+a       b
+abc b
+abc     b
+end
+
+=== PRINT separators one after another, not turbo
+100 REMark
+110 PRINT "1234567"!,"b"
+120 PRINT "12345"! TO 6;"b"
+130 PRINT "a"!!!"b"
+140 PRINT "1234567"!\"b"
+150 PRINT "1234567",!"b"
+160 PRINT "a"!"";"b"
+170 PRINT "a"!""!"b"
+180 PRINT "a" TO 5!"b"
+--- prints
+1234567         b
+12345  b
+a   b
+1234567 
+b
+1234567  b
+a b
+a  b
+a    b
+
+=== random numbers, not turbo
+100 RANDOMISE 123:PRINT RND(100):RANDOMISE 123
+110 PRINT RND(1 TO 100);RND(1 TO 100);RND(1 TO 100)
+--- prints
+67
+675460
+
+=== a row of an array given to a procedure, not turbo
+100 DIM a(2,2)
+110 fillrow a(1)
+120 PRINT a(1,0);a(1,1);a(1,2)
+130 DEFine PROCedure fillrow(v)
+140 v(0)=7:v(1)=8:v(2)=9
+150 END DEFine
+--- prints
+789
+
+=== parameters with no type of their own
+100 x=1.5:setit x:PRINT x
+110 reset2 x:PRINT x
+120 half 3
+200 DEFine PROCedure setit(q)
+210 q=0
+220 q=2.75
+230 PRINT q
+240 END DEFine
+250 DEFine PROCedure reset2(q)
+260 LOCal t
+270 t=.75:q=0:q=t
+280 END DEFine
+290 DEFine PROCedure half(n)
+300 IF n>2 THEN n=2
+310 n=n/4:PRINT n
+320 END DEFine
+--- prints
+2.75
+2.75
+.75
+.5
+
+=== numbers, loops and strings at their limits, not turbo
+100 DIM d$(10)
+110 WHEN ERRor
+120 PRINT "err ";ERNUM;" ";ERLIN:CONTINUE
+130 END WHEN
+140 i%=32767:PRINT i%+1
+150 i%=5:i%=32767.6:PRINT i%
+160 n=0:FOR i=1 TO 0 STEP -.1:n=n+1
+170 PRINT n:n=0:FOR i=1 TO 3 STEP 0:n=n+1:IF n>5 THEN EXIT i
+180 PRINT n:n=0:FOR i=3 TO 3 STEP 0:n=n+1:IF n>5 THEN EXIT i
+190 PRINT n;" ";2^.5;" ";2^1.5;" ";2^2.75
+200 a$="abcdef":a$(9)="x":PRINT a$
+210 d$="abc":PRINT "[";d$(5);"]"
+220 z=0:x=3:SELect ON x:=1/z:PRINT "a":=3:PRINT "b"
+230 PRINT "end"
+--- prints
+32768
+err -18 150
+5
+11
+1
+0 1.414214 2.828427 6.727171
+err -4 200
+abcdef
+[ ]
+b
+end
+
+=== loops with no pass that share a line with another
+100 FOR i=2 TO 1:FOR j=1 TO 2:PRINT "in ";i;" ";j
+110 PRINT "rest ";i
+120 END FOR i
+130 PRINT "after ";i
+140 FOR k=5 TO 4:FOR j=1 TO 2:PRINT "in ";k;" ";j
+150 PRINT "rest ";k
+160 NEXT k
+170 PRINT "after ";k
+180 n=0:FOR m=1 TO n:PRINT "one line ";m
+190 PRINT "between ";m
+200 END FOR m
+210 PRINT "end ";m
+260 FOR p=1 TO n
+270 PRINT "plain ";p
+280 END FOR p
+290 PRINT "end ";p
+300 pic 0:pic 2
+310 PRINT "end"
+320 STOP
+330 DEFine PROCedure pic(n)
+340 LOCal r,c
+350 FOR r=1 TO n:FOR c=1 TO r:PRINT "*";
+360 PRINT
+370 IF r=2 THEN PRINT "two":NEXT r:PRINT "last"
+380 END FOR r
+390 PRINT "pic ";n
+400 END DEFine
+--- prints
+rest 2
+after 2
+rest 5
+after 5
+between 1
+end 1
+end 1
+
+pic 0
+*
+**
+two
+last
+pic 2
+end
+
+=== files that exist or are open, not turbo
+90 DELETE win1_f1:DELETE win1_f2:DELETE win1_f3:DELETE win1_f4
+100 OPEN_NEW #6,win1_f1:PRINT #6,"aaaa":CLOSE #6
+110 OPEN_NEW #6,win1_f2:PRINT #6,"b":CLOSE #6
+120 WHEN ERRor
+130 PRINT n;" error ";ERNUM:CONTINUE
+140 END WHEN
+150 n=1:RENAME win1_f1 TO win1_f2
+160 n=2:RENAME win1_f1 TO win1_f1
+170 n=3:RENAME win1_f4 TO win1_f2
+180 n=4:RENAME win1_f4 TO win1_f3
+190 OPEN_IN #6,win1_f1
+200 n=5:RENAME win1_f1 TO win1_f3
+210 n=6:OPEN #7,win1_f1
+220 n=7:DELETE win1_f1
+230 n=8:OPEN_IN #7,win1_f1:PRINT "both read":CLOSE #7
+240 CLOSE #6:OPEN #6,win1_f2
+250 n=9:RENAME win1_f1 TO win1_f2
+260 n=10:DELETE win1_f2
+270 n=11:OPEN_IN #7,win1_f2
+280 n=12:COPY win1_f2 TO win1_f3
+290 n=13:RENAME win1_f2 TO win1_f3
+300 CLOSE #6:n=14:RENAME win1_f1 TO win1_f3
+310 OPEN_IN #6,win1_f3:INPUT #6,a$:CLOSE #6
+320 OPEN_IN #6,win1_f2:INPUT #6,b$:CLOSE #6
+330 PRINT a$;" ";b$
+990 DELETE win1_f2:DELETE win1_f3
+--- prints
+1 error -8
+2 error -8
+3 error -7
+4 error -7
+5 error -9
+6 error -9
+7 error -9
+both read
+9 error -8
+10 error -9
+11 error -9
+12 error -9
+13 error -9
+aaaa b
+
+=== transfers inside a transfer, not turbo
+90 DELETE win1_t1:DELETE win1_t2
+100 DIM a(9):n=2
+110 OPEN_NEW #6,win1_t1:PUT #6,5,6,7,8
+120 GET #6\0,n,a(n):PRINT n;" ";a(2);" ";a(5)
+130 OPEN_NEW #7,win1_t2:FOR i=1 TO 9:BPUT #7,48
+140 BPUT #7\5,f(7):PRINT FPOS(#7)
+150 BPUT #7,f(7),67:PRINT FPOS(#7)
+160 BPUT #7\g(3),68:PRINT FPOS(#7)
+170 BPUT #6\2,f(7):PRINT FPOS(#6);" ";FPOS(#7)
+180 BGET #7\0,b:GET #6\h(18),c:PRINT b;" ";c;" ";FPOS(#7)
+190 BGET #7\0,b,a(h(4)),c:PRINT b;" ";a(4);" ";c
+200 BGET #7\0:REPeat l:IF EOF(#7):EXIT l:ELSE BGET #7,b:PRINT b;" ";
+210 PRINT :CLOSE #6:CLOSE #7
+220 PRINT "end"
+230 DELETE win1_t1:DELETE win1_t2:GO TO 999
+300 DEFine FuNction f(c)
+310 BPUT #c,66
+320 RETurn 65
+330 END DEFine
+340 DEFine FuNction g(p)
+350 BPUT #7,71
+360 RETurn p
+370 END DEFine
+380 DEFine FuNction h(p)
+390 LOCal z
+400 BGET #7,z
+410 RETurn p
+420 END DEFine
+999 REMark
+--- prints
+5 6 0
+6
+9
+4
+3 5
+48 8 2
+48 48 48
+48 48 48 68 66 65 66 65 67 71 
+end
+
+=== what GET and PUT take a parameter for, not turbo
+90 DELETE win1_g1
+100 DIM k%(3),k(3),k$(3,5):x%=7:q=3
+110 OPEN_NEW #6,win1_g1
+120 w 5:w -5:w 5.5:w x%:w (x%):w x%+1:w -x%:w "ab":w q:w LEN("abc"):w k%(1):w k(1):w 40000:PRINT ""
+130 r z%:PRINT z%:r z:PRINT z=5
+140 BPUT #6\0,0,3,0,4,0,1,65,66:r z%:PRINT z%
+150 e k%,2:PRINT k%(2):r k%(1):PRINT k%(1)
+160 BPUT #6\0,0,2,65,66:r z$:PRINT z$:r k$(2):PRINT k$(2)
+170 v 0
+180 PRINT "end":CLOSE #6:DELETE win1_g1:GO TO 999
+200 DEFine PROCedure w(v)
+210 LOCal s
+220 s=FPOS(#6):PUT #6,v:PRINT FPOS(#6)-s;" ";
+230 END DEFine
+240 DEFine PROCedure r(v)
+250 GET #6\0,v:PRINT "r";FPOS(#6);" ";
+260 END DEFine
+270 DEFine PROCedure e(a,n)
+280 GET #6\0,a(n):PRINT "e";FPOS(#6);" ";
+290 END DEFine
+300 DEFine PROCedure v(p)
+310 GET #6\0,p:PRINT "v";FPOS(#6)
+320 END DEFine
+999 REMark
+--- prints
+6 6 6 2 2 6 6 4 6 2 2 6 6 
+r2 2051
+r6 1
+r2 3
+e2 3
+r2 3
+r4 AB
+r4 AB
+v6
+end
+
+=== subscripts that READ changes
+100 DIM a(9),c(9),b$(9,5):n=2
+110 READ n,a(n):PRINT n;" ";a(2);" ";a(5)
+120 n=3:READ n,b$(n),a(n):PRINT n;" ";b$(3);" ";a(3)
+130 rd n,4:PRINT n;" ";a(4)
+140 n=1:READ a(n),c(a(n)):PRINT a(1);" ";c(0);" ";c(8)
+150 n=2:READ a(nx(1)),a(nx(1)):PRINT n;" ";a(3);" ";a(4)
+160 DATA 5,6,7,"text",8,1,9,8,3,21,22
+170 GO TO 999
+200 DEFine PROCedure rd(p,q)
+210 p=q:READ n,a(p)
+220 END DEFine
+230 DEFine FuNction nx(d)
+240 n=n+d
+250 RETurn n
+260 END DEFine
+999 REMark
+--- prints
+5 6 0
+7 text 8
+1 9
+8 3 0
+4 21 22
+
+=== INPUT into subscripts, not turbo
+90 DELETE win1_i1
+100 DIM a(9):n=2
+110 OPEN_NEW #6,win1_i1:PRINT #6,5\6:CLOSE #6
+120 OPEN_IN #6,win1_i1:INPUT #6,n,a(n):CLOSE #6
+130 PRINT n;" ";a(2);" ";a(5)
+140 DELETE win1_i1
+--- prints
+5 6 0
+
+=== a FOR loop whose variable is also a parameter
+100 i=5
+110 a i:PRINT "end ";i
+120 i=5:b i:PRINT "end ";i
+130 i=5:f i:PRINT "end ";i
+140 GO TO 999
+200 DEFine PROCedure a(p)
+210 FOR i=1 TO p
+220 PRINT "a";i;"/";p
+230 END FOR i
+240 END DEFine
+250 DEFine PROCedure b(p)
+260 LOCal i
+270 FOR i=1 TO p
+280 PRINT "b";i;"/";p
+290 END FOR i
+300 END DEFine
+410 DEFine PROCedure e(p)
+420 FOR i=1 TO p
+430 PRINT "e";i;"/";p
+440 END FOR i
+450 END DEFine
+460 DEFine PROCedure f(i)
+470 e 2
+480 PRINT "f";i
+490 END DEFine
+999 REMark
+--- prints
+a1/1
+end 1
+b1/5
+b2/5
+b3/5
+b4/5
+b5/5
+end 5
+e1/2
+e2/2
+f2
+end 2
+
+=== a FOR loop whose variable is LOCal in the calling routine
+100 i=5
+110 d i:PRINT "end ";i
+120 GO TO 999
+360 DEFine PROCedure d(p)
+370 LOCal i
+380 i=2:e p
+390 PRINT "d";i;"/";p
+400 END DEFine
+410 DEFine PROCedure e(p)
+420 FOR i=1 TO p
+430 PRINT "e";i;"/";p
+440 END FOR i
+450 END DEFine
+999 REMark
+--- prints
+e1/5
+e2/5
+e3/5
+e4/5
+e5/5
+d5/5
+end 5
+
+=== a SELect clause's values after the one that matches, not turbo
+100 x%=32767:t 1:t 5:t 2
+110 GO TO 999
+200 DEFine PROCedure t(z)
+210 LOCal u
+220 u=z:SELect ON u
+230 =1,x%+1:PRINT "first"
+240 =2 TO 3,x%+x%:PRINT "second"
+250 =REMAINDER :PRINT "other"
+260 END SELect
+270 END DEFine
+999 REMark
+--- prints
+first
+other
+second
+
+=== a SELect clause works out no more values than it needs
+100 x%=32767:n=0:k=1
+110 SELect ON k
+120 =1,x%+1:PRINT "first"
+130 END SELect
+140 t 2:t 7:PRINT n
+150 GO TO 999
+200 DEFine PROCedure t(z)
+210 LOCal u
+240 u=z:SELect ON u
+250 =5 TO 6,c(2),c(3):PRINT "second"
+260 =REMAINDER :PRINT "other"
+270 END SELect
+280 END DEFine
+290 DEFine FuNction c(v)
+300 n=n+1
+310 RETurn v
+320 END DEFine
+999 REMark
+--- prints
+first
+second
+other
+3
+
+=== a SELect clause's value that is not a number, not turbo
+100 a$="abc":z=0:k=2
+110 s "ABC",1:s "ABC",2:s "4",5
+120 SELect ON k
+130 =1/z:PRINT "a"
+140 =a$+1:PRINT "b"
+150 =a$:PRINT "c"
+170 =-a$:PRINT "e"
+180 =REMAINDER :PRINT "none"
+190 END SELect
+195 GO TO 999
+200 DEFine PROCedure s(t,z)
+210 LOCal u
+220 u=z:SELect ON u
+230 =1,t+1:PRINT "match"
+240 =REMAINDER :PRINT "other"
+250 END SELect
+260 END DEFine
+999 REMark
+--- prints
+match
+other
+match
+none
+
+=== the numbers that PUT writes as integers, not turbo
+100 DELETE win1_u3:DIM k(3),i%(3)
+110 x%=1:a$="5"
+120 OPEN_NEW #6,win1_u3
+130 s=FPOS(#6):PUT #6,+x%:t=FPOS(#6)-s:w +x%:PRINT t;FPOS(#6)-s-t;" ";
+140 s=FPOS(#6):PUT #6,(x%):t=FPOS(#6)-s:w (x%):PRINT t;FPOS(#6)-s-t;" ";
+150 s=FPOS(#6):PUT #6,ABS(-5):t=FPOS(#6)-s:w ABS(-5):PRINT t;FPOS(#6)-s-t;" ";
+160 s=FPOS(#6):PUT #6,ABS(x%):t=FPOS(#6)-s:w ABS(x%):PRINT t;FPOS(#6)-s-t;" ";
+170 s=FPOS(#6):PUT #6,INT(2.5):t=FPOS(#6)-s:w INT(2.5):PRINT t;FPOS(#6)-s-t;" ";
+180 s=FPOS(#6):PUT #6,INT(x%):t=FPOS(#6)-s:w INT(x%):PRINT t;FPOS(#6)-s-t;" ";
+190 s=FPOS(#6):PUT #6,RND(1 TO 6):t=FPOS(#6)-s:w RND(1 TO 6):PRINT t;FPOS(#6)-s-t;" ";
+200 s=FPOS(#6):PUT #6,RND(5):t=FPOS(#6)-s:w RND(5):PRINT t;FPOS(#6)-s-t;" ";
+210 s=FPOS(#6):PUT #6,RND:t=FPOS(#6)-s:w RND:PRINT t;FPOS(#6)-s-t;" ";
+220 s=FPOS(#6):PUT #6,CODE("a"):t=FPOS(#6)-s:w CODE("a"):PRINT t;FPOS(#6)-s-t;" ";
+230 s=FPOS(#6):PUT #6,LEN("ab"):t=FPOS(#6)-s:w LEN("ab"):PRINT t;FPOS(#6)-s-t;" ";
+270 s=FPOS(#6):PUT #6,FPOS(#6):t=FPOS(#6)-s:w FPOS(#6):PRINT t;FPOS(#6)-s-t;" ";
+280 s=FPOS(#6):PUT #6,DIMN(k):t=FPOS(#6)-s:w DIMN(k):PRINT t;FPOS(#6)-s-t;" ";
+290 s=FPOS(#6):PUT #6,DIMN(k,1):t=FPOS(#6)-s:w DIMN(k,1):PRINT t;FPOS(#6)-s-t;" ";
+300 s=FPOS(#6):PUT #6,x% DIV 1:t=FPOS(#6)-s:w x% DIV 1:PRINT t;FPOS(#6)-s-t;" ";
+310 s=FPOS(#6):PUT #6,7 MOD 2:t=FPOS(#6)-s:w 7 MOD 2:PRINT t;FPOS(#6)-s-t;" ";
+320 s=FPOS(#6):PUT #6,x%||1:t=FPOS(#6)-s:w x%||1:PRINT t;FPOS(#6)-s-t;" ";
+330 s=FPOS(#6):PUT #6,x%^^1:t=FPOS(#6)-s:w x%^^1:PRINT t;FPOS(#6)-s-t;" ";
+340 s=FPOS(#6):PUT #6,x%&&1:t=FPOS(#6)-s:w x%&&1:PRINT t;FPOS(#6)-s-t;" ";
+350 s=FPOS(#6):PUT #6,~~x%:t=FPOS(#6)-s:w ~~x%:PRINT t;FPOS(#6)-s-t;" ";
+360 s=FPOS(#6):PUT #6,x%=1:t=FPOS(#6)-s:w x%=1:PRINT t;FPOS(#6)-s-t;" ";
+370 s=FPOS(#6):PUT #6,x%<2:t=FPOS(#6)-s:w x%<2:PRINT t;FPOS(#6)-s-t;" ";
+380 s=FPOS(#6):PUT #6,x%==1:t=FPOS(#6)-s:w x%==1:PRINT t;FPOS(#6)-s-t;" ";
+390 s=FPOS(#6):PUT #6,x% OR 1:t=FPOS(#6)-s:w x% OR 1:PRINT t;FPOS(#6)-s-t;" ";
+400 s=FPOS(#6):PUT #6,x% XOR 1:t=FPOS(#6)-s:w x% XOR 1:PRINT t;FPOS(#6)-s-t;" ";
+410 s=FPOS(#6):PUT #6,NOT x%:t=FPOS(#6)-s:w NOT x%:PRINT t;FPOS(#6)-s-t;" ";
+420 s=FPOS(#6):PUT #6,-x%:t=FPOS(#6)-s:w -x%:PRINT t;FPOS(#6)-s-t;" ";
+430 s=FPOS(#6):PUT #6,x%*1:t=FPOS(#6)-s:w x%*1:PRINT t;FPOS(#6)-s-t;" ";
+440 s=FPOS(#6):PUT #6,"b" INSTR "abc":t=FPOS(#6)-s:w "b" INSTR "abc":PRINT t;FPOS(#6)-s-t;" ";
+450 s=FPOS(#6):PUT #6,f(1):t=FPOS(#6)-s:w f(1):PRINT t;FPOS(#6)-s-t;" ";
+460 s=FPOS(#6):PUT #6,g%(1):t=FPOS(#6)-s:w g%(1):PRINT t;FPOS(#6)-s-t;" ";
+470 s=FPOS(#6):PUT #6,h:t=FPOS(#6)-s:w h:PRINT t;FPOS(#6)-s-t;" ";
+480 s=FPOS(#6):PUT #6,k(1):t=FPOS(#6)-s:w k(1):PRINT t;FPOS(#6)-s-t;" ";
+490 s=FPOS(#6):PUT #6,i%(1):t=FPOS(#6)-s:w i%(1):PRINT t;FPOS(#6)-s-t;" ";
+500 s=FPOS(#6):PUT #6,ERNUM:t=FPOS(#6)-s:w ERNUM:PRINT t;FPOS(#6)-s-t;" ";
+510 s=FPOS(#6):PUT #6,ERLIN:t=FPOS(#6)-s:w ERLIN:PRINT t;FPOS(#6)-s-t;" ";
+530 s=FPOS(#6):PUT #6,DATE:t=FPOS(#6)-s:w DATE:PRINT t;FPOS(#6)-s-t;" ";
+540 s=FPOS(#6):PUT #6,x%^2:t=FPOS(#6)-s:w x%^2:PRINT t;FPOS(#6)-s-t;" ";
+550 s=FPOS(#6):PUT #6,"5":t=FPOS(#6)-s:w "5":PRINT t;FPOS(#6)-s-t;" ";
+560 s=FPOS(#6):PUT #6,CHR$(65):t=FPOS(#6)-s:w CHR$(65):PRINT t;FPOS(#6)-s-t;" ";
+570 s=FPOS(#6):PUT #6,x%*1.0:t=FPOS(#6)-s:w x%*1.0:PRINT t;FPOS(#6)-s-t;" ";
+580 s=FPOS(#6):PUT #6,EOF(#6):t=FPOS(#6)-s:w EOF(#6):PRINT t;FPOS(#6)-s-t;" ";
+590 PRINT
+600 CLOSE #6:DELETE win1_u3
+610 GO TO 740
+620 DEFine PROCedure w(v)
+630 PUT #6,v
+640 END DEFine
+650 DEFine FuNction f(v)
+660 RETurn v
+670 END DEFine
+680 DEFine FuNction g%(v)
+690 RETurn v
+700 END DEFine
+710 DEFine FuNction h
+720 RETurn 7
+730 END DEFine
+740 REMark
+--- prints
+66 22 66 66 66 66 22 22 66 22 22 66 22 22 22 22 22 22 22 22 66 66 66 66 66 66 66 66 22 66 22 66 66 22 22 22 66 66 33 33 66 66 
+
+=== the bytes that BPUT takes, not turbo
+100 DELETE win1_z2:y%=-7:z%=300
+110 WHEN ERRor
+120 PRINT "error ";ERNUM:CONTINUE
+130 END WHEN
+140 OPEN_NEW #6,win1_z2
+150 BPUT #6,1,-1:PRINT FPOS(#6)
+160 BPUT #6,255:PRINT FPOS(#6)
+170 BPUT #6,256:PRINT FPOS(#6)
+180 BPUT #6,2,y%,3:PRINT FPOS(#6)
+190 BPUT #6,z%:PRINT FPOS(#6)
+200 BPUT #6,1.6,"a",.4,-.4:PRINT FPOS(#6)
+210 BPUT #6,-128:PRINT FPOS(#6)
+220 BPUT #6,40000:PRINT FPOS(#6)
+230 BPUT #6,-129:PRINT FPOS(#6)
+240 BPUT #6,"7":PRINT FPOS(#6)
+250 BPUT #6,255.4:PRINT FPOS(#6)
+260 BPUT #6,255.6:PRINT FPOS(#6)
+270 FOR i=0 TO FPOS(#6)-1:BGET #6\i,b:PRINT b;" ";
+280 CLOSE #6:DELETE win1_z2:PRINT "end"
+--- prints
+error -18
+1
+2
+error -18
+2
+error -18
+3
+error -18
+3
+7
+error -18
+7
+error -18
+7
+error -18
+7
+8
+9
+error -18
+9
+1 255 2 2 97 0 0 55 255 end
+
+=== a channel that is opened again, not turbo
+100 DELETE win1_o1
+110 WHEN ERRor
+120 PRINT "error ";ERNUM:CONTINUE
+130 END WHEN
+140 OPEN_NEW #6,win1_o1:PRINT #6,"one":PRINT "a"
+150 OPEN #6,win1_o1:PRINT "b"
+160 OPEN_IN #6,win1_o1:INPUT #6,a$:PRINT a$
+170 OPEN #6,win1_none:PRINT "c"
+180 INPUT #6,a$:PRINT "d"
+190 DELETE win1_o1:PRINT "end"
+--- prints
+a
+b
+one
+error -7
+c
+error -6
+d
+end
+
+=== FOR loops on one variable in several routines
+100 t=0:FOR i=1 TO 5
+110 t=t+1:IF t>8 THEN EXIT i
+120 PRINT "m";i:q 2
+130 END FOR i
+140 PRINT "end ";i
+150 t=0:FOR i=1 TO 5
+160 t=t+1:IF t>8 THEN EXIT i
+170 PRINT "n";i:q 7
+180 NEXT i
+190 PRINT "after ";i
+200 END FOR i
+210 PRINT "end ";i
+220 t=0:FOR i=1 TO 3,8,9
+230 t=t+1:IF t>8 THEN EXIT i
+240 PRINT "o";i:q 2
+250 END FOR i
+260 PRINT "end ";i
+270 t=0:FOR i=1 TO 9 STEP 2
+280 t=t+1:IF t>8 THEN EXIT i
+290 PRINT "p";i:x=g(3)
+300 END FOR i
+310 PRINT "end ";i
+320 t=0:FOR i=1 TO 3
+330 t=t+1:IF t>8 THEN EXIT i
+340 PRINT "r";i:z
+350 END FOR i
+360 PRINT "end ";i
+370 GO TO 999
+400 DEFine PROCedure q(n)
+410 FOR i=1 TO n:PRINT "q";i
+420 END DEFine
+430 DEFine FuNction g(n)
+440 FOR i=1 TO n
+450 PRINT "g";i
+460 END FOR i
+470 RETurn i
+480 END DEFine
+490 DEFine PROCedure z
+500 FOR i=5 TO 1
+510 PRINT "z";i
+520 END FOR i
+530 END DEFine
+999 REMark
+--- prints
+m1
+q1
+q2
+end 2
+n1
+q1
+q2
+q3
+q4
+q5
+q6
+q7
+after 7
+end 7
+o1
+q1
+q2
+end 2
+p1
+g1
+g2
+g3
+end 3
+r1
+end 5
+
+=== FOR loops on one variable with LOCal, and in recursion
+100 i=77
+150 t=0:r
+155 PRINT "main ";i
+160 t=0:FOR i=1 TO 5
+170 t=t+1:IF t>8 THEN EXIT i
+180 PRINT "m";i:s
+190 END FOR i
+200 PRINT "end ";i
+210 FOR i=1 TO 5:PRINT "k";i;:q
+220 PRINT "rest ";i
+230 GO TO 999
+430 DEFine PROCedure r
+440 LOCal i
+450 FOR i=1 TO 4
+460 t=t+1:IF t>8 THEN EXIT i
+470 PRINT "r";i:q
+480 END FOR i
+490 PRINT "rend ";i
+500 END DEFine
+510 DEFine PROCedure q
+520 FOR i=1 TO 2:PRINT "q";i
+530 END DEFine
+540 DEFine PROCedure s
+550 LOCal i
+560 q
+570 END DEFine
+999 REMark
+--- prints
+r1
+q1
+q2
+rend 2
+main 77
+m1
+q1
+q2
+m2
+q1
+q2
+m3
+q1
+q2
+m4
+q1
+q2
+m5
+q1
+q2
+end 5
+k1q1
+q2
+rest 2
+
+=== a FOR loop in recursion that another run of the routine ends
+90 i=0
+100 r 3:PRINT "end ";i
+110 GO TO 999
+200 DEFine PROCedure r(n)
+210 FOR i=1 TO 2*n
+220 PRINT "r";n;i
+230 IF n>1 AND i=1 THEN r n-1:PRINT "back ";n;i
+240 IF n<3 AND i=2 THEN EXIT i
+250 END FOR i
+260 PRINT "out ";n;i
+270 END DEFine
+999 REMark
+--- prints
+r31
+r21
+r11
+r12
+out 12
+back 22
+out 22
+back 32
+out 32
+end 2
+
+=== FOR loops on one variable in one routine or subroutine
+100 FOR i=1 TO 3
+110 PRINT "m";i
+120 FOR i=7 TO 8:PRINT "in";i
+130 END FOR i
+140 PRINT "end ";i
+150 t=0:FOR i=1 TO 3
+160 t=t+1:IF t>6 THEN EXIT i
+170 PRINT "n";i:GO SUB 300
+180 END FOR i
+190 PRINT "end ";i
+200 GO TO 999
+300 FOR i=1 TO 2:PRINT "s";i
+310 RETurn
+999 REMark
+--- prints
+m1
+in7
+in8
+end 8
+n1
+s1
+s2
+end 2
+
+=== FOR loops whose variable or range is changed
+100 FOR i=1 TO 3
+110 PRINT "m";i
+120 IF i=2 THEN q
+130 END FOR i
+140 PRINT "end ";i
+150 FOR i=1 TO 3
+160 PRINT "n";i
+170 i=5
+180 END FOR i
+190 PRINT "end ";i
+200 e=5:FOR i=1 TO e
+210 PRINT "o";i:e=2:w i
+220 END FOR i
+230 PRINT "end ";i
+240 FOR i=1 TO 3
+250 PRINT "p";i:v
+260 END FOR i
+270 PRINT "end ";i:GO TO 999
+400 DEFine PROCedure q
+410 FOR i=10 TO 12:PRINT "q";i
+420 END DEFine
+430 DEFine PROCedure w(j)
+440 j=j+1
+450 END DEFine
+460 DEFine PROCedure v
+470 FOR i=2,4,6
+480 PRINT "v";i
+490 END FOR i
+500 END DEFine
+999 REMark
+--- prints
+m1
+m2
+q10
+q11
+q12
+end 12
+n1
+end 5
+o1
+o3
+o5
+end 6
+p1
+v2
+v4
+v6
+end 6
+
+=== FOR loops left by EXIT of another loop
+140 FOR i=1 TO 3:PRINT "s";i;:q2
+150 PRINT "end ";i
+160 FOR i=1 TO 3:PRINT "u";i;:v i
+170 PRINT "end ";i:GO TO 999
+200 DEFine PROCedure q
+230 END DEFine
+240 DEFine PROCedure q2
+250 REPeat l
+260 FOR i=1 TO 2:PRINT "t";i
+270 EXIT l
+280 END REPeat l
+290 END DEFine
+300 DEFine PROCedure v(j)
+310 LOCal k
+320 FOR k=1 TO 2:j=j+k
+330 END DEFine
+999 REMark
+--- prints
+s1t1
+t2
+end 2
+u1end 4
+
+=== the range of a FOR loop that has ended
+100 c=0:FOR i=5 TO 1
+110 PRINT "a";i
+120 END FOR i
+130 PRINT "e";i:c=c+1:i=-1:IF c=1 THEN GO TO 120
+140 c=0:FOR i=1 TO 3,9 TO 8
+150 PRINT "b";i
+160 END FOR i
+170 PRINT "e";i:c=c+1:IF c=1 THEN i=6:GO TO 160
+220 c=0:FOR i=9 TO 7 STEP -1
+230 PRINT "d";i
+240 END FOR i
+250 PRINT "e";i:c=c+1:IF c=1 THEN i=9:GO TO 240
+260 GO TO 999
+999 REMark
+--- prints
+e5
+a0
+a1
+e1
+b1
+b2
+b3
+e9
+b7
+b8
+e8
+d9
+d8
+d7
+e7
+d8
+d7
+e7
+
+=== the range of a FOR loop with a step of 0 that has ended, not turbo
+180 c=0:FOR i=1 TO 3 STEP 0
+190 PRINT "c";i
+200 END FOR i
+210 PRINT "e";i:c=c+1:IF c=1 THEN i=2:GO TO 200
+260 GO TO 999
+999 REMark
+--- prints
+c1
+e1
+e2
+
+=== FOR loops on a parameter, not turbo
+10 WHEN ERRor
+20 PRINT "error ";ERNUM;" ";ERLIN:CONTINUE
+30 END WHEN
+100 FOR i=1 TO 3
+110 PRINT "m";i:p i
+120 END FOR i
+130 PRINT "end ";i
+140 i=4:p i:PRINT "now ";i
+150 FOR i=1 TO 3:PRINT "k";i
+160 GO TO 999
+400 DEFine PROCedure p(j)
+410 FOR j=1 TO 2:PRINT "p";j;i
+420 END DEFine
+999 REMark
+--- prints
+m1
+p11
+p22
+error -7 120
+end 2
+p11
+p22
+now 2
+k1
+k2
+k3
+
+=== an error in a FOR loop's range, not turbo
+10 WHEN ERRor
+20 PRINT "error ";ERNUM;" ";ERLIN:z$="1":RETRY
+30 END WHEN
+40 z$="x"
+50 FOR i=5 TO 6,1 TO 1+z$*2
+60 PRINT "a";i
+70 END FOR i
+80 PRINT "end ";i
+90 z$="x"
+100 FOR i=5 TO 6,1 TO 4 STEP z$*2
+110 PRINT "b";i
+120 END FOR i
+130 PRINT "end ";i
+140 GO TO 999
+999 REMark
+--- prints
+a5
+a6
+error -17 70
+a2
+a3
+a4
+a5
+a6
+a1
+a2
+a3
+end 3
+b5
+b6
+error -17 120
+b2
+b3
+b4
+b1
+b3
+end 3
+
+=== the place in a file that GET and PUT give back, not turbo
+100 DELETE win1_b1:DIM k(3):y%=3:z$="4"
+110 OPEN_NEW #6,win1_b1
+120 n=0:PUT #6\n,1,2,3,4:PRINT n
+130 n=0:GET #6\n,a:PRINT n
+140 n=6:GET #6\n,a:PRINT n;a
+150 n=6:GET #6\n:PRINT n
+160 n=0:BGET #6\n,a,b:PRINT n;a;b
+170 n=3:BPUT #6\n,1,2:PRINT n
+180 n=6:GET #6\(n),a:PRINT n;a
+190 n=6:GET #6\n+0,a:PRINT n;a
+200 k(1)=6:GET #6\k(1),a:PRINT k(1);a
+210 y%=6:GET #6\y%,a:PRINT y%;a
+220 z$="6":GET #6\z$,a:PRINT z$;a
+230 n=6:p n:PRINT n
+240 n=6:PUT #6\n,n:PRINT n:GET #6\6,a:PRINT a
+250 n=6:GET #6\n,n:PRINT n
+260 n=99:GET #6\12,a:PUT #6\n:PRINT n
+270 n=-5:GET #6\n:PRINT n
+280 n=6.7:GET #6\n:PRINT n
+290 n=2:PRINT #6\n,"x":PRINT n
+300 CLOSE #6:DELETE win1_b1:GO TO 999
+310 DEFine PROCedure p(q)
+320 GET #6\q,a:PRINT q;a
+330 END DEFine
+999 REMark
+--- prints
+24
+6
+122
+6
+281
+5
+62
+62
+122
+62
+62
+122
+12
+12
+6
+12
+24
+0
+6
+2
+
+=== the place in a file and other types, not turbo
+100 DELETE win1_b3:DIM k%(3),k(3),k$(3,5)
+110 OPEN_NEW #6,win1_b3:PUT #6,1,2,3,4,5,6
+120 k%(1)=6:GET #6\k%(1),a:PRINT k%(1);" ";a
+130 k$(1)="6":GET #6\k$(1),a:PRINT k$(1);" ";a
+140 n=6.7:GET #6\n,a:PRINT n;" ";a
+150 n=5.5:GET #6\n:PRINT n
+160 n=6.5:GET #6\n:PRINT n
+170 n=6.49:GET #6\n:PRINT n
+180 n=6:GET #6\n,a,k(n-3):PRINT n;" ";a
+190 n=1:k(1)=6:GET #6\k(n),n:PRINT n;" ";k(1);" ";k(2)
+210 n=6:q n+0:PRINT n
+220 n=6:x=g(n):PRINT n
+230 n=6:BGET #6\n,a:BPUT #6\n,3:PRINT n;" ";a
+240 n=6:PUT #6\n,"ab",k%(1):PRINT n
+250 n=6:GET #6\n,a$,a%:PRINT n;a$;a%
+270 CLOSE #6:DELETE win1_b3:GO TO 999
+310 DEFine PROCedure q(q1)
+320 GET #6\q1,a:PRINT q1;" ";a
+330 END DEFine
+340 DEFine FuNction g(q1)
+350 LOCal w:w=q1:GET #6\q1,a:PRINT q1;" ";a;" ";w:RETurn 0
+360 END DEFine
+999 REMark
+--- prints
+6 2
+6 2
+12 2
+5
+6
+6
+18 2
+2 12 0
+12 2
+6
+12 2 6
+12
+8 8
+12
+12ab6
+
+=== the place in a file after an error, not turbo
+100 DELETE win1_b2:OPEN_NEW #6,win1_b2:PUT #6,1,2
+110 WHEN ERRor
+120 PRINT "error ";ERNUM:CONTINUE
+130 END WHEN
+140 n=6:a=0:b=0:GET #6\n,a,b:PRINT n;a;b
+150 n=99:GET #6\n,a:PRINT n
+160 n=6:BPUT #6\n,1,2,300,4:PRINT n
+170 CLOSE #6:n=6:GET #6\n,a:PRINT n
+180 DELETE win1_b2:GO TO 999
+999 REMark
+--- prints
+error -10
+620
+error -10
+99
+error -18
+6
+error -6
+6
+
+=== the place in a file and FOR variables, not turbo
+100 DELETE win1_n1:OPEN_NEW #6,win1_n1:PRINT #6,"abcdefghijklmnopqrstuvwxyz"
+110 n=2:BGET #6\n,b:PRINT "before ";n;b
+120 FOR n=2 TO 3:BGET #6\n,b:PRINT n;b;" ";
+130 PRINT "":n=4:BGET #6\n,b:PRINT "after ";n;b
+140 FOR k=5:BGET #6\k,b:PRINT k;b
+150 k=6:BGET #6\k,b:PRINT "after ";k;b
+160 GO TO 999
+999 REMark
+--- prints
+before 399
+299 3100 
+after 4101
+5102
+after 6103
+
+=== the place in a file and FOR variables of routines, not turbo
+100 DELETE win1_n2:OPEN_NEW #6,win1_n2:PRINT #6,"abcdefghijklmnopqrstuvwxyz"
+110 FOR n=2 TO 3:p n:PRINT n;" ";
+120 PRINT "":m=5:p m:PRINT m
+130 q:n=7:r:PRINT n
+140 m=5:s m:PRINT m
+150 GO TO 999
+200 DEFine PROCedure p(a)
+210 BGET #6\a,b:PRINT "p";a;b;
+220 END DEFine
+230 DEFine PROCedure q
+240 LOCal n:n=9:BGET #6\n,b:PRINT "q";n;b
+250 END DEFine
+260 DEFine PROCedure r
+270 BGET #6\n,b:PRINT "r";n;b
+280 END DEFine
+290 DEFine PROCedure s(a)
+300 FOR a=1 TO 2:PRINT "s";a;
+310 BGET #6\a,b:PRINT a;b
+320 END DEFine
+999 REMark
+--- prints
+p2992 p31003 
+p61026
+q10106
+r7104
+7
+s1s2299
+2
+
+=== PRINT reads its variables last, not turbo
+100 x=1:x%=1:x$="a":DIM a(5),a$(5,5):a(1)=1:a$(1)="a"
+110 PRINT x;f(1);x
+120 PRINT x%;f(1);x%
+130 PRINT x$;f(1);x$
+140 PRINT a(1);f(1);a(1);a$(1);a(x-x+1)
+150 PRINT x+0;f(1);x+0
+160 PRINT (x);f(1);(x);-x;f(1)
+170 PRINT x;" ";x&"";" ";f(1)
+180 y=g(x,f(1),x)
+190 PRINT x;\x;f(1),x!x
+200 PRINT x$(1 TO 1);f(1);x$
+210 x=1:n=2:PRINT x;n;ff(1);n
+220 PRINT a$(1);f(1);a$(1);a$(1,1)
+300 GO TO 999
+400 DEFine FuNction f(p)
+410 x=x+1:x%=x%+1:x$=x$&"b":a(1)=a(1)+1:a$(1)=a$(1)&"c":RETurn 0
+420 END DEFine
+430 DEFine FuNction g(a,b,c)
+440 PRINT "g";a;b;c:RETurn 0
+450 END DEFine
+460 DEFine FuNction h(a$,b,c$)
+470 PRINT "h";a$;b;c$:RETurn 0
+480 END DEFine
+490 DEFine FuNction ff(p)
+500 LOCal n:n=9:x=50:RETurn 0
+510 END DEFine
+999 REMark
+--- prints
+202
+303
+abbb0abbb
+505acccc5
+506
+607-70
+9 8 0
+g10010
+11
+110     11 11
+a0abbbbbbbbbbb
+50202
+accccc0accccca
+
+=== PRINT reads its elements last, and its separators, not turbo
+100 x=1:DIM a(5),b$(3,8):a(1)=1:b$(1)="one":n=1:s$="abcdef":y=0
+110 PRINT a(n);f(1);a(n);b$(n)
+120 n=1:PRINT n;TO g(20);n
+130 n=1:PRINT TO n;"a";TO g(20);"b"
+140 n=1:PRINT s$(n);g(3);s$(n TO n+1);s$(n)
+150 n=1:PRINT (n);g(3);+n;-n;NOT n;n
+160 n=1:PRINT n;CHR$(48+g(3));n
+170 n=1:PRINT n\n;g(4)!n
+300 GO TO 999
+400 DEFine FuNction f(p):n=2:a(1)=a(1)+1:a(2)=77:RETurn 0:END DEFine
+430 DEFine FuNction g(p):n=n+p:RETurn p:END DEFine
+999 REMark
+--- prints
+2077
+21                  21
+                     a b
+a3ded
+134-404
+434
+5
+54 5
+
+=== PUT reads its variables last, not turbo
+100 DELETE win1_c3:OPEN_NEW #6,win1_c3:n=1:x=5:n$="ab":y%=1
+110 PUT #6,n,g(3),n:PRINT FPOS(#6)
+120 n=1:PUT #6\0,n,g(3),n
+130 n=1:BPUT #6\0,n,g(3),n:BGET #6\0,a,b,c:PRINT a;b;c
+140 PUT #6\0,n$,k(1),n$:GET #6\0,a$,b,b$:PRINT a$;b;b$
+160 y%=1:PUT #6\0,y%,m(1),y%:GET #6\0,a%,b,b%:PRINT a%;b;b%
+170 n=0:PUT #6\n,7,g(0),n:PRINT n
+180 CLOSE #6:DELETE win1_c3:GO TO 999
+400 DEFine FuNction g(p):n=n+p:RETurn p:END DEFine
+410 DEFine FuNction k(p):n$=n$&"c":RETurn p:END DEFine
+420 DEFine FuNction m(p):y%=y%+1:RETurn p:END DEFine
+999 REMark
+--- prints
+18
+434
+abc1abc
+212
+18
+
+=== the arguments of built-in functions, not turbo
+100 n=1:x=2:s$="ab":DIM k(5,5):k(1,3)=13:k(4,3)=43:k(1,1)=11:c=5
+120 n=1:PRINT FILL$("x",n+g(1));n
+130 n=1:PRINT k(n,g(3));" ";n
+140 n=1:PRINT RND(n TO g(0)+1);n
+150 n=1:x=n+g(3)+n:PRINT x
+160 n=1:IF n=g(3)-2 THEN PRINT "eq":ELSE PRINT "ne"
+170 n=1:PRINT s$(n TO g(1));n
+190 n=1:PRINT "a"!\"b"!\!"c"
+200 PRINT "a"!:PRINT "b",\"c",:PRINT "d"\
+210 PRINT "e"\\:PRINT \"f"\TO 3;"g"\
+220 PRINT "x";:PRINT \:PRINT "y"
+230 n=1:PRINT (n);g(1);(n);+n;(k(1,1))
+240 n=1:k(1,1)=11:PRINT (k(1,1));h(1);k(1,1);(k(1,1));k(1,1)
+300 GO TO 999
+400 DEFine FuNction g(p):n=n+p:RETurn p:END DEFine
+420 DEFine FuNction h(p):k(1,1)=k(1,1)+1:RETurn p:END DEFine
+999 REMark
+--- prints
+xx2
+13 4
+11
+8
+eq
+a2
+a 
+b 
+c
+ab      
+c       d
+e
+
+
+f
+   g
+x
+y
+112211
+111121212
+
+=== one error for a statement, not turbo
+10 WHEN ERRor
+20 PRINT "error ";ERNUM;" ";ERLIN:CONTINUE
+40 END WHEN
+50 DIM u(2),v(-1):PRINT "d":p 1
+60 DIM w$(-2,3):PRINT "w"
+70 PRINT "i"\"j";:PRINT "k"
+80 GO TO 999
+130 DEFine PROCedure p(j)
+140 LOCal u(2),v(-2),w:PRINT "p"
+160 END DEFine
+999 REMark
+--- prints
+error -4 50
+d
+error -4 140
+p
+error -4 60
+w
+i
+jk
+
+=== one error for each INPUT, not turbo
+10 WHEN ERRor
+20 PRINT "error ";ERNUM;" ";ERLIN:CONTINUE
+40 END WHEN
+50 x$="x":a=1:b=2:c=3:DIM m(3)
+60 INPUT #6,"x";a\"y";b:PRINT "h"
+70 INPUT #6,a,b\c:PRINT "i"
+80 GO TO 999
+999 REMark
+--- prints
+error -6 60
+h
+error -6 70
+i
+
+=== RETRY of an INPUT with several parts, not turbo
+10 WHEN ERRor
+20 e=e+1:PRINT "error ";ERNUM;" ";ERLIN:IF e>5 THEN GO TO 80
+25 IF e=2 THEN OPEN_NEW #6,win1_in:PRINT #6,1\2\3\4\5\6:CLOSE #6:OPEN #6,win1_in
+30 RETRY
+40 END WHEN
+45 e=0:n=0:DIM u(9):x$="x":n=1
+60 INPUT #6,a\b;c!d:PRINT a;b;c;d
+70 INPUT #6,n,u(n):PRINT n;u(1);u(5)
+80 CLOSE #6:DELETE win1_in:GO TO 999
+999 REMark
+--- prints
+error -6 60
+error -6 60
+1234
+560
+
+=== INPUT from a file writes no prompts, not turbo
+100 DELETE win1_i1:OPEN_NEW #6,win1_i1:FOR i=1 TO 9:PRINT #6,i
+110 CLOSE #6:OPEN #6,win1_i1
+120 INPUT #6,a\b;c!d:PRINT a;b;c;d
+130 INPUT #6,"name";e:PRINT e
+150 PRINT FPOS(#6)
+160 INPUT #6,(f1(3)),g:PRINT g
+170 INPUT #6;"x":INPUT #6,h:PRINT h
+180 CLOSE #6:OPEN_IN #6,win1_i1
+190 INPUT #6,a\b;c!d:PRINT a;b;c;d
+200 INPUT #6,"name";e:PRINT e
+210 CLOSE #6:OPEN_IN #6,win1_i1
+220 FOR i=1 TO 9:INPUT #6,a$:PRINT a$;
+230 PRINT "":CLOSE #6:DELETE win1_i1:GO TO 999
+400 DEFine FuNction f1(p):PRINT "f";p:RETurn p:END DEFine
+999 REMark
+--- prints
+1234
+5
+10
+f3
+6
+7
+1234
+5
+123456789
+
+=== elements of string arrays in routines as arguments, not turbo
+100 DELETE win1_p1:DIM b$(3,8),a(5):c$="hello":x=1:a(1)=5
+110 OPEN_NEW #6,win1_p1:PUT #6,"one","two",3,"four"
+120 p:PRINT b$(1);b$(2);a(1)
+130 q b$,a:PRINT b$(1);b$(3);a(2)
+140 b$(1)="bo":r:s b$
+150 b$(1)="bo":t b$(1):PRINT b$(1):u b$
+160 c$="hello":PRINT c$(2);f(1);c$(3 TO 4)
+290 CLOSE #6:DELETE win1_p1:GO TO 999
+400 DEFine PROCedure p
+410 GET #6\0,b$(1),b$(2),a(1)
+420 END DEFine
+430 DEFine PROCedure q(z$,y)
+440 GET #6\0,z$(3),z$(1),y(2)
+450 END DEFine
+460 DEFine PROCedure r
+470 PRINT b$(1);f(1);b$(x);b$(1,2)
+480 END DEFine
+490 DEFine PROCedure s(z$)
+500 PRINT z$(1);f(1);z$(x);z$(1,1):PRINT FILL$(z$(1),f(5));z$(1);LEN(z$(1))
+510 END DEFine
+520 DEFine PROCedure t(z$)
+530 PRINT z$;f(1);z$;(z$)
+540 END DEFine
+550 DEFine PROCedure u(z$)
+560 PRINT (z$(1));f(1);z$(1):PUT #6\0,z$(1),f(2),z$(1):GET #6\0,z$(2),a(1),z$(3):PRINT z$(2);a(1);z$(3)
+570 END DEFine
+600 DEFine FuNction f(n):b$(1)=CHR$(96+x)&b$(1):x=x+1:RETurn n:END DEFine
+999 REMark
+--- prints
+onetwo3
+twoone3
+abo1twob
+babo1oneb
+cbcbccbabo5
+dbo1dbodbo
+dbo
+dbo1edbo
+fedbo2fedbo
+e1ll
+
+=== GET and BGET into characters of strings, not turbo
+10 WHEN ERRor
+20 PRINT "error ";ERNUM:CONTINUE
+30 END WHEN
+100 DELETE win1_p4:c$="hello":x=1:DIM d$(6),b$(2,6):d$="abc":b$(1)="xyz"
+110 OPEN_NEW #6,win1_p4:PUT #6,"one","two",7,8,9
+120 GET #6\0,c$(2):PRINT c$;FPOS(#6)
+130 GET #6,d$(2),x:PRINT d$;x;FPOS(#6)
+140 GET #6\0,b$(1,2):PRINT b$(1);FPOS(#6)
+150 BGET #6\2,c$(1):PRINT c$;FPOS(#6)
+160 BGET #6\2,b$(1):PRINT b$(1);FPOS(#6)
+180 p c$:q b$
+190 CLOSE #6:DELETE win1_p4:GO TO 999
+200 DEFine PROCedure p(z$)
+210 GET #6\0,z$(2):PRINT z$;FPOS(#6)
+220 END DEFine
+230 DEFine PROCedure q(z$)
+240 GET #6\0,z$(2),z$(1,1):PRINT z$(2);z$(1);FPOS(#6)
+250 END DEFine
+999 REMark
+--- prints
+hello5
+atc716
+error -15
+xyz0
+error -15
+hello2
+error -15
+xyz2
+hello5
+error -15
+onexyz5
+
+=== GET and BGET into elements and strings, not turbo
+10 WHEN ERRor
+20 PRINT "error ";ERNUM:CONTINUE
+30 END WHEN
+100 DELETE win1_p5:DIM a(5),b$(3,6),i%(3):s$="old":j%=5
+110 OPEN_NEW #6,win1_p5:PUT #6,1.5,2.5,"xy","zw",7:c=0
+120 GET #6\0,a(f(1)),a(f(2)),b$(f(3)):PRINT c;a(1);a(2);b$(3)
+130 c=0:p a,b$:PRINT c;a(3);b$(1)
+140 c=0:BGET #6\0,a(f(1)),i%(f(2)):PRINT c;a(1);" ";i%(2)
+150 BGET #6\0,s$:PRINT s$;FPOS(#6)
+160 BGET #6\0,j%:PRINT j%;FPOS(#6)
+170 q s$:PRINT s$;FPOS(#6)
+190 CLOSE #6:DELETE win1_p5:GO TO 999
+200 DEFine PROCedure p(x,z$)
+210 GET #6\0,x(f(3)),x(f(2)),z$(f(1))
+220 END DEFine
+230 DEFine PROCedure q(z)
+240 BGET #6\0,z
+250 END DEFine
+300 DEFine FuNction f(n):c=c+1:RETurn n:END DEFine
+999 REMark
+--- prints
+31.52.5xy
+31.5xy
+28 1
+error -15
+old0
+81
+error -15
+old0

@@ -308,8 +308,9 @@ let ``loadAstFromInput accepts short form for with empty body and trailing end f
             | Ok(_, _, ast) -> Assert.Fail($"Unexpected AST for empty short-form FOR with trailing END FOR: %A{ast}")
         )
 
+// As on the QL, a loop with statements on its line ends there, whatever NEXT comes later.
 [<Test>]
-let ``loadAstFromInput nests numbered for next loop bodies across lines`` () =
+let ``loadAstFromInput ends a for loop with the line that has its statements`` () =
     withTempSource
         "10 DEFine PROCedure demo\n20 FOR n=1 TO 3:PRINT n\n30 PRINT n+10\n40 NEXT n\n50 END DEFine\n"
         (fun path ->
@@ -317,16 +318,28 @@ let ``loadAstFromInput nests numbered for next loop bodies across lines`` () =
             | Error err -> Assert.Fail($"Expected numbered FOR/NEXT source to parse, got %A{err}")
             | Ok(_, _, Program(_, [ Line(_, Some 10, [ ProcedureDef(_, "demo", _, body, _, _) ]) ])) ->
                 match body with
-                | [ Line(_, Some 20, [ ForStmt(_, "n", [], NumberLiteral(_, _, "1"), NumberLiteral(_, _, "3"), [], None, LineBlock loopLines, _) ]) ] ->
-                    Assert.That(loopLines, Has.Length.EqualTo(2))
-                    match loopLines[0] with
-                    | Line(_, Some 20, [ ProcedureCall(_, "PRINT", [ Identifier(_, _, "n") ]) ]) -> ()
-                    | other -> Assert.Fail($"Unexpected first nested loop line: %A{other}")
-                    match loopLines[1] with
-                    | Line(_, Some 30, [ ProcedureCall(_, "PRINT", [ BinaryExpr(_, _, "+", Identifier(_, _, "n"), NumberLiteral(_, _, "10")) ]) ]) -> ()
-                    | other -> Assert.Fail($"Unexpected second nested loop line: %A{other}")
-                | other -> Assert.Fail($"Unexpected AST for numbered FOR/NEXT normalization: %A{other}")
-            | Ok(_, _, ast) -> Assert.Fail($"Unexpected AST root for numbered FOR/NEXT normalization: %A{ast}")
+                | [ Line(_, Some 20, [ ForStmt(_, "n", [], NumberLiteral(_, _, "1"), NumberLiteral(_, _, "3"), [], None, StatementBlock [ ProcedureCall(_, "PRINT", _) ], _) ])
+                    Line(_, Some 30, [ ProcedureCall(_, "PRINT", _) ])
+                    Line(_, Some 40, [ NextStmt _ ]) ] -> ()
+                | other -> Assert.Fail($"Unexpected AST for a FOR on one line: %A{other}")
+            | Ok(_, _, ast) -> Assert.Fail($"Unexpected AST root for a FOR on one line: %A{ast}")
+        )
+
+// The outer of two loops on a line goes on to its own NEXT.
+[<Test>]
+let ``loadAstFromInput nests the lines up to the next of the outer of two loops on a line`` () =
+    withTempSource
+        "20 FOR n=1 TO 3:FOR m=1 TO 2:PRINT n;m\n30 PRINT n+10\n40 NEXT n:PRINT 1\n"
+        (fun path ->
+            match loadAstFromInput (testSettingsWithSyntaxChecking Relaxed path) with
+            | Error err -> Assert.Fail($"Expected two loops on a line to parse, got %A{err}")
+            | Ok(_, _, Program(_, lines)) ->
+                match lines with
+                | [ Line(_, Some 20, [ ForStmt(_, "n", _, _, _, _, _, LineBlock loopLines, _) ]); Line(_, None, [ ProcedureCall(_, "PRINT", _) ]) ] ->
+                    (match loopLines with
+                     | [ Line(_, None, [ ForStmt(_, "m", _, _, _, _, _, _, _) ]); Line(_, Some 30, [ ProcedureCall _ ]); Line(_, Some 40, []) ] -> ()
+                     | other -> Assert.Fail($"Unexpected lines in the outer loop: %A{other}"))
+                | other -> Assert.Fail($"Unexpected AST for two loops on a line: %A{other}")
         )
 
 [<Test>]
@@ -387,6 +400,35 @@ let ``DEBUG declarations in remarks and text leave conditional compilation activ
 let ``an abbreviated DEBUG procedure declaration keeps its calls`` () =
     let source = "10 DEBUG 1\n20 PRINT \"after\"\n30 STOP\n40 DEF PROC DEBUG(n)\n50 PRINT n\n60 END DEF\n"
     Assert.That(executeNumberedProgram source, Is.EqualTo("1\nafter\n"))
+
+[<TestCase("10 remark_1=5:PRINT remark_1\n", "5\n")>]
+[<TestCase("10 n=0\n20 REPeat remarkLoop\n30 n=n+1:IF n=3 THEN EXIT remarkLoop\n40 END REPeat remarkLoop\n50 PRINT n\n", "3\n")>]
+[<TestCase("10 x=0\n20 IF x\n30 remarkA=1:ELSE :remarkA=2\n40 END IF\n50 PRINT remarkA\n", "2\n")>]
+// The IF is never closed, so the block check runs; the short FOR must not count as an open one.
+[<TestCase("10 FOR j=1 TO 2\n20 FOR i=1 TO 3:remaining=i\n30 PRINT remaining\n40 IF j=1\n50 PRINT \"one\"\n60 END FOR j\n", "3\none\n3\n")>]
+[<TestCase("10 FOR j=1 TO 2\n20 FOR i=1 TO 3:REMark count\n30 PRINT i\n40 IF i=3\n50 PRINT \"three\"\n60 END IF\n70 END FOR i\n80 END FOR j\n", "1\n2\n3\nthree\n1\n2\n3\nthree\n")>]
+let ``names that begin with REM run as ordinary statements`` (source: string) (expected: string) =
+    Assert.That(executeNumberedProgram source, Is.EqualTo expected)
+
+[<Test>]
+let ``a function in a target's index takes a whole array`` () =
+    let source =
+        String.concat "\n"
+            [ "10 DIM n$(3,5),k(3)"
+              "20 n$(1)=\"xy\":n$(2)=\"ab\":n$(3)=\"cd\""
+              "30 k(find(\"ab\",n$,3))=5:n$(find(\"cd\",n$,3))=\"zz\""
+              "40 READ k(find(\"ab\",n$,3)+1)"
+              "50 PRINT k(2);\" \";k(3);\" \";n$(3)"
+              "60 DATA 4"
+              "70 STOP"
+              "80 REFERENCE b$(0,0)"
+              "90 DEFine FuNction find(w$,b$,n)"
+              "100 LOCal i"
+              "110 FOR i=1 TO n:IF b$(i)=w$:RETurn i"
+              "120 RETurn 0"
+              "130 END DEFine"
+              "" ]
+    Assert.That(executeNumberedProgram source, Is.EqualTo "5 4 zz\n")
 
 [<Test>]
 let ``a FOR list runs its values and ranges in order`` () =

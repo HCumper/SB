@@ -80,6 +80,13 @@ let build (context:Context) scope body =
     let node kind = let id=nodes.Count in nodes.Add {Id=id;Kind=kind}; id
     let edge source target kind guard havoc kill = edges.Add {Source=source;Target=target;Kind=kind;Guard=guard;Havoc=havoc;Kill=kill}
     let normal source target = edge source target FallThrough Unconditional false Set.empty
+    // A parameter can be another name for the counter, but not for one that the routine has as a LOCal.
+    let boundsRead counter bounds =
+        let reads = (bounds |> List.map (expression context scope) |> combineAll).Reads
+        let isLocal =
+            context.Program.Routines
+            |> List.exists (fun routine -> scope = RoutineScope routine.Symbol && routine.Locals |> List.exists (fun storage -> storage.Symbol = counter))
+        (if isLocal then reads else expand context.Aliases scope reads).Contains counter
     let entry = node Entry
     let finish = node Finish
     let rec block loops body continuation = List.foldBack (fun stmt next -> statementBlock loops stmt next) body continuation
@@ -90,7 +97,7 @@ let build (context:Context) scope body =
             edge test (block loops yes next) BranchTrue (Predicate(expr,true)) false Set.empty
             edge test (block loops (Option.defaultValue [] no) next) BranchFalse (Predicate(expr,false)) false Set.empty
             test
-        | For(loop,s,first,last,step,body,_) ->
+        | For(loop,s,first,last,step,body,_) when not(boundsRead s [first;last;step]) ->
             // A nested FOR using this vector, or an unknown memory mutation,
             // can replace END/STEP/NEXT metadata as well as the numeric value.
             let unstable=loopMetadataMayChange context scope s body
@@ -110,9 +117,15 @@ let build (context:Context) scope body =
             forRegions[loop]<-{Initialiser=init;Check=test;Advance=advance;Members=members}
             normal init test
             init
-        | ForSequence(loop,s,items,body,_) ->
+        | For _ | ForSequence _ ->
+            let loop,s,exprs,body =
+                match stmt with
+                | For(loop,s,first,last,step,body,_) -> loop,s,[first;last;step],body
+                | ForSequence(loop,s,items,body,_) -> loop,s,List.collect forItemExprs items,body
+                | _ -> invalidOp "Not a FOR."
             uncertain <- true
-            // Enumeration/range sequencing has several saved continuations.
+            // Enumeration/range sequencing has several saved continuations, and bounds
+            // that read the counter read what the FOR itself has just put there.
             // Keep the full cycle but make its counter unconstrained.
             let test = node(ForCheck(s,None,None))
             let advance = node(ForAdvance(s,None))
@@ -120,7 +133,7 @@ let build (context:Context) scope body =
             let inside = block ((loop,(advance,next))::loops) body advance
             normal test inside
             edge test next BranchFalse Unconditional false (Set.singleton s)
-            let init = node(ForInitialise(s,List.collect forItemExprs items,None))
+            let init = node(ForInitialise(s,exprs,None))
             normal init test
             init
         | Repeat(loop,_,body,_) ->
@@ -147,7 +160,7 @@ let build (context:Context) scope body =
             | Goto(target,_) -> pending.Add(id,target,Jump)
             | OnGoto(_,targets,_) ->
                 for target in targets do pending.Add(id,target,Jump)
-                normal id next // Out-of-range selector falls through.
+                normal id next // CONTINUE goes on here after a selector that is out of range.
             | Gosub(target,_) ->
                 uncertain <- true
                 pending.Add(id,target,SubroutineCall)
@@ -161,7 +174,12 @@ let build (context:Context) scope body =
             | Return _ -> returnNodes.Add id
             | Exit(loop,_) | Next(loop,_) ->
                 match List.tryFind (fun (key,_) -> key=loop) loops with
-                | Some(_, (advance,after)) -> edge id (match stmt with Exit _ -> after | _ -> advance) Jump Unconditional false Set.empty
+                | Some(_, (advance,after)) ->
+                    edge id (match stmt with Exit _ -> after | _ -> advance) Jump Unconditional false Set.empty
+                    // A NEXT that finds no further pass leaves everything as it is and the program goes on after it.
+                    match stmt with
+                    | Next _ when nodes[advance].Kind <> Join "REPeat" -> normal id next
+                    | _ -> ()
                 | None -> uncertain <- true; arbitraryContinuations.Add id |> ignore
             | BuiltInCall(NamedBuiltIn name,_,_,_) when List.contains (name.ToUpperInvariant()) ["STOP";"QUIT"] -> normal id finish
             | BuiltInCall(NamedBuiltIn name,_,_,_) when List.contains (name.ToUpperInvariant()) ["RETRY";"RETRY1";"CONTINUE"] ->

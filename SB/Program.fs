@@ -69,10 +69,10 @@ let private copyBundledCSharpRuntime (outputFileName: string) =
 let private printParseError error =
     match error with
     | FileNotFound fileName ->
-        printfn $"Error: File '%s{fileName}' not found."
+        eprintfn $"Error: File '%s{fileName}' not found."
         1
     | ParseError errorMsg ->
-        printfn $"Parsing failed with error: %s{errorMsg}"
+        eprintfn $"Parsing failed with error: %s{errorMsg}"
         1
 
 let private formatHirLoweringError (error: HirLoweringError) =
@@ -102,6 +102,11 @@ let private callsToolkits backend =
     match normalizeBackendName backend with
     | "turboir" | "turbo-ir" | "ir" | "turbo" | "turboexe" | "turbo-exe" -> true
     | _ -> false
+
+let private isBackend backend =
+    match normalizeBackendName backend with
+    | "interpret" | "csharp" | "c" | "dotnetexe" | "dotnet-exe" | "exe" -> true
+    | _ -> callsToolkits backend
 
 let private normalizeRuntimeHostName (runtimeHost: string) =
     if String.IsNullOrWhiteSpace runtimeHost then
@@ -168,7 +173,37 @@ let private executionThrottleFromSettings settings =
     else
         None
 
+/// Whether the output would take the place of the program that is being compiled.
+let private outputReplacesInput settings =
+    let fullPath (path: string) = Path.GetFullPath path
+    let comparison = if OperatingSystem.IsLinux() then StringComparison.Ordinal else StringComparison.OrdinalIgnoreCase
+    // The interpreter writes only the reports that verbose output asks for.
+    (settings.Verbose || normalizeBackendName settings.Backend <> "interpret")
+    && not (String.IsNullOrWhiteSpace settings.InputFileName || String.IsNullOrWhiteSpace settings.OutputFileName)
+    && String.Equals(fullPath settings.InputFileName, fullPath settings.OutputFileName, comparison)
+
+/// The folder of the output file, if there is to be one and it does not exist.
+let private missingOutputFolder settings =
+    if normalizeBackendName settings.Backend = "interpret" || String.IsNullOrWhiteSpace settings.OutputFileName then None
+    else
+        match Path.GetDirectoryName(Path.GetFullPath settings.OutputFileName) with
+        | null -> None
+        | folder when Directory.Exists folder -> None
+        | folder -> Some folder
+
 let private run settings =
+    let outputFolder = missingOutputFolder settings
+    if outputReplacesInput settings then
+        Console.Error.WriteLine($"The output file '{settings.OutputFileName}' is the program itself. Give the output another name.")
+        1
+    elif not (isBackend settings.Backend) then
+        Console.Error.WriteLine($"Unknown backend '{settings.Backend}'. Supported backends: interpret, csharp, c, dotnetexe, turboir, turbo.")
+        1
+    elif outputFolder.IsSome then
+        Console.Error.WriteLine($"The folder '{outputFolder.Value}' for the output does not exist.")
+        1
+    else
+
     match loadProgramFromInput settings with
     | Error parseError ->
         printParseError parseError
@@ -227,6 +262,7 @@ let private run settings =
                                     Sleeper = fun milliseconds -> System.Threading.Thread.Sleep(milliseconds)
                                     ExecutionThrottle = executionThrottleFromSettings settings
                                     InitialSourceProgram = Some ast
+                                    KeepOutput = false
                                     LoadProgram = loadRuntimeProgram settings.SyntaxChecking settings.Verbose settings.Logger
                                     MergeProgram =
                                         fun (currentAst, path) ->
@@ -241,6 +277,7 @@ let private run settings =
                                     Host = SBRuntime.DefaultHost.createConsole consoleHostOptions (fun text -> Console.Out.Write text)
                                     ExecutionThrottle = executionThrottleFromSettings settings
                                     InitialSourceProgram = Some ast
+                                    KeepOutput = false
                                     LoadProgram = loadRuntimeProgram settings.SyntaxChecking settings.Verbose settings.Logger
                                     MergeProgram =
                                         fun (currentAst, path) ->
@@ -329,9 +366,7 @@ let private run settings =
                         Console.Error.WriteLine("Failed to generate .NET executable:")
                         Console.Error.WriteLine(message : string)
                         1
-                | backend ->
-                    Console.Error.WriteLine($"Unknown backend '{backend}'. Supported backends: interpret, csharp, c, dotnetexe, turboir, turbo.")
-                    1
+                | backend -> failwith $"Backend '{backend}' has no generator."
 
 let private showHelp () =
     printfn """SB compiles and interprets SuperBASIC and Structured SuperBASIC.
@@ -363,12 +398,22 @@ Example
 [<EntryPoint>]
 let main argv =
     match argv with
-    | [| "--help" |] -> showHelp ()
+    | _ when Array.contains "--help" argv -> showHelp ()
     | [| "--version" |] ->
         let version = typeof<RuntimeSettings>.Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
         printfn "SB %s" version.InformationalVersion
         0
     | _ ->
-        let settings = getSettings argv
-        if Array.isEmpty argv && String.IsNullOrWhiteSpace settings.InputFileName then showHelp ()
-        else run settings
+        try
+            let settings = getSettings argv
+            if String.IsNullOrWhiteSpace settings.InputFileName then showHelp ()
+            else run settings
+        with
+        | CommandLineError message ->
+            Console.Error.WriteLine message
+            1
+        // A file that cannot be read or written, such as an output file that another program has open.
+        | :? IOException
+        | :? UnauthorizedAccessException as error ->
+            Console.Error.WriteLine error.Message
+            1

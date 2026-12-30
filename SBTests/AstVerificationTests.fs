@@ -32,7 +32,7 @@ let ``inline closers end only their own block`` (source: string) =
 [<Test>]
 let ``a short IF's own END IF leaves its block IF open`` () =
     match convertTreeToAst (parseProgram "10 IF a\n20 IF b : c=1 : END IF : d=2\n30 e=3\n40 END IF\n") with
-    | [ Program(_, [ Line(_, Some 10, [ IfStmt(_, _, LineBlock [ Line(_, Some 20, [ IfStmt _; Assignment _ ]); Line(_, Some 30, _) ], None) ]) ]) ] -> Assert.Pass()
+    | [ Program(_, [ Line(_, Some 10, [ IfStmt(_, _, LineBlock [ Line(_, Some 20, [ IfStmt _; Assignment _ ]); Line(_, Some 30, _); Line(_, Some 40, []) ], None) ]) ]) ] -> Assert.Pass()
     | other -> Assert.Fail($"Unexpected AST: %A{other}")
 
 [<Test>]
@@ -104,7 +104,7 @@ let ``compact select on clause accepts same line statement body`` () =
                 _,
                 Identifier(_, _, "dummy"),
                 [ SelectClause(_, Identifier(_, _, "dummy"), NumberLiteral(_, _, "1"), Some(StatementBlock [ Assignment(_, Identifier(_, _, "obw"), NumberLiteral(_, _, "11")) ]))
-                  SelectClause(_, Identifier(_, _, "dummy"), NumberLiteral(_, _, "2"), Some(StatementBlock [ Assignment(_, Identifier(_, _, "obw"), NumberLiteral(_, _, "12")) ])) ]) ]) ]) -> Assert.Pass()
+                  SelectClause(_, Identifier(_, _, "dummy"), NumberLiteral(_, _, "2"), Some(LineBlock [ Line(_, None, [ Assignment(_, Identifier(_, _, "obw"), NumberLiteral(_, _, "12")) ]); Line(_, Some 24031, []); Line(_, Some 24032, []); Line(_, Some 24470, []) ])) ]) ]) ]) -> Assert.Pass()
     | other -> Assert.Fail($"Unexpected compact SELECT inline-body AST: %A{other}")
 
 [<Test>]
@@ -136,7 +136,7 @@ let ``when_error alias parses as when error`` () =
         [ Line(
             _,
             Some 10,
-            [ WhenStmt(_, None, [ Line(_, Some 20, [ ProcedureCall(_, "PRINT", [ StringLiteral(_, _, "\"oops\"") ]) ]) ], 0) ]) ]) -> Assert.Pass()
+            [ WhenStmt(_, None, [ Line(_, Some 20, [ ProcedureCall(_, "PRINT", [ StringLiteral(_, _, "\"oops\"") ]) ]); Line(_, Some 30, []) ], 0) ]) ]) -> Assert.Pass()
     | other -> Assert.Fail($"Unexpected WHEN_ERROR AST: %A{other}")
 
 [<Test>]
@@ -183,7 +183,7 @@ let ``empty multiline if parses`` () =
     let ast = convertTreeToAst testTree
 
     match ast[0] with
-    | Program(_, [ Line(_, Some 10, [ IfStmt(_, Identifier(_, _, "ready"), LineBlock [], None) ]) ]) -> Assert.Pass()
+    | Program(_, [ Line(_, Some 10, [ IfStmt(_, Identifier(_, _, "ready"), LineBlock [ Line(_, Some 20, []) ], None) ]) ]) -> Assert.Pass()
     | other -> Assert.Fail($"Unexpected empty IF AST: %A{other}")
 
 [<Test>]

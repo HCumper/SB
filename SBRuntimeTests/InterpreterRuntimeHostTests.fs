@@ -15,17 +15,18 @@ module H = HIR
 let private explicitChannel expr = Some(H.ExplicitChannel expr)
 
 [<Test>]
-let ``interpreter restore missing target reports runtime error code`` () =
+let ``RESTORE past the last DATA leaves nothing to READ`` () =
     let ast =
         Program(
             pos,
             [ Line(pos, Some 10, [ DataStmt(pos, [ num "1" ]) ])
-              Line(pos, Some 20, [ RestoreStmt(pos, Some(num "999")) ]) ])
+              Line(pos, Some 20, [ RestoreStmt(pos, Some(num "999")) ])
+              Line(pos, Some 30, [ ReadStmt(pos, [ id "a" ]) ]) ])
 
     let hir = lowerProgram ast
 
     interpretProgramWithOptions defaultRuntimeOptions hir
-    |> assertRuntimeError InvalidRestoreTarget
+    |> assertRuntimeError ReadPastData
     |> ignore
 
 [<Test>]
@@ -102,7 +103,8 @@ let ``default host mode 8 peek reads live screen bytes from framebuffer`` () =
         | Result.Ok lowByte, Result.Ok highByte, Result.Ok word ->
             Assert.That(lowByte, Is.EqualTo(0xAA))
             Assert.That(highByte, Is.EqualTo(0x55))
-            Assert.That(word, Is.EqualTo(0xAA55))
+            // PEEK_W has a sign.
+            Assert.That(word, Is.EqualTo(0xAA55 - 0x10000))
         | lowResult, highResult, wordResult ->
             Assert.Fail($"Expected screen memory reads to succeed, got {lowResult}, {highResult}, {wordResult}")
     | Result.Error err, _ ->
@@ -650,11 +652,11 @@ let ``interpreter when error exposes ernum and erlin and can continue`` () =
         Program(
             pos,
             [ Line(pos, Some 10, [ WhenStmt(pos, None, handlerBody, 0) ])
-              Line(pos, Some 20, [ ChannelProcedureCall(pos, "CLOSE", num "1", []) ])
+              Line(pos, Some 20, [ ChannelProcedureCall(pos, "CLS", num "9", []) ])
               Line(pos, Some 40, [ ProcedureCall(pos, "PRINT", [ str "\"ok\"" ]) ]) ])
 
     let outputs = runProgram ast
-    Assert.That(String.concat "|" outputs, Is.EqualTo("-1620|ok"))
+    Assert.That(String.concat "|" outputs, Is.EqualTo("-620|ok"))
 
 [<Test>]
 let ``interpreter when error report writes last error to channel zero`` () =
@@ -665,11 +667,11 @@ let ``interpreter when error report writes last error to channel zero`` () =
         Program(
             pos,
             [ Line(pos, Some 10, [ WhenStmt(pos, None, handlerBody, 0) ])
-              Line(pos, Some 20, [ ChannelProcedureCall(pos, "CLOSE", num "1", []) ])
+              Line(pos, Some 20, [ ChannelProcedureCall(pos, "CLS", num "9", []) ])
               Line(pos, Some 40, [ ProcedureCall(pos, "PRINT", [ str "\"done\"" ]) ]) ])
 
     let outputs = runProgram ast
-    Assert.That(outputs[0], Does.Contain("File error (-16) at line 20"))
+    Assert.That(outputs[0], Does.Contain("Channel not open (-6) at line 20"))
     Assert.That(outputs[1], Is.EqualTo("done"))
 
 [<Test>]
@@ -692,8 +694,8 @@ let ``interpreter bare continue resumes at next statement on same line`` () =
         Program(
             pos,
             [ Line(pos, Some 10, [ WhenStmt(pos, None, handlerBody, 0) ])
-              Line(pos, Some 20, [ ChannelProcedureCall(pos, "CLOSE", num "1", [])
-                                   ProcedureCall(pos, "PRINT", [ str "\"same-line\"" ]) ])
+              Line(pos, Some 20, [ ChannelProcedureCall(pos, "CLS", num "9", [])
+                                   ProcedureCall(otherPos, "PRINT", [ str "\"same-line\"" ]) ])
               Line(pos, Some 30, [ ProcedureCall(pos, "PRINT", [ str "\"done\"" ]) ]) ])
 
     let outputs = runProgram ast
@@ -702,19 +704,19 @@ let ``interpreter bare continue resumes at next statement on same line`` () =
 [<Test>]
 let ``interpreter continue preserves when error for subsequent errors`` () =
     let handlerBody =
-        [ Line(pos, Some 11, [ ProcedureCall(pos, "PRINT", [ id "ERR_FE"; id "ERNUM"; id "ERLIN" ]) ])
+        [ Line(pos, Some 11, [ ProcedureCall(pos, "PRINT", [ id "ERR_NO"; id "ERNUM"; id "ERLIN" ]) ])
           Line(pos, Some 12, [ ProcedureCall(pos, "CONTINUE", []) ]) ]
     let ast =
         Program(
             pos,
             [ Line(pos, Some 10, [ WhenStmt(pos, None, handlerBody, 0) ])
-              Line(pos, Some 20, [ ChannelProcedureCall(pos, "CLOSE", num "1", [])
-                                   ProcedureCall(pos, "PRINT", [ str "\"after-first\"" ]) ])
-              Line(pos, Some 30, [ ChannelProcedureCall(pos, "CLOSE", num "1", [])
-                                   ProcedureCall(pos, "PRINT", [ str "\"after-second\"" ]) ]) ])
+              Line(pos, Some 20, [ ChannelProcedureCall(pos, "CLS", num "9", [])
+                                   ProcedureCall(otherPos, "PRINT", [ str "\"after-first\"" ]) ])
+              Line(pos, Some 30, [ ChannelProcedureCall(pos, "CLS", num "9", [])
+                                   ProcedureCall(otherPos, "PRINT", [ str "\"after-second\"" ]) ]) ])
 
     let outputs = runProgram ast
-    Assert.That(String.concat "|" outputs, Is.EqualTo("1-1620|after-first|1-1630|after-second"))
+    Assert.That(String.concat "|" outputs, Is.EqualTo("1-620|after-first|1-630|after-second"))
 
 [<Test>]
 let ``interpreter later when error replaces previous handler`` () =
@@ -729,7 +731,7 @@ let ``interpreter later when error replaces previous handler`` () =
             pos,
             [ Line(pos, Some 10, [ WhenStmt(pos, None, firstHandler, 0) ])
               Line(pos, Some 20, [ WhenStmt(pos, None, secondHandler, 0) ])
-              Line(pos, Some 30, [ ChannelProcedureCall(pos, "CLOSE", num "1", []) ])
+              Line(pos, Some 30, [ ChannelProcedureCall(pos, "CLS", num "9", []) ])
               Line(pos, Some 60, [ ProcedureCall(pos, "PRINT", [ str "\"after\"" ]) ]) ])
 
     let outputs = runProgram ast
@@ -3208,17 +3210,29 @@ let ``interpreter graphics operations update backing pixel buffer`` () =
         Assert.Fail($"Expected interpretation to succeed, got %A{err}")
 
 [<Test>]
-let ``interpreter close rejects default channels`` () =
+let ``a default channel can be closed, and is an error then`` () =
+    let host =
+        DefaultHost.create {
+            ReadLine = fun () -> None
+            ReadScreenLine = fun _ -> None
+            FlushInput = fun () -> ()
+            ReadKey = fun () -> None
+            KeyAvailable = fun () -> false
+            KeyRowState = fun _ -> 0
+            WriteLine = ignore
+        }
     let channel1 = H.Literal(H.ConstInt 1, H.HirType.Int, pos)
     let hir =
         makeProgram
             Map.empty
             []
-            [ H.BuiltInCall(H.NamedBuiltIn "CLOSE", explicitChannel channel1, [], pos) ]
+            [ H.BuiltInCall(H.NamedBuiltIn "CLOSE", explicitChannel channel1, [], pos)
+              H.BuiltInCall(H.NamedBuiltIn "CLOSE", explicitChannel channel1, [], pos)
+              H.BuiltInCall(H.Print, explicitChannel channel1, [ H.Literal(H.ConstString "lost", H.HirType.String, pos) ], pos) ]
 
-    interpretProgramWithOptions defaultRuntimeOptions hir
-    |> assertRuntimeError UnsupportedChannelExecution
-    |> ignore
+    match interpretProgramWithOptions { defaultRuntimeOptions with Host = host } hir with
+    | Result.Error { Code = QlError(-6, _, _) } -> ()
+    | other -> Assert.Fail($"Expected error -6, got %A{other}")
 
 [<Test>]
 let ``interpreter open supports console null and printer devices`` () =
@@ -3268,7 +3282,7 @@ let ``interpreter open supports directory backed devices`` () =
     let ast =
         Program(
             pos,
-            [ Line(pos, Some 10, [ ChannelProcedureCall(pos, "OPEN", num "9", [ str "\"ram1_demo_txt\"" ]) ])
+            [ Line(pos, Some 10, [ ChannelProcedureCall(pos, "OPEN_NEW", num "9", [ str "\"ram1_demo_txt\"" ]) ])
               Line(pos, Some 20, [ ChannelProcedureCall(pos, "PRINT", num "9", [ str "\"hello\"" ]) ])
               Line(pos, Some 30, [ ChannelProcedureCall(pos, "CLOSE", num "9", []) ]) ])
 

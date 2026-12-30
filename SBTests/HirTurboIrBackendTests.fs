@@ -809,7 +809,7 @@ let ``PRINT keeps '!' and TO as 204 and 205`` () =
     """ (body output)
 
 [<Test>]
-let ``== lowers to the almost-equal comparisons 75, 43 and 11`` () =
+let ``== lowers to the almost-equal comparisons 75 and 43, and to 12 for integers`` () =
     let output = compile (source """
         10 a$ = "abc" : b = 1.00000001 : i% = 3
         20 PRINT a$ == "ABC"
@@ -820,7 +820,7 @@ let ``== lowers to the almost-equal comparisons 75, 43 and 11`` () =
     assertLines """
         169 "abc"
         264 1 ; A$
-        138 2049 16384 11 ; 1.00000001
+        138 2049 16384 11 ; 1.0000000102445483
         150 2 ; B
         106 3
         118 3 ; I%
@@ -844,7 +844,7 @@ let ``== lowers to the almost-equal comparisons 75, 43 and 11`` () =
         281
         109 3 ; I%
         106 3
-        11
+        12
         310
         186
         203
@@ -954,30 +954,29 @@ let ``FOR loops use the range, instance, NEXT and EXIT protocol`` () =
         106 5
         12
         239 2002
-        242 2003
+        230 1 ; I%
         2002: ; END IF
         109 1 ; I%
         106 9
         12
-        239 2004
+        239 2003
         381 2001
-        2004: ; END IF
+        2003: ; END IF
         106 1
         281
         109 1 ; I%
         312
         186
         203
-        2003: ; NEXT I%
         230 1 ; I%
         378 2001
         377 0 0 ; 0
         377 2049 16384 ; 1
         377 2047 16384 ; 0.25
-        357 2006
-        58 3 2005 ; X
+        357 2005
+        58 3 2004 ; X
         355
-        2005: ; FOR X
+        2004: ; FOR X
         106 1
         281
         141 3 ; X
@@ -985,13 +984,13 @@ let ``FOR loops use the range, instance, NEXT and EXIT protocol`` () =
         186
         203
         232 3 ; X
-        378 2006
+        378 2005
         377 2049 16384 ; 1
         377 2050 24576 ; 3
-        357 2008
-        360 4 2007 ; Y
+        357 2007
+        360 4 2006 ; Y
         355
-        2007: ; FOR Y
+        2006: ; FOR Y
         106 1
         281
         141 4 ; Y
@@ -999,17 +998,17 @@ let ``FOR loops use the range, instance, NEXT and EXIT protocol`` () =
         186
         203
         232 4 ; Y
-        378 2008
+        378 2007
         377 2049 16384 ; 1
-        56 2 2009 ; K
+        56 2 2008 ; K
         377 2050 24576 ; 3
         377 2051 20480 ; 5
-        357 2010
-        360 2 2009 ; K
+        357 2009
+        360 2 2008 ; K
         377 2052 18432 ; 9
-        56 2 2009 ; K
+        56 2 2008 ; K
         355
-        2009: ; FOR K
+        2008: ; FOR K
         106 1
         281
         141 2 ; K
@@ -1017,7 +1016,7 @@ let ``FOR loops use the range, instance, NEXT and EXIT protocol`` () =
         186
         203
         232 2 ; K
-        378 2010
+        378 2009
         220
     """ (body output)
     assertLines """
@@ -1744,17 +1743,18 @@ let ``a by-reference parameter rejects an expression argument`` () =
     Assert.That(errors[0], Does.Contain("by-reference parameter 'N' of 'R' needs a variable or array name"))
 
 [<Test>]
-let ``an array passed to a value parameter is rejected`` () =
+let ``an array passed to a parameter that is assigned as a variable is rejected`` () =
     let table, routine, formal = SymbolId 0, SymbolId 1, SymbolId 2
+    let body = [ Assign(WriteVar(formal, HirType.Float, pos), literalInt 1, pos) ]
     let program =
         { emptyProgram with
             Globals = [ arrayStorage table "T" HirType.Float [ 4 ] ]
-            Routines = [ procedure routine "Q" [ parameter formal "Q" "X" HirType.Float FlexibleBinding ] [] ]
+            Routines = [ procedure routine "Q" [ parameter formal "Q" "X" HirType.Float FlexibleBinding ] body ]
             Main = [ ProcCall(routine, None, [ ValueArg(ReadVar(table, HirType.Array HirType.Float, pos)) ], pos) ] }
 
     let errors = generateTurboIrFromHir noWindows program |> expectErrors
 
-    Assert.That(errors[0], Does.Contain("Turbo passes arrays only by REFERENCE"))
+    Assert.That(errors[0], Does.Contain("'X' is an array and cannot be assigned as a simple variable"))
 
 // ---------------------------------------------------------------------------
 // A whole program
@@ -2073,9 +2073,9 @@ let ``reference calls reject scalar and array mismatches`` (actualIsArray: bool)
         50 {assignment}
         60 END DEFine
     """)
-    let errors = expectErrors result
-    Assert.That(String.concat "; " errors, Does.Contain("by-reference parameter"))
-    Assert.That(String.concat "; " errors, Does.Contain("an array"))
+    let expected =
+        if actualIsArray then "'N%' is an array and cannot be assigned as a simple variable" else "by-reference parameter 'N%' of 'overwrite' needs an array"
+    Assert.That(expectErrors result |> String.concat "; ", Does.Contain expected)
 
 [<Test>]
 let ``reference calls reject incompatible declared array ranks`` () =

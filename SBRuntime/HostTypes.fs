@@ -54,7 +54,31 @@ type KeyInfo = {
     Control: bool
 }
 
+/// The codes that INKEY$ gives on the QL for ENTER and the cursor keys.
+module QlKeys =
+    [<Literal>]
+    let Enter = 10
+    [<Literal>]
+    let Left = 192
+    [<Literal>]
+    let Right = 200
+    [<Literal>]
+    let Up = 208
+    [<Literal>]
+    let Down = 216
+
+    let ofConsoleKey (key: System.ConsoleKeyInfo) =
+        match key.Key with
+        | System.ConsoleKey.LeftArrow -> Left
+        | System.ConsoleKey.RightArrow -> Right
+        | System.ConsoleKey.UpArrow -> Up
+        | System.ConsoleKey.DownArrow -> Down
+        | _ when key.KeyChar = '\r' -> Enter
+        | _ -> int key.KeyChar
+
 type RuntimeHostError =
+    /// An error of SuperBASIC's: a file that is not there, or is in use.
+    | SuperBasicFailure of SuperBasicError
     | ChannelNotFound of ChannelId
     | DeviceOpenFailed of string
     | UnsupportedHostOperation of string
@@ -191,6 +215,7 @@ type IInputDevice =
     abstract Flush: unit -> unit
 
 type ISoundDevice =
+    /// Starts a sound of a pitch as BEEP counts it, for so many milliseconds. None stops the sound.
     abstract Beep: int * int -> unit
     abstract IsBeeping: unit -> bool
 

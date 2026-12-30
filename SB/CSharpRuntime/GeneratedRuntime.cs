@@ -39,109 +39,325 @@ public sealed class ContinueControlException : Exception
     public int? LineNumber { get; }
 }
 
+// A routine's GO TO to a line of the main program, or a WHEN ERROR clause's from an error in the routine.
+public sealed class LineJumpException : Exception
+{
+    public LineJumpException(int lineNumber)
+    {
+        LineNumber = lineNumber;
+        Frames = GeneratedRuntime.CurrentFrames();
+    }
+
+    public int LineNumber { get; }
+
+    // The routines' variables, which stay in force.
+    public Dictionary<string, Cell>[] Frames { get; }
+}
+
 public enum ErrorActionKind
 {
     Retry,
     Continue,
-    Stop
+    Stop,
+    Return
 }
 
 public readonly struct ErrorAction
 {
-    private ErrorAction(ErrorActionKind kind, int? lineNumber)
+    private ErrorAction(ErrorActionKind kind, int? lineNumber, object? value = null)
     {
         Kind = kind;
         LineNumber = lineNumber;
+        Value = value;
     }
 
     public ErrorActionKind Kind { get; }
     public int? LineNumber { get; }
+    public object? Value { get; }
 
     public static ErrorAction Retry(int? lineNumber) => new ErrorAction(ErrorActionKind.Retry, lineNumber);
     public static ErrorAction Continue(int? lineNumber) => new ErrorAction(ErrorActionKind.Continue, lineNumber);
     public static ErrorAction Stop() => new ErrorAction(ErrorActionKind.Stop, null);
+    public static ErrorAction Return(object? value) => new ErrorAction(ErrorActionKind.Return, null, value);
 }
 
-// A variable or array element. DIM gives an array its bounds and a string the most characters it
-// can hold.
+public enum CellType
+{
+    // A parameter without % or $, which takes any value.
+    Any,
+    Integer,
+    Float,
+    String
+}
+
+// A variable or array element. DIM gives a string the most characters it can hold. A parameter that takes a
+// variable by reference is the variable's own cell, so what is assigned to it becomes the variable's type.
 public sealed class Cell
 {
     private object? _value;
 
-    public Cell(object? value = null)
+    public Cell(object? value = null, CellType type = CellType.Any)
     {
         _value = value;
+        Type = type;
     }
+
+    public CellType Type { get; }
+
+    // As on the QL, a variable has the state of the last FOR loop that it was in, which the END FOR of any other loop
+    // on it finds there.
+    public ForState? Loop { get; set; }
 
     public object? Value
     {
         get => _value;
-        set => _value = value is string text && text.Length > MaxLength ? text.Substring(0, MaxLength.Value) : value;
+        set => _value = Type switch
+        {
+            CellType.Float => value is double ? value : GeneratedRuntime.AsDouble(value),
+            CellType.Integer => GeneratedRuntime.AsInteger(value),
+            CellType.String => Fitting(GeneratedRuntime.AsString(value)),
+            _ => value is string text ? Fitting(text) : value
+        };
     }
+
+    // DIM gives a variable its array.
+    public void SetArray(ArrayPart array) => _value = array;
 
     public int? MaxLength { get; set; }
 
-    public int[] Dimensions { get; set; } = Array.Empty<int>();
-
-    public bool IsStringArray { get; set; }
+    private string Fitting(string text) => text.Length > MaxLength ? text.Substring(0, MaxLength.Value) : text;
 }
 
-// Steps a FOR loop over its values and ranges. Each item is an array: a value alone, or a range's
-// start, end and step.
+// A range among an array's or a string's subscripts: a(2 TO 4). Null stands for a bound that is left out.
+public readonly record struct IndexRange(int? Start, int? Finish);
+
+// A variable as an argument of a built-in, which reads it when all of the arguments have been worked out: one of them
+// can call a function that changes it.
+public sealed record Place(Cell Cell);
+
+// A channel as a function's argument: INKEY$(#3).
+public readonly record struct ChannelNumber(int Id);
+
+// An array, or the part of one that a(1) or a(2 TO 4) is, which shares the array's elements.
+public sealed class ArrayPart
+{
+    // For each dimension, its greatest index and how far apart its neighbouring indexes are among the elements.
+    private readonly (int Bound, int Stride)[] _bounds;
+    private readonly int _first;
+    private readonly Cell?[] _elements;
+    // The most characters of a string array's elements, the last bound of its DIM.
+    private readonly int? _textLength;
+    private readonly CellType _type;
+    // The elements of an array that has not met its DIM yet, and so has no bounds.
+    private readonly Dictionary<string, Cell>? _unbounded;
+
+    public ArrayPart(CellType type, params int[] dimensions)
+    {
+        _type = type;
+        var count = dimensions.Length;
+        if (type == CellType.String && count > 1)
+        {
+            _textLength = RuntimeValues.dimensionedStringLength(dimensions[--count]);
+        }
+
+        _bounds = new (int, int)[count];
+        var size = 1L;
+        for (var i = count - 1; i >= 0; i--)
+        {
+            _bounds[i] = (dimensions[i], (int)size);
+            size *= dimensions[i] + 1L;
+            if (size > 100_000_000)
+            {
+                throw SuperBasicError.OutOfMemory();
+            }
+        }
+
+        _elements = new Cell?[count == 0 ? 0 : size];
+        _unbounded = count == 0 ? new Dictionary<string, Cell>() : null;
+    }
+
+    private ArrayPart(ArrayPart whole, int first, (int, int)[] bounds)
+    {
+        _type = whole._type;
+        _elements = whole._elements;
+        _textLength = whole._textLength;
+        _first = first;
+        _bounds = bounds;
+    }
+
+    public CellType Type => _type;
+
+    // The bounds that DIMN gives.
+    public IEnumerable<int> Dimensions
+    {
+        get
+        {
+            var bounds = _bounds.Select(bound => bound.Bound);
+            return _textLength is int length ? bounds.Append(length) : bounds;
+        }
+    }
+
+    // How many of the subscripts choose an element. One more is a character of a string.
+    private int ElementIndexCount => _bounds.Length;
+
+    // Finds the element, or the part, that subscripts name. For a string array the last one can be left over: with
+    // DIM a$(2,3), a$(1) is a string and a$(1,2) its second character.
+    public object Find(object?[] indexes, out object? character)
+    {
+        character = null;
+        if (_unbounded is not null)
+        {
+            var key = GeneratedRuntime.ArrayKey(indexes);
+            if (!_unbounded.TryGetValue(key, out var existing))
+            {
+                _unbounded[key] = existing = NewElement();
+            }
+
+            return existing;
+        }
+
+        var first = _first;
+        List<(int, int)>? kept = null;
+        for (var i = 0; i < indexes.Length; i++)
+        {
+            if (i == ElementIndexCount)
+            {
+                character = kept is null && _textLength.HasValue && i == indexes.Length - 1 ? indexes[i] : throw OutOfRange(indexes);
+                break;
+            }
+
+            var (bound, stride) = _bounds[i];
+            if (indexes[i] is IndexRange range)
+            {
+                var start = range.Start ?? 0;
+                var finish = range.Finish ?? bound;
+                if (start < 0 || start > finish || finish > bound)
+                {
+                    throw OutOfRange(indexes);
+                }
+
+                first += start * stride;
+                (kept ??= new List<(int, int)>()).Add((finish - start, stride));
+            }
+            else
+            {
+                var index = GeneratedRuntime.AsInteger(indexes[i]);
+                if (index < 0 || index > bound)
+                {
+                    throw OutOfRange(indexes);
+                }
+
+                first += index * stride;
+            }
+        }
+
+        if (kept is null && indexes.Length >= ElementIndexCount)
+        {
+            return _elements[first] ??= NewElement();
+        }
+
+        return new ArrayPart(this, first, (kept ?? new List<(int, int)>()).Concat(_bounds.Skip(indexes.Length)).ToArray());
+    }
+
+    private Cell NewElement() =>
+        new Cell(_type switch { CellType.String => string.Empty, CellType.Float => 0.0, _ => 0 }, _type) { MaxLength = _textLength };
+
+    private static Exception OutOfRange(object?[] indexes) =>
+        new IndexOutOfRangeException($"Array index {GeneratedRuntime.ArrayKey(indexes)} is out of range.");
+}
+
+// How far a FOR loop has come: the next of its values and ranges, and the last range that it came to.
+public sealed class ForState(int id, int itemCount, bool isParameter)
+{
+    public int Id { get; } = id;
+    public int ItemCount { get; } = itemCount;
+    public bool IsParameter { get; } = isParameter;
+    public int Item { get; set; }
+    public bool HasRange { get; set; }
+    public double Start { get; set; }
+    public double End { get; set; }
+    public double Step { get; set; }
+}
+
+// Steps a FOR loop over its values and ranges, which the program works out when the loop comes to them.
 public sealed class ForLoop
 {
     private readonly Cell _variable;
     private readonly bool _isInteger;
-    private readonly object?[][] _items;
-    private int _nextItem;
-    private bool _inRange;
-    private double _end;
-    private double _step;
+    private readonly int _id;
+    private readonly bool _isParameter;
+    private ForState _state;
 
-    // The loop variable is a float, unless its name ends in %.
-    public ForLoop(Cell variable, bool isInteger, params object?[][] items)
+    // The loop variable is a float, unless its name ends in %. As on the QL, it is cleared before the first
+    // start is worked out: FOR n=n TO 5 starts from 0.
+    public ForLoop(Cell variable, bool isInteger, int id, int itemCount, bool isParameter)
     {
         _variable = variable;
         _isInteger = isInteger;
-        _items = items;
+        _id = id;
+        _isParameter = isParameter;
+        _state = _variable.Loop = new ForState(id, itemCount, isParameter);
+        SetVariable(0);
     }
 
-    // Sets the variable for the next pass, or returns false when there is none. A range steps on
-    // from the variable, which the body may have changed, and after the last pass the variable
-    // keeps the value it had there. A range with no pass still sets it to its start.
-    public bool Next()
+    // The next of the loop's values and ranges, or -1 when another loop has ended this one.
+    public int Item { get; private set; }
+
+    // Sets the variable for the next pass of the range that the loop is in, or returns false when it has to go
+    // on to its next item. A range steps on from the variable, which the body may have changed, and after the
+    // last pass the variable keeps the value it had there.
+    public bool HasPass()
     {
-        if (_inRange)
+        _state = _variable.Loop ?? throw SuperBasicError.NotFound();
+        // A later FOR on the variable has taken it from this loop, which ends when that one has no more passes. When it
+        // has, the QL goes on in that loop, even in a routine that has returned. That is an error here. The QL drops a
+        // loop on a parameter when its routine returns, so that this one finds none.
+        var isOther = _state.Id != _id;
+        if (isOther && (_state.Item < _state.ItemCount || (_state.IsParameter && !_isParameter)))
         {
-            var value = RuntimeValues.nextForValue(GeneratedRuntime.AsDouble(_variable.Value), _end, _step);
+            throw SuperBasicError.NotFound();
+        }
+
+        if (_state.HasRange)
+        {
+            var value = RuntimeValues.nextForValue(GeneratedRuntime.AsDouble(_variable.Value), _state.End, _state.Step);
             if (!double.IsNaN(value))
             {
-                SetVariable(value);
+                SetVariable(isOther ? throw SuperBasicError.NotFound() : value);
                 return true;
             }
         }
 
-        while (_nextItem < _items.Length)
-        {
-            var item = _items[_nextItem++];
-            var start = GeneratedRuntime.AsDouble(item[0]);
-            SetVariable(start);
-            _inRange = item.Length > 1;
-            if (!_inRange)
-            {
-                return true;
-            }
-
-            _end = GeneratedRuntime.AsDouble(item[1]);
-            _step = GeneratedRuntime.AsDouble(item[2]);
-            if (RuntimeValues.forLoopCovers(start, _end, _step))
-            {
-                return true;
-            }
-        }
-
-        _inRange = false;
+        Item = isOther ? -1 : _state.Item;
         return false;
+    }
+
+    // The same at a loop's end, which a GO TO can reach before the FOR has run.
+    public static bool HasPass(ForLoop? loop) => loop is null ? throw SuperBasicError.NotFound() : loop.HasPass();
+
+    // An item that is one value.
+    public void Take(object? value)
+    {
+        SetVariable(GeneratedRuntime.AsDouble(value));
+        _state.HasRange = false;
+        _state.Item++;
+    }
+
+    // One that is a range: first its start, then its end, and then its step, which returns false when it has no pass.
+    public void Start(object? start)
+    {
+        _state.Start = GeneratedRuntime.AsDouble(start);
+        SetVariable(_state.Start);
+    }
+
+    public void End(object? end) => _state.End = GeneratedRuntime.AsDouble(end);
+
+    public bool Step(object? step)
+    {
+        _state.Step = GeneratedRuntime.AsDouble(step);
+        _state.HasRange = true;
+        _state.Item++;
+        return RuntimeValues.forLoopCovers(_state.Start, _state.End, _state.Step);
     }
 
     private void SetVariable(double value) =>
@@ -152,32 +368,28 @@ public static class GeneratedRuntime
 {
     private sealed class DynamicFrameScope : IDisposable
     {
-        private readonly Dictionary<string, Cell> _bindings;
+        private readonly int _depth;
 
         public DynamicFrameScope(Dictionary<string, Cell> bindings)
         {
-            _bindings = bindings;
+            _depth = __dynamicFrames.Count;
             __dynamicFrames.Add(bindings);
         }
 
-        public void Dispose()
-        {
-            if (__dynamicFrames.Count > 0 && ReferenceEquals(__dynamicFrames[^1], _bindings))
-            {
-                __dynamicFrames.RemoveAt(__dynamicFrames.Count - 1);
-            }
-        }
+        // Leaves the routine, with whatever GO TO has left in force in it.
+        public void Dispose() => LeaveFrames(_depth);
     }
 
     private static readonly DateTime QlEpoch = new DateTime(1961, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly Dictionary<int, byte> __memory = new Dictionary<int, byte>();
-    private static readonly Dictionary<int, StreamReader> __channelReaders = new Dictionary<int, StreamReader>();
-    private static readonly Dictionary<int, StreamWriter> __channelWriters = new Dictionary<int, StreamWriter>();
+    private static readonly Dictionary<int, QlFile> __files = new Dictionary<int, QlFile>();
+    // The channels that are the console: the QL's first three, and those that OPEN gives a window.
+    private static readonly HashSet<int> __consoleChannels = new HashSet<int> { 0, 1, 2 };
     private static readonly List<Dictionary<string, Cell>> __dynamicFrames = new List<Dictionary<string, Cell>>();
     private static readonly Dictionary<string, Cell> __globalCells = new Dictionary<string, Cell>(StringComparer.OrdinalIgnoreCase);
-    private static Random __random = new Random();
+    private static Random __random = new QlRandom();
     private static int __screenMode = 4;
-    private static bool __beeping;
+    private static DateTime __beepEnd = DateTime.MinValue;
     private static int __lastErrorNumber;
     private static string __lastErrorName = string.Empty;
     private static string __lastErrorDescription = string.Empty;
@@ -209,29 +421,25 @@ public static class GeneratedRuntime
     private static object?[] __data = Array.Empty<object?>();
     private static Dictionary<int, int> __restorePoints = new Dictionary<int, int>();
     private static int __dataPointer;
-    private static string[] __inputBuffer = Array.Empty<string>();
+    private static object? __inputChannel;
     private static long __clockOffsetSeconds;
 
     public static void InitializeProgramState(object?[] data, Dictionary<int, int> restorePoints)
     {
-        foreach (var reader in __channelReaders.Values)
+        foreach (var file in __files.Values)
         {
-            reader.Dispose();
+            ((IDisposable)file).Dispose();
         }
 
-        foreach (var writer in __channelWriters.Values)
-        {
-            writer.Dispose();
-        }
-
-        __channelReaders.Clear();
-        __channelWriters.Clear();
+        __files.Clear();
+        __consoleChannels.Clear();
+        __consoleChannels.UnionWith(new[] { 0, 1, 2 });
         __memory.Clear();
         __dynamicFrames.Clear();
         __globalCells.Clear();
-        __random = new Random();
+        __random = new QlRandom();
         __screenMode = 4;
-        __beeping = false;
+        __beepEnd = DateTime.MinValue;
         __lastErrorNumber = 0;
         __lastErrorName = string.Empty;
         __lastErrorDescription = string.Empty;
@@ -263,7 +471,7 @@ public static class GeneratedRuntime
         __data = data ?? Array.Empty<object?>();
         __restorePoints = restorePoints ?? new Dictionary<int, int>();
         __dataPointer = 0;
-        __inputBuffer = Array.Empty<string>();
+        __inputChannel = null;
         __clockOffsetSeconds = 0L;
     }
 
@@ -275,9 +483,7 @@ public static class GeneratedRuntime
             int i => i,
             double d => (int)RuntimeValues.roundToInteger(d),
             float f => (int)RuntimeValues.roundToInteger(f),
-            string s when int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i) => i,
-            string s when double.TryParse(s, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var d) => (int)RuntimeValues.roundToInteger(d),
-            ValueTuple<int, int> tuple => tuple.Item2,
+            string s => RuntimeValues.parseInteger(s),
             _ => 0
         };
     }
@@ -285,6 +491,16 @@ public static class GeneratedRuntime
     // A value as a 16-bit integer. One that does not fit is SuperBASIC's overflow error.
     public static int AsInteger(object? value)
     {
+        if (value is int integer && (short)integer == integer)
+        {
+            return integer;
+        }
+
+        if (value is string text)
+        {
+            return RuntimeValues.parseShortInteger(text);
+        }
+
         var number = value is double d ? RuntimeValues.roundToInteger(d) : AsInt(value);
         return RuntimeValues.fitsInteger(number)
             ? (int)number
@@ -311,7 +527,7 @@ public static class GeneratedRuntime
             int i => i,
             double d => d,
             float f => f,
-            string s when double.TryParse(s, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var d) => d,
+            string s => RuntimeValues.parseNumber(s),
             _ => 0.0
         };
     }
@@ -324,7 +540,7 @@ public static class GeneratedRuntime
         double d => RuntimeValues.formatNumber(d),
         float f => RuntimeValues.formatNumber(f),
         int i => RuntimeValues.formatNumber(i),
-        ValueTuple<int, int> tuple => $"{tuple.Item1} TO {tuple.Item2}",
+        IndexRange range => $"{range.Start} TO {range.Finish}",
         _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty
     };
 
@@ -346,27 +562,129 @@ public static class GeneratedRuntime
         };
     }
 
+    // Whether the values of a SELect clause match. As on the QL, an error in working them out is no error: they don't.
+    public static object? FalseOnError(Func<object?> condition)
+    {
+        try
+        {
+            return condition();
+        }
+        catch (Exception ex) when (!IsControlFlowException(ex) && !ex.Data.Contains(RoutineErrorKey))
+        {
+            return 0;
+        }
+    }
+
+    private const string RoutineErrorKey = "SB.RoutineError";
+
+    // Calls a function of the program for such a value. An error in the function's own lines is an error.
+    public static object? CallInRange(Cell[] args, Func<Cell[], object?> routine)
+    {
+        try
+        {
+            return routine(args);
+        }
+        catch (Exception ex) when (!IsControlFlowException(ex))
+        {
+            ex.Data[RoutineErrorKey] = true;
+            throw;
+        }
+    }
+
     public static bool IsControlFlowException(Exception ex)
     {
         return ex is LoopControlException
             || ex is RetryControlException
             || ex is ContinueControlException
+            || ex is LineJumpException
             || ex is OperationCanceledException;
     }
 
-    public static string ArrayKey(params object?[] indexes) => string.Join(",", indexes.Select(AsInt));
+    // What the main program or a routine returns after a subroutine that it ran by itself.
+    public static readonly object SubroutineReturned = new object();
 
-    public static void RecordLastError(Exception ex, int? lineNumber, int? retryLineNumber, int? continueLineNumber)
+    public static Exception EndOfProgram() => new OperationCanceledException("The program has ended.");
+
+    public static Exception BadLine() => new SuperBasicError(-21, "ERR_BL", "Bad line of Basic");
+
+    public static Exception ReturnOutsideRoutine() =>
+        new SuperBasicError(-7, "ERR_NF", "RETurn outside a routine or a subroutine.");
+
+    // The error of ON GO TO and ON GO SUB when their list has no such line.
+    public static Exception OutsideList(int chosen) => new IndexOutOfRangeException($"ON {chosen} is out of range.");
+
+    // The line that GO TO and the like go to: this one, or if it does not exist the next one that does. After the
+    // last line the program ends.
+    public static int FindLine(int[] lines, int line)
+    {
+        var index = Array.BinarySearch(lines, line);
+        index = index < 0 ? ~index : index;
+        return index < lines.Length ? lines[index] : throw EndOfProgram();
+    }
+
+    // Runs the main program from a line, or from its start, and goes on there after a routine's GO TO to it.
+    public static object? RunMain(Func<int?, object?> run, int? line)
+    {
+        var depth = __dynamicFrames.Count;
+        while (true)
+        {
+            try
+            {
+                return run(line);
+            }
+            catch (LineJumpException jump)
+            {
+                // The routines will not return, so one frame keeps their variables, the latest of each name.
+                var joined = new Dictionary<string, Cell>(StringComparer.OrdinalIgnoreCase);
+                foreach (var frame in jump.Frames.Skip(depth).Reverse())
+                {
+                    foreach (var binding in frame)
+                    {
+                        joined.TryAdd(binding.Key, binding.Value);
+                    }
+                }
+
+                LeaveFrames(depth);
+                __dynamicFrames.Add(joined);
+                line = jump.LineNumber;
+            }
+        }
+    }
+
+    public static Dictionary<string, Cell>[] CurrentFrames() => __dynamicFrames.ToArray();
+
+    private static void LeaveFrames(int depth)
+    {
+        if (__dynamicFrames.Count > depth)
+        {
+            __dynamicFrames.RemoveRange(depth, __dynamicFrames.Count - depth);
+        }
+    }
+
+    public static string ArrayKey(object?[] indexes) =>
+        string.Join(",", indexes.Select(index => index is IndexRange ? AsString(index) : AsInt(index).ToString(CultureInfo.InvariantCulture)));
+
+    // Notes an error for ERNUM and the like, with the line it happened in.
+    public static void RecordLastError(Exception ex, int? lineNumber, int? continueLineNumber)
+    {
+        __lastErrorLine = lineNumber;
+        __lastRetryLine = lineNumber;
+        __lastContinueLine = continueLineNumber;
+        RecordLastError(ex);
+    }
+
+    // The same for an error in a WHEN_ERROR 1 clause, which keeps the line of the first.
+    public static void RecordLastError(Exception ex)
     {
         var error = ex switch
         {
+            SuperBasicError basic => (basic.Number, basic.Name, basic.Message),
+            FileNotFoundException or DirectoryNotFoundException => (-7, "ERR_NF", "Not found"),
             NotSupportedException => (-19, "ERR_NI", "Not implemented"),
             ArithmeticException => (-18, "ERR_OV", "Overflow"),
             IndexOutOfRangeException => (-4, "ERR_OR", "Out of range"),
             ArgumentException => (-15, "ERR_BP", "Bad parameter"),
             InvalidOperationException invalid when invalid.Message.Contains("Memory address", StringComparison.OrdinalIgnoreCase) => (-15, "ERR_BP", "Bad parameter"),
-            InvalidOperationException invalid when invalid.Message.Contains("READ moved past the end of DATA", StringComparison.OrdinalIgnoreCase) => (-21, "ERR_BL", "Bad line of Basic"),
-            InvalidOperationException invalid when invalid.Message.Contains("RESTORE line", StringComparison.OrdinalIgnoreCase) => (-21, "ERR_BL", "Bad line of Basic"),
             InvalidOperationException invalid when invalid.Message.Contains("Dynamic storage", StringComparison.OrdinalIgnoreCase) => (-15, "ERR_BP", "Bad parameter"),
             IOException => (-16, "ERR_FE", "File error"),
             _ => (-19, "ERR_NI", "Not implemented")
@@ -375,9 +693,6 @@ public static class GeneratedRuntime
         __lastErrorNumber = error.Item1;
         __lastErrorName = error.Item2;
         __lastErrorDescription = error.Item3;
-        __lastErrorLine = lineNumber;
-        __lastRetryLine = retryLineNumber;
-        __lastContinueLine = continueLineNumber;
     }
 
     public static string FormatLastError()
@@ -392,26 +707,46 @@ public static class GeneratedRuntime
             : $"{__lastErrorDescription} ({__lastErrorNumber})";
     }
 
-    public static IDisposable PushDynamicFrame(Dictionary<string, Cell> bindings) => new DynamicFrameScope(bindings);
+    // A routine starts. One that calls itself too deeply runs out of memory, as on the QL.
+    public static IDisposable PushDynamicFrame(Dictionary<string, Cell> bindings) =>
+        System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack()
+            ? new DynamicFrameScope(bindings)
+            : throw SuperBasicError.OutOfMemory();
+
+    // Runs the program on a stack with room for as deep a recursion as the QL has memory for.
+    public static void RunProgram(Action run)
+    {
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+        var thread = new System.Threading.Thread(
+            () =>
+            {
+                try
+                {
+                    run();
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception ex)
+                {
+                    failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+                }
+            },
+            256 * 1024 * 1024);
+        thread.Start();
+        thread.Join();
+        failure?.Throw();
+    }
 
     public static void RegisterGlobal(string name, Cell cell)
     {
         __globalCells[name] = cell;
     }
 
-    // The last bound of a string array is the length of its elements.
-    public static void RegisterArrayDimensions(Cell cell, bool isStringArray, params int[] dimensions)
-    {
-        cell.Dimensions = dimensions;
-        cell.IsStringArray = isStringArray;
-    }
-
-    // DIM empties the array and gives it its size, every time it runs.
-    public static void DimensionArray(Cell cell, bool isStringArray, params object?[] bounds)
-    {
-        RegisterArrayDimensions(cell, isStringArray, bounds.Select(DimensionSize).ToArray());
-        cell.Value = new Dictionary<string, Cell>(StringComparer.OrdinalIgnoreCase);
-    }
+    // DIM empties the array and gives it its size, every time it runs. The last bound of a string array is the
+    // length of its elements. An array without bounds has not met its DIM yet.
+    public static void DimensionArray(Cell cell, CellType type, params object?[] bounds) =>
+        cell.SetArray(new ArrayPart(type, bounds.Select(DimensionSize).ToArray()));
 
     public static void DimensionString(Cell cell, object? length)
     {
@@ -425,7 +760,11 @@ public static class GeneratedRuntime
         return size >= 0 ? size : throw new IndexOutOfRangeException("A DIM size cannot be negative.");
     }
 
-    public static int[] GetArrayDimensions(Cell cell) => cell.Dimensions;
+    // The bounds of an array, or the length that DIM gave a string.
+    private static IEnumerable<int> GetDimensions(Cell cell) =>
+        cell.Value is ArrayPart array ? array.Dimensions
+        : cell.MaxLength is int length ? new[] { length }
+        : Array.Empty<int>();
 
     public static string GraphicsPointKey(int x, int y) => $"{x},{y}";
 
@@ -867,72 +1206,64 @@ public static class GeneratedRuntime
         return __graphicsHeadings[channelId];
     }
 
-    public static Cell LookupDynamicCell(string name)
+    private static Cell? FindRoutineCell(string name)
     {
         for (var index = __dynamicFrames.Count - 1; index >= 0; index--)
         {
-            if (__dynamicFrames[index].TryGetValue(name, out var frameCell))
+            if (__dynamicFrames[index].TryGetValue(name, out var cell))
             {
-                return frameCell;
+                return cell;
             }
         }
 
-        if (__globalCells.TryGetValue(name, out var globalCell))
-        {
-            return globalCell;
-        }
-
-        throw new InvalidOperationException($"Dynamic storage '{name}' does not exist.");
+        return null;
     }
 
-    public static Dictionary<string, Cell> EnsureArray(Cell arrayCell)
+    // The variable that a name means now, as on the QL: that of the latest routine that declares it, or the
+    // global one.
+    public static Cell LookupDynamicCell(string name) =>
+        FindRoutineCell(name)
+        ?? __globalCells.GetValueOrDefault(name)
+        ?? throw new InvalidOperationException($"Dynamic storage '{name}' does not exist.");
+
+    // The same, for a global variable whose cell is known, or for a routine's variable in its WHEN ERRor clause.
+    // The routine may have returned, and then the name can mean a variable that has no value yet.
+    public static Cell VisibleCell(string name, Cell? otherwise)
     {
-        if (arrayCell.Value is Dictionary<string, Cell> existing)
+        var cell = FindRoutineCell(name) ?? otherwise ?? __globalCells.GetValueOrDefault(name);
+        if (cell is null)
         {
-            return existing;
-        }
-
-        var created = new Dictionary<string, Cell>(StringComparer.OrdinalIgnoreCase);
-        arrayCell.Value = created;
-        return created;
-    }
-
-    public static Cell GetArrayCell(Cell arrayCell, params object?[] indexes)
-    {
-        // An array that has not met its DIM yet has no bounds.
-        var dimensions = arrayCell.Dimensions;
-        var boundCount = arrayCell.IsStringArray ? dimensions.Length - 1 : dimensions.Length;
-        if (indexes.Length == boundCount)
-        {
-            for (var i = 0; i < boundCount; i++)
-            {
-                var index = AsInt(indexes[i]);
-                if (index < 0 || index > dimensions[i])
-                {
-                    throw new IndexOutOfRangeException($"Array index {ArrayKey(indexes)} is out of range.");
-                }
-            }
-        }
-
-        var array = EnsureArray(arrayCell);
-        var key = ArrayKey(indexes);
-        if (!array.TryGetValue(key, out var cell))
-        {
-            cell = new Cell();
-            if (arrayCell.IsStringArray)
-            {
-                cell.MaxLength = RuntimeValues.dimensionedStringLength(dimensions[^1]);
-            }
-
-            array[key] = cell;
+            cell = new Cell(name.EndsWith('$') ? string.Empty : 0);
+            RegisterGlobal(name, cell);
         }
 
         return cell;
     }
 
-    // With DIM a$(2,3), a$(1) is a string and a$(1,2) its second character.
-    private static bool IsElementCharacter(Cell arrayCell, object?[] indexes) =>
-        arrayCell.IsStringArray && indexes.Length == arrayCell.Dimensions.Length;
+    // What subscripts name: an element, a part of an array, or a string with one of its characters or a range of them.
+    private static object Find(Cell cell, object?[] indexes, out object? character)
+    {
+        if (cell.Value is ArrayPart array)
+        {
+            return array.Find(indexes, out character);
+        }
+
+        character = cell.Value is string && indexes.Length == 1
+            ? indexes[0]
+            : throw new ArgumentException("Target is not an array.");
+        return cell;
+    }
+
+    public static IndexRange Range(object? start, object? finish) =>
+        new IndexRange(start is null ? null : AsInteger(start), finish is null ? null : AsInteger(finish));
+
+    // The variable that a routine's parameter stands for: an element, or a part of the array, such as a row.
+    public static Cell GetArrayCell(Cell arrayCell, params object?[] indexes)
+    {
+        var found = Find(arrayCell, indexes, out var character);
+        return character is not null ? InvalidReferenceActualCell("String character targets cannot be used as by-reference storage locations.")
+            : found as Cell ?? new Cell(found);
+    }
 
     // a$(start TO finish) = value. A missing start is the first character, and a missing finish the end.
     public static void SetStringSlice(Cell target, object? start, object? finish, object? value)
@@ -945,30 +1276,72 @@ public static class GeneratedRuntime
             : text.Value;
     }
 
-    public static object? GetArrayValue(Cell arrayCell, params object?[] indexes) =>
-        IsElementCharacter(arrayCell, indexes)
-            ? GetStringCharValue(GetArrayCell(arrayCell, indexes[..^1]), indexes[^1])
-            : GetArrayCell(arrayCell, indexes).Value;
+    // An element as an argument of a built-in, which reads it, but not a part of a string, later.
+    public static object? GetArrayPlace(Cell arrayCell, params object?[] indexes) =>
+        Find(arrayCell, indexes, out var character) is Cell cell && character is null ? new Place(cell) : GetArrayValue(arrayCell, indexes);
 
-    public static void SetArrayValue(Cell arrayCell, object? value, params object?[] indexes)
+    // The same of a$(1), which is an element if a$ turns out to be an array.
+    public static object? GetCharacterPlace(Cell source, object? index) =>
+        source.Value is ArrayPart ? GetArrayPlace(source, index) : GetStringCharValue(source, index);
+
+    private static object? ArgumentValue(object? argument) => argument is Place place ? place.Cell.Value : argument;
+
+    private static void ReadArguments(object?[] arguments)
     {
-        if (IsElementCharacter(arrayCell, indexes))
+        for (var index = 0; index < arguments.Length; index++)
         {
-            SetStringCharValue(GetArrayCell(arrayCell, indexes[..^1]), indexes[^1], value);
-        }
-        else if (arrayCell.Value is string && indexes.Length == 1)
-        {
-            SetStringCharValue(arrayCell, indexes[0], value);
-        }
-        else
-        {
-            GetArrayCell(arrayCell, indexes).Value = value;
+            arguments[index] = ArgumentValue(arguments[index]);
         }
     }
 
+    public static object? GetArrayValue(Cell arrayCell, params object?[] indexes)
+    {
+        var found = Find(arrayCell, indexes, out var character);
+        return found is not Cell cell ? found : character is null ? cell.Value : GetStringCharValue(cell, character);
+    }
+
+    public static void SetArrayValue(Cell arrayCell, object? value, params object?[] indexes)
+    {
+        var found = Find(arrayCell, indexes, out var character);
+        if (found is not Cell cell)
+        {
+            throw new ArgumentException("Only one element of an array can be assigned at a time.");
+        }
+
+        switch (character)
+        {
+            case null:
+                cell.Value = value;
+                break;
+            case IndexRange range:
+                SetStringSlice(cell, range.Start, range.Finish, value);
+                break;
+            default:
+                SetStringCharValue(cell, character, value);
+                break;
+        }
+    }
+
+    // Reads a$(start TO finish) of a value, or of a variable that DIM gave a size.
+    public static string GetSlice(object? value, int? maxLength, IndexRange range) =>
+        RuntimeValues.readSlice(AsString(value), maxLength, range.Start ?? 1, range.Finish)?.Value
+        ?? throw new IndexOutOfRangeException($"String range {AsString(range)} is out of range.");
+
     // Character 0 of a DIMmed string is its length, and those past its text read as spaces.
+    // A parameter, or a name found in a calling routine, may turn out to be a string array: then
+    // a$(2) is its element.
     public static object? GetStringCharValue(Cell source, object? index)
     {
+        if (source.Value is ArrayPart)
+        {
+            return GetArrayValue(source, index);
+        }
+
+        if (index is IndexRange range)
+        {
+            return GetSlice(source.Value, source.MaxLength, range);
+        }
+
         var text = AsString(source.Value);
         var oneBasedIndex = AsInt(index);
         if (oneBasedIndex >= 1 && oneBasedIndex <= text.Length)
@@ -978,7 +1351,9 @@ public static class GeneratedRuntime
 
         if (source.MaxLength is not int length)
         {
-            return string.Empty;
+            return oneBasedIndex == 0 && text.Length == 0
+                ? string.Empty
+                : throw new IndexOutOfRangeException($"String index {oneBasedIndex} is out of range.");
         }
 
         if (oneBasedIndex < 0 || oneBasedIndex > length)
@@ -989,8 +1364,8 @@ public static class GeneratedRuntime
         return oneBasedIndex == 0 ? text.Length : " ";
     }
 
-    public static Cell InvalidReferenceActualCell(string message) => throw new InvalidOperationException(message);
-    public static object? InvalidReferenceActualValue(string message) => throw new InvalidOperationException(message);
+    public static Cell InvalidReferenceActualCell(string message) => throw new ArgumentException(message);
+    public static object? InvalidReferenceActualValue(string message) => throw new ArgumentException(message);
 
     private static bool IsGraphicsBuiltInName(string name)
     {
@@ -1069,6 +1444,12 @@ public static class GeneratedRuntime
     // string's length stays as it is.
     public static void SetStringCharValue(Cell target, object? index, object? replacement)
     {
+        if (target.Value is ArrayPart || index is IndexRange)
+        {
+            SetArrayValue(target, replacement, index);
+            return;
+        }
+
         var text = AsString(target.Value);
         var oneBasedIndex = AsInt(index);
         if (oneBasedIndex >= 1 && oneBasedIndex <= text.Length)
@@ -1093,13 +1474,13 @@ public static class GeneratedRuntime
     public static object? LogicalXor(object? left, object? right) => AsDouble(left) != 0.0 ^ AsDouble(right) != 0.0 ? 1 : 0;
     public static object? BitwiseNot(object? value) => ~AsInteger(value);
     // + is always arithmetic in SuperBASIC; & concatenates.
-    public static object? Add(object? left, object? right) => Finite(AsDouble(left) + AsDouble(right));
-    public static object? Subtract(object? left, object? right) => Finite(AsDouble(left) - AsDouble(right));
-    public static object? Multiply(object? left, object? right) => Finite(AsDouble(left) * AsDouble(right));
-    public static object? Divide(object? left, object? right) => Finite(AsDouble(left) / AsDouble(right));
-    public static object? Power(object? left, object? right) => Finite(Math.Pow(AsDouble(left), AsDouble(right)));
+    public static object? Add(object? left, object? right) => Finite(QlFloat.add(AsDouble(left), AsDouble(right)));
+    public static object? Subtract(object? left, object? right) => Finite(QlFloat.subtract(AsDouble(left), AsDouble(right)));
+    public static object? Multiply(object? left, object? right) => Finite(QlFloat.multiply(AsDouble(left), AsDouble(right)));
+    public static object? Divide(object? left, object? right) => Finite(QlFloat.divide(AsDouble(left), AsDouble(right)));
+    public static object? Power(object? left, object? right) => Finite(QlFloat.power(AsDouble(left), AsDouble(right)));
     public static object? Concat(object? left, object? right) => AsString(left) + AsString(right);
-    public static object? IntegerDivide(object? left, object? right) => IntegerResult(RuntimeValues.floorDivide(AsInteger(left), AsInteger(right)));
+    public static object? IntegerDivide(object? left, object? right) => RuntimeValues.floorDivide(AsInteger(left), AsInteger(right));
     public static object? Modulo(object? left, object? right) => RuntimeValues.floorModulo(AsInteger(left), AsInteger(right));
     public static object? BitwiseAnd(object? left, object? right) => AsInteger(left) & AsInteger(right);
     public static object? BitwiseOr(object? left, object? right) => AsInteger(left) | AsInteger(right);
@@ -1113,9 +1494,7 @@ public static class GeneratedRuntime
     public static int CompareAlmostEqual(object? left, object? right) =>
         left is string || right is string
             ? (RuntimeValues.almostEqualStrings(AsString(left), AsString(right)) ? 1 : 0)
-            : left is int && right is int
-                ? ((int)left == (int)right ? 1 : 0)
-                : (RuntimeValues.almostEqualFloats(AsDouble(left), AsDouble(right)) ? 1 : 0);
+            : (RuntimeValues.almostEqualFloats(AsDouble(left), AsDouble(right)) ? 1 : 0);
     public static int CompareNotEqual(object? left, object? right) => CompareEqual(left, right) == 0 ? 1 : 0;
     public static int CompareLessThan(object? left, object? right) => Compare(left, right) < 0 ? 1 : 0;
     public static int CompareLessThanOrEqual(object? left, object? right) => Compare(left, right) <= 0 ? 1 : 0;
@@ -1123,7 +1502,7 @@ public static class GeneratedRuntime
     public static int CompareGreaterThanOrEqual(object? left, object? right) => Compare(left, right) >= 0 ? 1 : 0;
     // a$ INSTR b$ is the position of a$ within b$, ignoring case.
     public static int Instr(object? left, object? right) => RuntimeValues.findString(AsString(left), AsString(right));
-    public static object? SliceRange(object? left, object? right) => (AsInt(left), AsInt(right));
+    public static object? SliceRange(object? left, object? right) => Range(left, right);
     public static object? ApplyUnary(string name, object? value) => throw new NotSupportedException($"Unary operator '{name}' is not supported by the generated backend yet.");
     public static object? ApplyBinary(string name, object? left, object? right) => throw new NotSupportedException($"Binary operator '{name}' is not supported by the generated backend yet.");
 
@@ -1168,7 +1547,7 @@ public static class GeneratedRuntime
     public static int NormalizeChannelId(object? channel, int defaultChannel) => channel is null ? defaultChannel : AsInt(channel);
 
     public static bool IsConsoleBackedChannel(int channelId) =>
-        !__channelReaders.ContainsKey(channelId) && !__channelWriters.ContainsKey(channelId);
+        !__files.ContainsKey(channelId);
 
     public static void EnsureScreenState(int channelId)
     {
@@ -1357,35 +1736,27 @@ public static class GeneratedRuntime
         }
     }
 
-    public static TextWriter ResolveWriter(object? channel)
-    {
-        var channelId = NormalizeChannelId(channel, 1);
-        if (__channelWriters.TryGetValue(channelId, out var writer))
-        {
-            return writer;
-        }
+    // The file that a channel is, or null for one that is the console.
+    private static QlFile? FileOf(int channelId) =>
+        __files.TryGetValue(channelId, out var file) ? file
+        : __consoleChannels.Contains(channelId) ? null
+        : throw SuperBasicError.ChannelNotOpen();
 
-        return Console.Out;
-    }
-
-    public static TextReader ResolveReader(object? channel)
-    {
-        var channelId = NormalizeChannelId(channel, 0);
-        if (__channelReaders.TryGetValue(channelId, out var reader))
-        {
-            return reader;
-        }
-
-        return Console.In;
-    }
+    private static QlFile RequireFile(object? channel) => FileOf(NormalizeChannelId(channel, 3)) ?? throw SuperBasicError.BadParameter();
 
     public static void WriteLineToChannel(object? channel, string line)
     {
         var channelId = NormalizeChannelId(channel, 1);
+        if (FileOf(channelId) is { } file)
+        {
+            file.Write(line + "\n");
+            file.Column = 0;
+            return;
+        }
+
         PositionConsoleCursor(channelId);
-        var writer = ResolveWriter(channel);
-        writer.WriteLine(line);
-        writer.Flush();
+        Console.Out.WriteLine(line);
+        Console.Out.Flush();
         var cursor = __screenCursors.GetValueOrDefault(channelId);
         __screenCursors[channelId] = (0, cursor.Y + 1);
         CaptureConsoleCursor(channelId);
@@ -1394,58 +1765,134 @@ public static class GeneratedRuntime
     public static void WriteToChannel(object? channel, string text)
     {
         var channelId = NormalizeChannelId(channel, 1);
+        if (FileOf(channelId) is { } file)
+        {
+            file.Write(text);
+            file.Column = BuiltInStatements.printColumnAfter(file.Column, text);
+            return;
+        }
+
         PositionConsoleCursor(channelId);
-        var writer = ResolveWriter(channel);
-        writer.Write(text);
-        writer.Flush();
+        Console.Out.Write(text);
+        Console.Out.Flush();
         var cursor = __screenCursors.GetValueOrDefault(channelId);
         __screenCursors[channelId] = (BuiltInStatements.printColumnAfter(cursor.X, text), cursor.Y);
         CaptureConsoleCursor(channelId);
     }
 
-    public static string? ReadLineFromChannel(object? channel)
+    public static string? ReadLineFromChannel(object? channel) =>
+        FileOf(NormalizeChannelId(channel, 0)) is { } file ? file.ReadLine() : Console.In.ReadLine();
+
+    private static bool IsConsoleDevice(string path)
     {
-        return ResolveReader(channel).ReadLine();
+        var device = path.Trim().ToUpperInvariant();
+        return new[] { "CON", "SCR" }.Any(name => device == name || device.StartsWith(name + "_", StringComparison.Ordinal));
+    }
+
+    private static void OpenChannel(string statement, int channelId, string path)
+    {
+        CloseChannel(channelId);
+        if (IsConsoleDevice(path))
+        {
+            __consoleChannels.Add(channelId);
+            return;
+        }
+
+        var fullPath = ResolvePath(path);
+        __files[channelId] = statement switch
+        {
+            "OPEN_IN" => QlFile.OpenForReading(fullPath),
+            "APPEND" => QlFile.OpenForAppending(fullPath),
+            // OPEN is for a file that exists, which keeps what it holds.
+            "OPEN" => QlFile.OpenForUpdate(fullPath),
+            _ => QlFile.Create(fullPath)
+        };
     }
 
     public static void CloseChannel(int channelId)
     {
         __screenCursors.Remove(channelId);
-        if (__channelReaders.TryGetValue(channelId, out var reader))
+        __consoleChannels.Remove(channelId);
+        if (__files.Remove(channelId, out var file) && !__files.ContainsValue(file))
         {
-            reader.Dispose();
-            __channelReaders.Remove(channelId);
-        }
-
-        if (__channelWriters.TryGetValue(channelId, out var writer))
-        {
-            writer.Dispose();
-            __channelWriters.Remove(channelId);
+            ((IDisposable)file).Dispose();
         }
     }
 
-    public static void CopyFilePath(object? sourceValue, object? targetValue)
+    // GET, BGET, PUT and BPUT: finds the file, and goes to the place in it that they start from.
+    public static QlFile StartFileTransfer(object? channel, object? position)
     {
-        var sourcePath = ResolvePath(sourceValue);
-        var targetPath = ResolvePath(targetValue);
-        File.Copy(sourcePath, targetPath, overwrite: true);
+        var file = RequireFile(ArgumentValue(channel));
+        if (ArgumentValue(position) is { } start)
+        {
+            file.Position = (long)AsDouble(start);
+        }
+
+        return file;
     }
 
-    public static Stream ResolveChannelStream(object? channel)
+    // As in Toolkit II, a float variable that gave the place to start from is given the place where the file is now, but
+    // not one that a FOR loop has used.
+    public static void ReturnFilePosition(QlFile file, object? position)
     {
-        var channelId = NormalizeChannelId(channel, 3);
-        if (__channelReaders.TryGetValue(channelId, out var reader))
+        if (position is Place { Cell: { Loop: null } cell } && (cell.Type == CellType.Float || (cell.Type == CellType.Any && cell.Value is not (int or string))))
         {
-            return reader.BaseStream;
+            cell.Value = (double)file.Position;
+        }
+    }
+
+    // GET reads a value of the type that the variable has.
+    public static object GetFromFile(QlFile file, object? currentValue) => currentValue switch
+    {
+        int => file.GetInteger(),
+        string => file.GetString(),
+        _ => file.GetFloat()
+    };
+
+    public static object GetByteFromFile(QlFile file, object? currentValue) =>
+        currentValue is string ? throw SuperBasicError.BadParameter() : file.ReadByte();
+
+    // GET #6,a$(1). Toolkit II changes a copy of the character, unless DIM made the string. If a$ turns out to be an
+    // array, a$(1) is an element.
+    public static void GetCharacterFromFile(QlFile file, Cell target, object? index, bool isByte)
+    {
+        var isElement = target.Value is ArrayPart;
+        _ = isElement ? GetArrayCell(target, index) : GetStringCharValue(target, index);
+        var text = isByte ? throw SuperBasicError.BadParameter() : file.GetString();
+        if (isElement || target.MaxLength is not null)
+        {
+            SetStringCharValue(target, index, text);
+        }
+    }
+
+    private static SBValue ToRuntimeValue(object? value) => value switch
+    {
+        int number => RuntimeValues.ofInt(number),
+        string text => RuntimeValues.ofString(text),
+        _ => RuntimeValues.ofFloat(AsDouble(value))
+    };
+
+    // The values have been worked out by now, and that may have moved in the file.
+    public static void PutToFile(object? channel, object? position, params object?[] values)
+    {
+        var file = StartFileTransfer(channel, position);
+        foreach (var value in values)
+        {
+            file.Put(ToRuntimeValue(ArgumentValue(value)));
         }
 
-        if (__channelWriters.TryGetValue(channelId, out var writer))
+        ReturnFilePosition(file, position);
+    }
+
+    public static void PutBytesToFile(object? channel, object? position, params object?[] values)
+    {
+        var file = StartFileTransfer(channel, position);
+        foreach (var value in values)
         {
-            writer.Flush();
-            return writer.BaseStream;
+            file.PutBytes(ToRuntimeValue(ArgumentValue(value)));
         }
 
-        throw new InvalidOperationException("Channel is not open.");
+        ReturnFilePosition(file, position);
     }
 
     public static List<(double X, double Y, double Radius, double? Ratio, double? Angle)> ParseCircleGroups(object?[] args)
@@ -1509,7 +1956,7 @@ public static class GeneratedRuntime
     public static List<(double? StartX, double? StartY, double EndX, double EndY, double Angle)> ParseArcGroups(object?[] args)
     {
         (double, double)? TrySplitRange(object? value) =>
-            value is ValueTuple<int, int> tuple ? (tuple.Item1, tuple.Item2) : null;
+            value is IndexRange range ? (range.Start ?? 0, range.Finish ?? 0) : null;
 
         List<(double? StartX, double? StartY, double EndX, double EndY, double Angle)> Loop(int index, double? pendingEndX)
         {
@@ -1570,21 +2017,15 @@ public static class GeneratedRuntime
         var logicalChannelId = NormalizeChannelId(channel, 1);
         var sourceChannelId = AsInt(sourceChannelValue);
 
+        var file = FileOf(sourceChannelId);
         CloseChannel(logicalChannelId);
-
-        if (__channelReaders.TryGetValue(sourceChannelId, out var reader))
+        if (file is null)
         {
-            __channelReaders[logicalChannelId] = reader;
+            __consoleChannels.Add(logicalChannelId);
         }
-
-        if (__channelWriters.TryGetValue(sourceChannelId, out var writer))
+        else
         {
-            __channelWriters[logicalChannelId] = writer;
-        }
-
-        if (!__channelReaders.ContainsKey(logicalChannelId) && !__channelWriters.ContainsKey(logicalChannelId))
-        {
-            throw new InvalidOperationException("SET_CHANNEL failed in generated C# backend.");
+            __files[logicalChannelId] = file;
         }
     }
 
@@ -1624,11 +2065,12 @@ public static class GeneratedRuntime
         return width switch
         {
             1 => ReadMemoryByte(address),
-            2 => ReadMemoryByte(address) | (ReadMemoryByte(address + 1) << 8),
-            4 => ReadMemoryByte(address)
-                 | (ReadMemoryByte(address + 1) << 8)
-                 | (ReadMemoryByte(address + 2) << 16)
-                 | (ReadMemoryByte(address + 3) << 24),
+            // The high byte comes first, as on the QL, and the word has a sign.
+            2 => (short)((ReadMemoryByte(address) << 8) | ReadMemoryByte(address + 1)),
+            4 => (ReadMemoryByte(address) << 24)
+                 | (ReadMemoryByte(address + 1) << 16)
+                 | (ReadMemoryByte(address + 2) << 8)
+                 | ReadMemoryByte(address + 3),
             _ => throw new InvalidOperationException($"Unsupported memory width {width}.")
         };
     }
@@ -1641,29 +2083,21 @@ public static class GeneratedRuntime
                 WriteMemoryByte(address, value);
                 break;
             case 2:
-                WriteMemoryByte(address, value);
-                WriteMemoryByte(address + 1, value >> 8);
+                WriteMemoryByte(address, value >> 8);
+                WriteMemoryByte(address + 1, value);
                 break;
             case 4:
-                WriteMemoryByte(address, value);
-                WriteMemoryByte(address + 1, value >> 8);
-                WriteMemoryByte(address + 2, value >> 16);
-                WriteMemoryByte(address + 3, value >> 24);
+                WriteMemoryByte(address, value >> 24);
+                WriteMemoryByte(address + 1, value >> 16);
+                WriteMemoryByte(address + 2, value >> 8);
+                WriteMemoryByte(address + 3, value);
                 break;
             default:
                 throw new InvalidOperationException($"Unsupported memory width {width}.");
         }
     }
 
-    public static bool IsEndOfFile(int channelId)
-    {
-        if (__channelReaders.TryGetValue(channelId, out var reader))
-        {
-            return reader.EndOfStream;
-        }
-
-        return true;
-    }
+    public static bool IsEndOfFile(int channelId) => FileOf(channelId)?.IsEndOfFile ?? false;
 
     public static ConsoleKeyInfo? TryReadConsoleKey()
     {
@@ -1675,6 +2109,10 @@ public static class GeneratedRuntime
                 if (next >= 0)
                 {
                     var ch = (char)Console.In.Read();
+                    if (ch == '\r' && Console.In.Peek() == '\n')
+                    {
+                        Console.In.Read();
+                    }
                     return new ConsoleKeyInfo(ch, 0, false, false, false);
                 }
             }
@@ -1705,12 +2143,40 @@ public static class GeneratedRuntime
             return null!;
         }
 
-        var keyChar = key.Value.KeyChar;
-        return new ManagedKeyInfo((int)keyChar, keyChar == '\0' ? string.Empty : keyChar.ToString());
+        var code = QlKeys.ofConsoleKey(key.Value);
+        return new ManagedKeyInfo(code, code == 0 ? string.Empty : ((char)code).ToString());
     }
 
     // Waits for a key or for so many of the QL's 50 frames a second. A negative number, or no
     // number, waits for a key as long as it takes.
+    // BEEP duration, pitch and up to six more numbers, which a PC's beep has no use for. BEEP alone stops the sound.
+    private static void Beep(object?[] args)
+    {
+        if (args.Length is 1 or > 8)
+        {
+            throw SuperBasicError.BadParameter();
+        }
+
+        __beepEnd = DateTime.MinValue;
+        if (args.Length == 0)
+        {
+            return;
+        }
+
+        var pitch = AsInteger(args[1]);
+        var end = DateTime.UtcNow.AddMilliseconds(BuiltInStatements.beepMilliseconds(AsInteger(args[0])));
+        __beepEnd = end;
+        // The program goes on while the sound does. A high pitch is a low note: 0 is about 1080 Hz.
+        var frequency = Math.Clamp((int)(11447 / (10.6 + (pitch & 255))), 37, 32767);
+        new System.Threading.Thread(() =>
+        {
+            while (__beepEnd == end && DateTime.UtcNow < end)
+            {
+                try { Console.Beep(frequency, (int)Math.Clamp((end - DateTime.UtcNow).TotalMilliseconds, 1, 250)); } catch { return; }
+            }
+        }) { IsBackground = true }.Start();
+    }
+
     private static void Pause(object?[] args)
     {
         if (args.Length > 1)
@@ -1731,10 +2197,11 @@ public static class GeneratedRuntime
 
     public static object? InvokeBuiltInFunction(string name, params object?[] args)
     {
+        ReadArguments(args);
         switch (name.ToUpperInvariant())
         {
-            case "DATE": return SecondsSinceQlEpoch();
-            case "EOF": return IsEndOfFile(AsInt(args.ElementAtOrDefault(0))) ? 1 : 0;
+            case "DATE": return (double)SecondsSinceQlEpoch();
+            case "EOF": return IsEndOfFile(AsInt(args.ElementAtOrDefault(0))) ? 1.0 : 0.0;
             case "ERLIN": return __lastErrorLine ?? 0;
             case "ERNUM": return __lastErrorNumber;
             case "ERR_NC":
@@ -1759,7 +2226,7 @@ public static class GeneratedRuntime
             case "ERR_RO":
             case "ERR_BL":
                 return string.Equals(__lastErrorName, name.ToUpperInvariant(), StringComparison.Ordinal) ? 1 : 0;
-            case "BEEPING": return __beeping ? 1 : 0;
+            case "BEEPING": return DateTime.UtcNow < __beepEnd ? 1.0 : 0.0;
             case "DIMN":
             {
                 if (args.ElementAtOrDefault(0) is not Cell arrayCell)
@@ -1769,14 +2236,29 @@ public static class GeneratedRuntime
 
                 // DIMN(array) is DIMN(array, 1).
                 var requestedDimension = args.Length > 1 ? AsInt(args[1]) : 1;
-                var dimensions = GetArrayDimensions(arrayCell);
-                return requestedDimension >= 1 && requestedDimension <= dimensions.Length
-                    ? dimensions[requestedDimension - 1]
-                    : 0;
+                return requestedDimension >= 1 ? GetDimensions(arrayCell).ElementAtOrDefault(requestedDimension - 1) : 0;
+            }
+            case "FPOS": return (double)RequireFile(args.ElementAtOrDefault(0)).Position;
+            case "INKEY":
+            case "INKEY$":
+            {
+                // INKEY$(#3) of a file is its next character.
+                if (args.ElementAtOrDefault(0) is ChannelNumber channel)
+                {
+                    if (FileOf(channel.Id) is { } file)
+                    {
+                        var key = file.IsEndOfFile ? 0 : file.ReadByte();
+                        return name.EndsWith('$') ? ((char)key).ToString() : key;
+                    }
+
+                    args = args[1..];
+                }
+
+                goto default;
             }
             case "PEEK": return PeekMemory(AsInt(args.ElementAtOrDefault(0)), 1);
             case "PEEK_W": return PeekMemory(AsInt(args.ElementAtOrDefault(0)), 2);
-            case "PEEK_L": return PeekMemory(AsInt(args.ElementAtOrDefault(0)), 4);
+            case "PEEK_L": return (double)PeekMemory(AsInt(args.ElementAtOrDefault(0)), 4);
             case "POINT":
             {
                 var channelId = args.Length >= 3 ? NormalizeChannelId(args.ElementAtOrDefault(0), 1) : 1;
@@ -1809,12 +2291,25 @@ public static class GeneratedRuntime
 
     public static void ExecuteBuiltInStatement(string name, object? channel, params object?[] args)
     {
+        channel = ArgumentValue(channel);
+        ReadArguments(args);
+        // A statement that works on a channel needs one that is open.
+        if (channel is not null && name.ToUpperInvariant() is not ("OPEN" or "OPEN_IN" or "OPEN_NEW" or "APPEND" or "CLOSE" or "SET_CHANNEL"))
+        {
+            FileOf(AsInt(channel));
+        }
+
         switch (name.ToUpperInvariant())
         {
+            // The prompts behind INPUT's last variable, which are only for a window.
+            case "INPUT" when FileOf(NormalizeChannelId(channel, 1)) is not null:
+                break;
+            case "INPUT":
             case "PRINT":
                 // A trailing ';', ',', '!' or 'TO n' ends the arguments with the continue marker and
                 // keeps the cursor on the line.
-                var printColumn = __screenCursors.GetValueOrDefault(NormalizeChannelId(channel, 1)).X;
+                var printChannel = NormalizeChannelId(channel, 1);
+                var printColumn = FileOf(printChannel)?.Column ?? __screenCursors.GetValueOrDefault(printChannel).X;
                 var printText = ManagedBuiltInBridge.FormatPrintLine(args, printColumn);
                 if (args.Length > 0 && args[^1] is string last && last == PrintContinueMarker)
                     WriteToChannel(channel, printText);
@@ -1824,11 +2319,14 @@ public static class GeneratedRuntime
             case "REFERENCE":
                 break;
             case "RETRY":
-                throw new RetryControlException(args.Length == 0 ? null : AsInt(args.ElementAtOrDefault(0)));
+                throw new RetryControlException(args.Length == 0 ? null : AsInteger(args.ElementAtOrDefault(0)));
             case "CONTINUE":
-                throw new ContinueControlException(args.Length == 0 ? null : AsInt(args.ElementAtOrDefault(0)));
+                throw new ContinueControlException(args.Length == 0 ? null : AsInteger(args.ElementAtOrDefault(0)));
             case "RANDOMISE":
-                __random = args.Length == 0 ? new Random() : new Random(AsInt(args.ElementAtOrDefault(0)));
+                var seed = Math.Floor(AsDouble(args.ElementAtOrDefault(0)));
+                __random = args.Length == 0 ? new QlRandom()
+                    : Math.Abs(seed) <= int.MaxValue ? new QlRandom((int)seed)
+                    : throw SuperBasicError.Overflow();
                 break;
             case "MODE":
                 __screenMode = AsInt(args.ElementAtOrDefault(0));
@@ -1882,9 +2380,7 @@ public static class GeneratedRuntime
                 }
                 break;
             case "BEEP":
-                __beeping = true;
-                try { Console.Beep(Math.Max(37, AsInt(args.ElementAtOrDefault(0))), Math.Max(0, AsInt(args.ElementAtOrDefault(1)))); } catch { }
-                __beeping = false;
+                Beep(args);
                 break;
             case "POKE":
                 PokeMemory(AsInt(args.ElementAtOrDefault(0)), AsInt(args.ElementAtOrDefault(1)), 1);
@@ -1899,59 +2395,30 @@ public static class GeneratedRuntime
             case "OPEN_IN":
             case "OPEN_NEW":
             case "APPEND":
-            {
-                var channelId = NormalizeChannelId(channel, 3);
-                ManagedBuiltInBridge.ExecuteGeneratedOpen(
-                    name,
-                    channelId,
-                    args,
-                    new Action<int>(CloseChannel),
-                    new Action<int, string>((id, path) => __channelReaders[id] = new StreamReader(File.Open(ResolvePath(path), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))),
-                    new Action<int, string>((id, path) => __channelWriters[id] = new StreamWriter(File.Open(ResolvePath(path), FileMode.Append, FileAccess.Write, FileShare.Read)) { AutoFlush = true }),
-                    new Action<int, string>((id, path) => __channelWriters[id] = new StreamWriter(File.Open(ResolvePath(path), FileMode.Create, FileAccess.Write, FileShare.Read)) { AutoFlush = true }));
+                OpenChannel(name.ToUpperInvariant(), NormalizeChannelId(channel, 3), AsString(args.ElementAtOrDefault(0)));
                 break;
-            }
             case "CLOSE":
-                ManagedBuiltInBridge.ExecuteGeneratedClose(NormalizeChannelId(channel, 3), new Action<int>(CloseChannel));
+                CloseChannel(NormalizeChannelId(channel, 3));
                 break;
             case "DELETE":
-                ManagedBuiltInBridge.ExecuteGeneratedDelete(args, new Action<string>(path => File.Delete(ResolvePath(path))));
+                ManagedBuiltInBridge.ExecuteGeneratedDelete(args, new Action<string>(path => QlFile.Delete(ResolvePath(path))));
                 break;
             case "COPY":
             case "COPY_N":
-                ManagedBuiltInBridge.ExecuteGeneratedCopy(args, new Action<string, string>((sourcePath, targetPath) => File.Copy(ResolvePath(sourcePath), ResolvePath(targetPath), overwrite: true)));
+                ManagedBuiltInBridge.ExecuteGeneratedCopy(args, new Action<string, string>((sourcePath, targetPath) => QlFile.Copy(ResolvePath(sourcePath), ResolvePath(targetPath))));
                 break;
             case "MOVE":
-                ManagedBuiltInBridge.ExecuteGeneratedRename(args, new Action<string, string>((sourcePath, targetPath) => File.Move(ResolvePath(sourcePath), ResolvePath(targetPath), overwrite: true)));
+                ManagedBuiltInBridge.ExecuteGeneratedRename(args, new Action<string, string>((sourcePath, targetPath) => QlFile.Move(ResolvePath(sourcePath), ResolvePath(targetPath))));
                 break;
             case "RENAME":
-                ManagedBuiltInBridge.ExecuteGeneratedRename(args, new Action<string, string>((sourcePath, targetPath) => File.Move(ResolvePath(sourcePath), ResolvePath(targetPath), overwrite: true)));
+                ManagedBuiltInBridge.ExecuteGeneratedRename(args, new Action<string, string>((sourcePath, targetPath) => QlFile.Move(ResolvePath(sourcePath), ResolvePath(targetPath))));
                 break;
             case "TRUNCATE":
-                ManagedBuiltInBridge.ExecuteGeneratedTruncate(new Action(() =>
-                {
-                    var stream = ResolveChannelStream(channel);
-                    stream.SetLength(stream.Position);
-                }));
+                RequireFile(channel).Truncate();
                 break;
             case "SET_POSITION":
-            {
-                ManagedBuiltInBridge.ExecuteGeneratedSetPosition(
-                    args,
-                    new Action<int>(position =>
-                    {
-                        var stream = ResolveChannelStream(channel);
-                        stream.Seek(position, SeekOrigin.Begin);
-                    }),
-                    new Action(() =>
-                    {
-                        if (__channelReaders.TryGetValue(NormalizeChannelId(channel, 3), out var reader))
-                        {
-                            reader.DiscardBufferedData();
-                        }
-                    }));
+                RequireFile(channel).Position = (long)AsDouble(args.ElementAtOrDefault(0));
                 break;
-            }
             case "SET_CHANNEL":
                 ManagedBuiltInBridge.ExecuteGeneratedSetChannel(args.ElementAtOrDefault(0) ?? channel ?? 1, new Action<object?>(source => SetChannelTarget(channel, source)));
                 break;
@@ -2323,32 +2790,48 @@ public static class GeneratedRuntime
         }
     }
 
-    public static void ExecuteInput(object? channel, object?[] prompts)
+    // Writes INPUT's prompts. Without a variable, INPUT waits for a line and forgets it.
+    public static void ExecuteInput(object? channel, object?[] prompts, bool hasVariables)
     {
+        channel = ArgumentValue(channel);
+        ReadArguments(prompts);
+        __inputChannel = channel;
+        // As on the QL, prompts are only for a window, not for a file that INPUT reads.
+        if (FileOf(NormalizeChannelId(channel, 1)) is not null)
+        {
+            return;
+        }
+
         if (prompts.Length > 0)
         {
             WriteToChannel(channel, ManagedBuiltInBridge.FormatPrintLine(prompts));
         }
 
-        var line = ReadLineFromChannel(channel) ?? string.Empty;
-        __inputBuffer = ManagedBuiltInBridge.SplitInputLine(line);
+        if (!hasVariables)
+        {
+            ReadLineFromChannel(channel);
+        }
     }
 
-    public static object? ReadInputValue(int index, string targetType)
+    // Each variable of an INPUT takes a line of its own. A parameter is what its argument is: text for
+    // a string variable.
+    public static object? ReadInputValue(string targetType, object? currentValue = null)
     {
-        var raw = index < __inputBuffer.Length ? __inputBuffer[index] : string.Empty;
-        return ManagedBuiltInBridge.ParseInputValue(targetType, raw);
+        var line = ReadLineFromChannel(__inputChannel) ?? throw SuperBasicError.EndOfFile();
+        return ManagedBuiltInBridge.ParseInputValue(targetType == "void" ? (currentValue is string ? "string" : "float") : targetType, line);
     }
 
     public static object? ReadDataValue(string targetType)
     {
         if (__dataPointer >= __data.Length)
         {
-            throw new InvalidOperationException("READ moved past the end of DATA.");
+            throw SuperBasicError.EndOfFile();
         }
 
         // READ assigns like any other assignment: a target with no declared type keeps the value as is.
-        return CoerceAssignmentValue(targetType, __data[__dataPointer++]);
+        // An item that is not a constant is worked out when it is read.
+        var item = __data[__dataPointer++];
+        return CoerceAssignmentValue(targetType, item is Func<object?> expression ? expression() : item);
     }
 
     public static void RestoreData() => __dataPointer = 0;
@@ -2361,11 +2844,7 @@ public static class GeneratedRuntime
             .Select(entry => (int?)entry.Value)
             .FirstOrDefault();
 
-        if (!restoreTarget.HasValue)
-        {
-            throw new InvalidOperationException($"RESTORE line {line} does not exist.");
-        }
-
-        __dataPointer = restoreTarget.Value;
+        // After the last DATA there is nothing for READ.
+        __dataPointer = restoreTarget ?? __data.Length;
     }
 }

@@ -176,30 +176,32 @@ let ``interpreter return without active gosub reports runtime error`` () =
     |> assertRuntimeError EscapedReturn
     |> ignore
 
-[<Test>]
-let ``interpreter goto missing target reports runtime error`` () =
+[<TestCase(true, 15, "20|30", TestName = "interpreter goto a missing line goes to the next one")>]
+[<TestCase(true, 999, "", TestName = "interpreter goto past the last line ends the program")>]
+[<TestCase(false, 25, "30", TestName = "interpreter gosub a missing line goes to the next one")>]
+[<TestCase(false, 999, "", TestName = "interpreter gosub past the last line ends the program")>]
+let ``interpreter jumps to missing lines`` (isGoto: bool) (target: int) (expected: string) =
+    let jump = if isGoto then GotoStmt(pos, num (string target)) else GosubStmt(pos, num (string target))
     let ast =
         Program(
             pos,
-            [ Line(pos, Some 10, [ GotoStmt(pos, num "999") ]) ])
+            [ Line(pos, Some 10, [ jump ])
+              Line(pos, Some 20, [ ProcedureCall(pos, "PRINT", [ str "\"20\"" ]) ])
+              Line(pos, Some 30, [ ProcedureCall(pos, "PRINT", [ str "\"30\"" ]); ProcedureCall(pos, "STOP", []) ]) ])
 
-    let hir = lowerProgram ast
+    Assert.That(String.concat "|" (runProgram ast), Is.EqualTo expected)
 
-    interpretProgramWithOptions defaultRuntimeOptions hir
-    |> assertRuntimeError MissingGotoTarget
-    |> ignore
-
-[<Test>]
-let ``interpreter gosub missing target reports runtime error`` () =
+[<TestCase(true)>]
+[<TestCase(false)>]
+let ``interpreter jump into a procedure reports runtime error`` (isGoto: bool) =
     let ast =
         Program(
             pos,
-            [ Line(pos, Some 10, [ GosubStmt(pos, num "999") ]) ])
+            [ Line(pos, Some 10, [ if isGoto then GotoStmt(pos, num "30") else GosubStmt(pos, num "30") ])
+              Line(pos, Some 20, [ ProcedureDef(pos, "P", [], [ Line(pos, Some 30, [ Remark(pos, "in P") ]) ], None, Some 40) ]) ])
 
-    let hir = lowerProgram ast
-
-    interpretProgramWithOptions defaultRuntimeOptions hir
-    |> assertRuntimeError MissingGosubTarget
+    interpretProgramWithOptions defaultRuntimeOptions (lowerProgram ast)
+    |> assertRuntimeError (if isGoto then MissingGotoTarget else MissingGosubTarget)
     |> ignore
 
 [<Test>]
@@ -220,31 +222,22 @@ let ``interpreter on goto selects target by one based index`` () =
 
     Assert.That(String.concat "|" output, Is.EqualTo("two"))
 
-[<Test>]
-let ``interpreter on goto selector zero falls through`` () =
+[<TestCase(true, "0")>]
+[<TestCase(true, "3")>]
+[<TestCase(false, "0")>]
+[<TestCase(false, "3")>]
+let ``interpreter on goto and on gosub report a selector outside their list`` (isGoto: bool) (selector: string) =
+    let targets = [ num "100"; num "200" ]
     let ast =
         Program(
             pos,
-            [ Line(pos, Some 10, [ OnGotoStmt(pos, num "0", [ num "100"; num "200" ]) ])
-              Line(pos, Some 20, [ ProcedureCall(pos, "PRINT", [ str "\"fallthrough\"" ]) ])
+            [ Line(pos, Some 10, [ if isGoto then OnGotoStmt(pos, num selector, targets) else OnGosubStmt(pos, num selector, targets) ])
               Line(pos, Some 100, [ ProcedureCall(pos, "PRINT", [ str "\"wrong\"" ]) ])
               Line(pos, Some 200, [ ProcedureCall(pos, "PRINT", [ str "\"wrong\"" ]) ]) ])
 
-    let output = runProgram ast
-
-    Assert.That(String.concat "|" output, Is.EqualTo("fallthrough|wrong|wrong"))
-
-[<Test>]
-let ``interpreter on goto selector out of range falls through`` () =
-    let ast =
-        Program(
-            pos,
-            [ Line(pos, Some 10, [ OnGotoStmt(pos, num "3", [ num "100"; num "200" ]) ])
-              Line(pos, Some 20, [ ProcedureCall(pos, "PRINT", [ str "\"fallthrough\"" ]) ]) ])
-
-    let output = runProgram ast
-
-    Assert.That(String.concat "|" output, Is.EqualTo("fallthrough"))
+    interpretProgramWithOptions defaultRuntimeOptions (lowerProgram ast)
+    |> assertRuntimeError OutOfRange
+    |> ignore
 
 [<Test>]
 let ``interpreter on gosub selects target and returns to caller flow`` () =
@@ -263,30 +256,6 @@ let ``interpreter on gosub selects target and returns to caller flow`` () =
     let output = runProgram ast
 
     Assert.That(String.concat "|" output, Is.EqualTo("two|after"))
-
-[<Test>]
-let ``interpreter on gosub selector zero falls through`` () =
-    let ast =
-        Program(
-            pos,
-            [ Line(pos, Some 10, [ OnGosubStmt(pos, num "0", [ num "100"; num "200" ]) ])
-              Line(pos, Some 20, [ ProcedureCall(pos, "PRINT", [ str "\"after\"" ]) ]) ])
-
-    let output = runProgram ast
-
-    Assert.That(String.concat "|" output, Is.EqualTo("after"))
-
-[<Test>]
-let ``interpreter on gosub selector out of range falls through`` () =
-    let ast =
-        Program(
-            pos,
-            [ Line(pos, Some 10, [ OnGosubStmt(pos, num "3", [ num "100"; num "200" ]) ])
-              Line(pos, Some 20, [ ProcedureCall(pos, "PRINT", [ str "\"after\"" ]) ]) ])
-
-    let output = runProgram ast
-
-    Assert.That(String.concat "|" output, Is.EqualTo("after"))
 
 [<Test>]
 let ``interpreter goto can jump out of for body`` () =
@@ -669,9 +638,14 @@ let ``RETRY and CONTINUE in a loop body go on with the loop`` () =
 
 // Turbo's RETRY finds no retry point (err.nf) where the interpreter has no running block to resume.
 [<Test>]
-let ``RETRY to a RETRY_HERE in a finished block is not found`` () =
+let ``RETRY resumes after a RETRY_HERE in a finished block`` () =
+    let output = runSource "10 WHEN ERRor\n20 RETRY\n30 END WHEN\n40 IF 1 THEN\n50 RETRY_HERE\n60 n=n+1\n70 END IF\n80 IF n<3:x%=1 DIV 0\n90 PRINT n\n"
+    Assert.That(String.concat "|" output, Is.EqualTo("3"))
+
+[<Test>]
+let ``RETRY to a RETRY_HERE in a finished routine is not found`` () =
     let path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"{System.Guid.NewGuid():N}.bas")
-    System.IO.File.WriteAllText(path, "10 WHEN ERRor\n20 RETRY\n30 END WHEN\n40 IF 1 THEN\n50 RETRY_HERE\n60 END IF\n70 x%=1 DIV 0\n")
+    System.IO.File.WriteAllText(path, "10 WHEN ERRor\n20 RETRY\n30 END WHEN\n40 mark\n50 x%=1 DIV 0\n60 DEFine PROCedure mark\n70 RETRY_HERE\n80 END DEFine\n")
     try
         match CompilerPipeline.loadRuntimeProgram CompilerPipeline.Relaxed false (Serilog.LoggerConfiguration().CreateLogger()) path with
         | Result.Ok loaded -> interpretProgram (lowerProgram loaded.Ast) |> assertRuntimeError RetryPointNotFound |> ignore

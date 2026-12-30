@@ -31,6 +31,9 @@ type ProcessingState = {
     RoutineSymbols: Map<string, ResolvedSymbolRef>
     ParameterSymbols: Map<string * string, ResolvedSymbolRef>
     ActiveLoops: string list
+    /// Whether the statement is in a WHEN ERRor clause, which runs where the error happens and so
+    /// finds the names of the routine that was running.
+    InClause: bool
     /// Bare array names passed straight to a routine, which SuperBASIC passes whole (by
     /// reference); they are exempt from the array-used-without-index check.
     WholeArrayArguments: Set<NodeId>

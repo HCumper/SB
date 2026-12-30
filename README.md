@@ -74,7 +74,7 @@ dotnet run --project .\SB\SB.fsproj -- <input> <output> <verbose> [backend] [run
 Arguments:
 
 - `<input>` is the source file, or a base name resolved through `.bas`, `.sb`, then `.ssb`.
-- `<output>` is used by generated backends; it is still accepted for `interpret` but does not define interpreter output.
+- `<output>` is used by generated backends, which refuse the name of the input file; it is still accepted for `interpret` but does not define interpreter output.
 - `<verbose>` is `true` or `false`.
 - `[backend]` is optional and overrides `AppSettings:Backend`.
 - `[runtimeHost]` is optional and overrides `AppSettings:RuntimeHost` for interpreter runs.
@@ -86,7 +86,7 @@ Backends:
 - `c` writes generated C and copies `sbruntime_c.h` and `sbruntime_c.c` beside it.
 - `dotnetexe`, `dotnet-exe`, or `exe` generates C# internally and publishes a single-file `.NET` executable.
 - `turboir`, `turbo-ir`, or `ir` writes a binary Turbo IR stream and a readable `<output>.lst` listing. Native regions can introduce records that require SB's code generator. Use `--no-native-regions` to export IR for the original Turbo code generator. Unsupported constructs produce errors, and reduced-fidelity constructs produce warnings. [Turbo native regions](SB/Optimization/TURBO-NATIVE-REGIONS.md)
-- `turbo`, `turboexe`, or `turbo-exe` runs SB's port of Turbo's code generator using the original `lib537` template library, with [two faults corrected](docs/turbo-dialect.md#corrections-to-turbos-library). It writes a QDOS executable with a 30-byte `]!QDOS File Header` that preserves the file type and dataspace. SB derives the task name from the printable ASCII characters in the output filename stem, up to 12 characters.
+- `turbo`, `turboexe`, or `turbo-exe` runs SB's port of Turbo's code generator using the original `lib537` template library, with [four faults corrected](docs/turbo-dialect.md#corrections-to-turbos-library). It writes a QDOS executable with a 30-byte `]!QDOS File Header` that preserves the file type and dataspace. SB derives the task name from the printable ASCII characters in the output filename stem, up to 12 characters.
 
 The interpreter and the `csharp`, `c` and `dotnetexe` backends work out arithmetic, comparisons, loops, arrays and strings as the QL ROM's SuperBASIC does. Compiled QDOS programs use Turbo's runtime, which differs in a few places: see [where compiled programs differ from SuperBASIC](docs/turbo-dialect.md#where-compiled-programs-differ-from-superbasic).
 
@@ -293,6 +293,8 @@ You can also run all solution tests with:
 ```powershell
 dotnet test .\SB.sln
 ```
+
+GitHub builds SB and runs all the tests for each push to `master` and each pull request, as `.github/workflows/tests.yml` says.
 
 ## Acknowledgements
 The hard work was done by ChatGPT Codex and Claude this year and Goodwin, Jackson and Dillon 40 years ago

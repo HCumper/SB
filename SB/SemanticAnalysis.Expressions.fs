@@ -64,10 +64,13 @@ let private operandTypeSetFromOperator op =
     | "INSTR" -> Some OnlyString
     | _ -> None
 
-let private resultTypeForOperator op finalOperandType =
+let private resultTypeForOperator op leftType rightType finalOperandType =
     match normalizeIdentifier op with
     | "&" -> SBType.String
-    | "/" -> SBType.Real
+    | "/" | "^" -> SBType.Real
+    // A parameter has its argument's type, and a function's type is not known until its RETurns are
+    // read. Either may be a fraction, so n+1 is an integer only when both operands are.
+    | "+" | "-" | "*" when finalOperandType = SBType.Integer && (leftType = SBType.Unknown || rightType = SBType.Unknown) -> SBType.Real
     | "DIV" | "MOD" | "AND" | "OR" | "XOR" | "&&" | "||" | "^^" -> SBType.Integer
     | "=" | "==" | "<>" | "<" | "<=" | ">" | ">=" -> SBType.Integer
     | "INSTR" -> SBType.Integer
@@ -227,6 +230,10 @@ let private tryParseInt (valueText: string) =
 let private formatReal (value: double) =
     value.ToString("G17", CultureInfo.InvariantCulture)
 
+/// A constant string as a number, by the ROM's rules: "12x" is 12.
+let private tryNumberInText parse (valueText: string) =
+    try Some(parse (stripQuotedString valueText)) with :? SBRuntime.SuperBasicError -> None
+
 let private tryCoerceValueText targetType valueText =
     match targetType with
     | SBType.String ->
@@ -236,13 +243,15 @@ let private tryCoerceValueText targetType valueText =
     | SBType.Real ->
         match tryParseFloat (stripQuotedString valueText) with
         | true, n -> Some(formatReal n)
-        | _ -> None
+        | _ -> tryNumberInText SBRuntime.RuntimeValues.parseNumber valueText |> Option.map formatReal
+    | SBType.Integer when stripQuotedString valueText <> valueText && not (fst (tryParseHexInt (stripQuotedString valueText))) ->
+        tryNumberInText SBRuntime.RuntimeValues.parseInteger valueText |> Option.map string
     | SBType.Integer ->
         match tryParseInt (stripQuotedString valueText) with
         | true, n -> Some(string n)
         | _ ->
             match tryParseFloat (stripQuotedString valueText) with
-            | true, n -> Some(string (int n))
+            | true, n -> Some(string (int (SBRuntime.RuntimeValues.roundToInteger n)))
             | _ -> None
     | _ -> Some valueText
 
@@ -407,8 +416,7 @@ let recordExpressionResult expr evaluatedType valueText (state: ProcessingState)
 
 let private updateSymbolValue valueText (symbol: Symbol) =
     // A stored ValueText here does not mean "language-level constant declaration".
-    // It means the symbol currently has a folded compile-time value that later
-    // expressions are allowed to reuse until another assignment invalidates it.
+    // It means the symbol has a compile-time value that expressions may use: a MANIFEST name's.
     match symbol with
     | VariableSym symbol -> VariableSym { symbol with ValueText = valueText }
     | ConstantSym symbol -> ConstantSym { symbol with ValueText = valueText }
@@ -418,9 +426,14 @@ let private updateSymbolValue valueText (symbol: Symbol) =
 let updateSymbolType inferredType (symbol: Symbol) =
     // A name's suffix settles its type: r% = 2.5 stores an integer, and r% stays one.
     let mergeTypes current inferred =
-        match suffixDeclaredType (Symbol.name symbol) with
-        | SBType.Unknown -> mergeTypes current inferred
-        | declared -> declared
+        match suffixDeclaredType (Symbol.name symbol), symbol, inferred with
+        // Assigning a number to a parameter does not settle its type, which is its argument's:
+        // after n=2, n=n/4 is .5.
+        | SBType.Unknown, ParameterSym _, (SBType.Integer | SBType.Real) -> current
+        // A function without a suffix returns a floating-point number, though one RETurn gives 1.
+        | SBType.Unknown, FunctionSym _, SBType.Integer -> mergeTypes current SBType.Real
+        | SBType.Unknown, _, _ -> mergeTypes current inferred
+        | declared, _, _ -> declared
     let mergedType = mergeTypes (Symbol.typ symbol) inferredType
     match symbol with
     | VariableSym symbol ->
@@ -851,7 +864,7 @@ let rec inferExprType (state: ProcessingState) expr =
                     appendDiagnostic SemanticDiagnosticCode.InvalidOperandTypes None (Some pos) $"Operator '{op}' does not support operand types {leftType} and {rightType} at {pos.EditorLineNo}:{pos.Column}" stateAfterRhs
                 else
                     validateConstantCoercion pos op coercedType lhs rhs stateAfterRhs
-            typed (resultTypeForOperator op coercedType) validatedState
+            typed (resultTypeForOperator op leftType rightType coercedType) validatedState
         | None -> typed SBType.Unknown stateAfterRhs
 
 let inferWritableTargetType (state: ProcessingState) expr =
@@ -883,17 +896,19 @@ let inferWritableTargetType (state: ProcessingState) expr =
         | None -> SBType.Unknown
     | _ -> SBType.Unknown
 
-let updateWritableTargetType expr inferredType valueText (state: ProcessingState) =
+/// Notes the type of a value stored in a variable. The value itself is not kept, even a constant one:
+/// by the time the variable is read, an INPUT, a READ, a loop or a call may have changed it.
+let updateWritableTargetType expr inferredType (state: ProcessingState) =
     match expr with
     | Identifier(_, _, name) ->
         match tryResolveSymbol state.CurrentScope name state.SymTab with
         | Some(_, symbol) when isWritableResolvedTarget false symbol ->
-            { state with SymTab = tryUpdateResolvedSymbolTypeAndValue inferredType valueText state.CurrentScope name state.SymTab }
+            { state with SymTab = tryUpdateResolvedSymbolTypeAndValue inferredType None state.CurrentScope name state.SymTab }
         | _ -> state
     | PostfixName(_, _, name, args) ->
         match tryResolveSymbol state.CurrentScope name state.SymTab with
         | Some(_, symbol) when isWritableResolvedTarget args.IsSome symbol ->
-            { state with SymTab = tryUpdateResolvedSymbolTypeAndValue inferredType valueText state.CurrentScope name state.SymTab }
+            { state with SymTab = tryUpdateResolvedSymbolTypeAndValue inferredType None state.CurrentScope name state.SymTab }
         | _ -> state
     | _ -> state
 

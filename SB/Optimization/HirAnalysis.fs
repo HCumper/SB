@@ -246,6 +246,9 @@ let rec private refine context scope expr truth state =
         | Unary(BitwiseNot,x,_,_) -> refine context scope x (not truth) state
         | ReadVar(s,_,_) when context.Integers.Contains s -> comparison s (if truth then NotEqual else Equal) 0L state
         | Literal(ConstInt n,_,_) when fits(int64 n) -> if (n<>0)=truth then Some state else None
+        // Integers that are almost equal are equal.
+        | Binary(AlmostEqual,(ReadVar(s,_,_) as variable),value,t,p) when context.Integers.Contains s ->
+            refine context scope (Binary(Equal,variable,value,t,p)) truth state
         | Binary(op,ReadVar(s,_,_),value,_,_) when context.Integers.Contains s ->
             match constant context value with
             | Some(ConstInt n) when fits(int64 n) -> comparison s (if truth then op else invert op) (int64 n) state
@@ -636,9 +639,9 @@ let private arithmetic = function Unary(Negate,_,_,_) | Binary((Add|Subtract|Mul
 /// Assignments and PRINTs ending in STOP: a branch that ends the program, so
 /// never returns to an enclosing loop. Its effects are still those of the body.
 let private terminalBranch (block:HirBlock) =
-    match block |> List.rev |> List.skipWhile(function LineNumber _ | Remark _ -> true | _ -> false) with
+    match block |> List.rev |> List.skipWhile(function LineNumber _ | SourceLine _ | Remark _ -> true | _ -> false) with
     | BuiltInCall(NamedBuiltIn name,None,_,_)::rest when name.Equals("STOP",StringComparison.OrdinalIgnoreCase) ->
-        rest |> List.forall(function Assign _ | BuiltInCall(Print,_,_,_) | LineNumber _ | Remark _ -> true | _ -> false)
+        rest |> List.forall(function Assign _ | BuiltInCall(Print,_,_,_) | LineNumber _ | SourceLine _ | Remark _ -> true | _ -> false)
     | _ -> false
 
 // Binding certificates are independent of scalar range proofs. Keep counters
@@ -664,7 +667,7 @@ let private nativeForCertificates (context:RangeContext) barriers (scopes:Map<Sc
             // that ends in STOP never returns to the loop; its statements still
             // count in the effects below.
             let rec leaf body=body |> List.forall(function
-                | Assign _ | LineNumber _ | Remark _ -> true
+                | Assign _ | LineNumber _ | SourceLine _ | Remark _ -> true
                 | Exit(exited,_) -> exited=loop
                 | If(_,yes,no,_) -> branch yes && branch(Option.defaultValue [] no)
                 | _ -> false)
@@ -723,7 +726,7 @@ let private memoryForCertificates (context:RangeContext) (barriers:string list) 
             let data=scopes[scope]
             let mutable calls=0
             let rec leaf body = body |> List.forall(function
-                | Assign _ | LineNumber _ | Remark _ -> true
+                | Assign _ | LineNumber _ | SourceLine _ | Remark _ -> true
                 | If(_,yes,no,_) -> leaf yes && leaf(Option.defaultValue [] no)
                 | ProcCall(symbol,None,args,_) ->
                     calls<-calls+1

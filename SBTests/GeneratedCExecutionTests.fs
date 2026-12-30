@@ -16,6 +16,9 @@ let private pos =
       EditorLineNo = 1
       Column = 0 }
 
+/// The position of another statement. Statements that follow each other and have the same one are parts of one.
+let private otherPos = { pos with Column = pos.Column + 1 }
+
 let private literalInt value = Literal(ConstInt value, HirType.Int, pos)
 let private literalFloat value = Literal(ConstFloat value, HirType.Float, pos)
 let private literalString value = Literal(ConstString value, HirType.String, pos)
@@ -162,6 +165,9 @@ void SB_Poke_L(int address, int value);
     let source =
         """
 #include "cport.h"
+#if defined(_WIN32)
+#include <share.h>
+#endif
 
 SBChannel sb_channo[256];
 
@@ -195,9 +201,12 @@ chanid_t fgetchid(FILE* fp)
 
 int _SB_Open(SBChannel* channel, char* path, char* mode)
 {
-    const char* actual_mode = mode;
-    if (mode && strcmp(mode, "n+") == 0) actual_mode = "w+";
-    channel->fp = fopen(path, actual_mode);
+#if defined(_WIN32)
+    /* As on the QL, a file that is open can be opened again only when both are for reading. */
+    channel->fp = _fsopen(path, mode, strpbrk(mode, "wa+") ? _SH_DENYRW : _SH_DENYWR);
+#else
+    channel->fp = fopen(path, mode);
+#endif
     return channel->fp ? 0 : -1;
 }
 
@@ -615,21 +624,21 @@ let ``generated c executable supports sequence for loops`` () =
 [<Test>]
 let ``generated c executable supports when error continue`` () =
     let errorFlagSymbol = SymbolId 0
-    let errNiSymbol = SymbolId 1
+    let errBpSymbol = SymbolId 1
 
     let program =
-        { SymbolNames = [ errorFlagSymbol, "FLAG"; errNiSymbol, "ERR_NI" ] |> Map.ofList
+        { SymbolNames = [ errorFlagSymbol, "FLAG"; errBpSymbol, "ERR_BP" ] |> Map.ofList
           Globals = [ storage errorFlagSymbol "FLAG" HirType.Int GlobalStorage ]
           Routines = []
           DataEntries = []
           RestorePoints = []
           Main =
             [ WhenError(0,
-                [ Assign(WriteVar(errorFlagSymbol, HirType.Int, pos), CallFunc(errNiSymbol, [], HirType.Int, pos), pos)
+                [ Assign(WriteVar(errorFlagSymbol, HirType.Int, pos), CallFunc(errBpSymbol, [], HirType.Int, pos), pos)
                   BuiltInCall(Print, None, [ ReadVar(errorFlagSymbol, HirType.Int, pos) ], pos)
                   BuiltInCall(NamedBuiltIn "CONTINUE", None, [], pos) ],
                 pos)
-              BuiltInCall(NamedBuiltIn "DELETE", None, [], pos)
+              BuiltInCall(NamedBuiltIn "DELETE", None, [], otherPos)
               BuiltInCall(Print, None, [ literalString "DONE" ], pos)
               BuiltInCall(NamedBuiltIn "STOP", None, [], pos) ] }
 
@@ -713,7 +722,7 @@ let ``generated c executable supports when error continue to line target`` () =
                 [ BuiltInCall(Print, None, [ literalString "ERR" ], pos)
                   BuiltInCall(NamedBuiltIn "CONTINUE", None, [ literalInt 40 ], pos) ],
                 pos)
-              BuiltInCall(NamedBuiltIn "DELETE", None, [ literalString "missing.file" ], pos)
+              BuiltInCall(NamedBuiltIn "COPY", None, [ literalString "missing.file"; literalString "copy.file" ], pos)
               LineNumber(30, pos)
               BuiltInCall(Print, None, [ literalString "BAD" ], pos)
               LineNumber(40, pos)
@@ -727,7 +736,7 @@ let ``generated c executable supports when error continue to line target`` () =
     Assert.That(stdout.Trim(), Is.EqualTo("ERR\nDONE".Replace("\n", Environment.NewLine).Replace("\r\n", "\n").Trim()))
 
 [<Test>]
-let ``generated c executable uses strict input coercion and preserves empty fields`` () =
+let ``generated c executable reads a line for each INPUT variable and the number it starts with`` () =
     let intSymbol = SymbolId 0
     let textSymbol = SymbolId 1
     let floatSymbol = SymbolId 2
@@ -755,10 +764,10 @@ let ``generated c executable uses strict input coercion and preserves empty fiel
               BuiltInCall(NamedBuiltIn "STOP", None, [], pos) ] }
 
     let exitCode, stdout, stderr =
-        generateHirCompileAndRun "input_coercion_runtime_program" program (Some "12x,  hello  , 3.5x,  \n")
+        generateHirCompileAndRun "input_coercion_runtime_program" program (Some "12x\n  hello  , 5\n3.5x\n 7.9\n")
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
-    Assert.That(stdout.Trim(), Is.EqualTo("0hello00"))
+    Assert.That(stdout.Trim(), Is.EqualTo("12  hello  , 53.57"))
 
 [<Test>]
 let ``generated c executable reaches completion after wired libcport graphics calls`` () =
@@ -804,7 +813,9 @@ let ``generated c executable reaches completion after wired libcport file and ch
               BuiltInCall(NamedBuiltIn "TRUNCATE", Some channel9, [], pos)
               BuiltInCall(NamedBuiltIn "SET_CHANNEL", Some channel10, [ literalInt 9 ], pos)
               BuiltInCall(Print, Some channel10, [ literalString "XYZ" ], pos)
+              // Both channels have the file open.
               BuiltInCall(NamedBuiltIn "CLOSE", Some channel10, [], pos)
+              BuiltInCall(NamedBuiltIn "CLOSE", Some channel9, [], pos)
               BuiltInCall(NamedBuiltIn "RENAME", None, [ literalString "ops.txt"; literalString "renamed.txt" ], pos)
               BuiltInCall(NamedBuiltIn "DELETE", None, [ literalString "renamed.txt" ], pos)
               BuiltInCall(Print, None, [ literalString "OK" ], pos)

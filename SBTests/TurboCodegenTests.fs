@@ -895,11 +895,16 @@ let ``the turbo backend writes the reference executable with a QDOS file header`
         Assert.That(reference.Status, Is.EqualTo(-1), reference.Screen)
         Assert.That(toHex written[..29], Is.EqualTo(toHex (qdosFileHeader reference.Dataspace)))
         // SB's compiler corrects Turbo's library. This program has no float FOR range, so the only
-        // change is the branch that checks an array element's subscripts, from BPL.S to BCC.S.
+        // changes are the branch that checks an array element's subscripts, from BPL.S to BCC.S, and
+        // the way that x+1 takes for a large x.
         let code = written[30..]
         Assert.That(code.Length, Is.EqualTo reference.Output.Length)
         let changes = Seq.zip reference.Output code |> Seq.filter (fun (original, corrected) -> original <> corrected) |> List.ofSeq
-        Assert.That(changes, Is.EqualTo<(byte * byte) list>([ 0x6Auy, 0x64uy ])))
+        let addOne =
+            Seq.zip (Convert.FromHexString "4269FFFC237C08014000FFF86072") (Convert.FromHexString "322192404261333C400033016068")
+            |> Seq.filter (fun (original, corrected) -> original <> corrected)
+            |> List.ofSeq
+        Assert.That(changes, Is.EquivalentTo((0x6Auy, 0x64uy) :: addOne)))
 
 [<Test>]
 let ``the QDOS file header matches the one on the reference code generator file`` () =

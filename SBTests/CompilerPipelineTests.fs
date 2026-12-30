@@ -49,6 +49,46 @@ let ``the interpreter keeps undefined names as errors with --extensions=*`` () =
         Console.SetError(previous)
         File.Delete path
 
+/// What a command line makes the compiler report, with its exit code. The program is ok.bas in a folder of its own.
+let private commandLineReport (program: string) (arguments: string -> string array) =
+    let folder = Directory.CreateTempSubdirectory("sb-cli-").FullName
+    let input = Path.Combine(folder, "ok.bas")
+    File.WriteAllText(input, program)
+    use errors = new StringWriter()
+    let previous = Console.Error
+    try
+        Console.SetError(errors)
+        let exitCode = Program.main (arguments input)
+        exitCode, errors.ToString().Trim()
+    finally
+        Console.SetError(previous)
+        Directory.Delete(folder, true)
+
+let private badCommandLines =
+    [ [| "x.c"; "maybe"; "c" |], "The third argument is true or false"
+      [| "x.c"; "false"; "cobol" |], "Unknown backend 'cobol'."
+      [| "x"; "false"; "interpret"; "consol" |], "Unknown runtime host 'consol'."
+      [| "x.cs"; "--nonsense" |], "Unknown option '--nonsense'."
+      [| "x"; "false"; "c"; "console"; "extra" |], "Too many arguments: 'extra' is the sixth."
+      [| "x.c"; "--extensions=no-such-file.txt" |], "there is no file 'no-such-file.txt'."
+      [| "x.c"; "--extensions=MORE,UP.PER$" |], "--extensions needs names of keywords"
+      [| "x.ir"; "--dump-hir=" |], "--dump-hir needs a nonempty output prefix."
+      [| Path.Combine(Path.GetTempPath(), "sb-no-such-folder", "x.c"); "false"; "c" |], "for the output does not exist." ]
+    |> List.map (fun (arguments, message) -> TestCaseData(arguments, message).SetArgDisplayNames(String.concat " " arguments[.. 0] + " " + message))
+
+[<TestCaseSource("badCommandLines")>]
+let ``a command line that makes no sense is explained`` (arguments: string array, message: string) =
+    let exitCode, report = commandLineReport "10 PRINT 1\n" (fun input -> Array.append [| input |] arguments)
+    Assert.That(exitCode, Is.EqualTo 1)
+    Assert.That(report, Does.Contain message)
+    Assert.That(report, Does.Not.Contain "Exception")
+
+[<Test>]
+let ``a program that does not parse is reported as an error`` () =
+    let exitCode, report = commandLineReport "10 PRINT(\n" (fun input -> [| input; "x"; "false"; "interpret"; "console" |])
+    Assert.That(exitCode, Is.EqualTo 1)
+    Assert.That(report, Does.Contain "Parsing failed with error: line 10")
+
 [<Test>]
 let ``audited native regions default on and have independent CLI switches`` () =
     Assert.That((getSettings [| "input.sb"; "output.ir" |]).TurboNativeRegions, Is.True)
@@ -176,3 +216,29 @@ let ``CLI information commands write to stdout and succeed`` (option: string, ex
             Assert.That(output.ToString().Trim(), Does.Match(@"^SB \d+\.\d+\.\d+"))
     finally
         Console.SetOut(previous)
+
+[<TestCase("csharp", "false")>]
+[<TestCase("c", "false")>]
+[<TestCase("turboir", "false")>]
+[<TestCase("turbo", "false")>]
+[<TestCase("dotnetexe", "false")>]
+[<TestCase("interpret", "true")>]
+[<NonParallelizable>]
+let ``the program is not replaced by the output`` (backend: string, verbose: string) =
+    let source = "10 PRINT 1\n"
+    let folder = Directory.CreateTempSubdirectory "sb-output-"
+    let path = Path.Combine(folder.FullName, "program.bas")
+    File.WriteAllText(path, source)
+    use errors = new StringWriter()
+    let previous = Console.Error
+    try
+        Console.SetError(errors)
+        // The same file by another way of writing its name.
+        let output = Path.Combine(folder.FullName, ".", (if OperatingSystem.IsWindows() then "PROGRAM.BAS" else "program.bas"))
+        Assert.That(Program.main [| path; output; verbose; backend |], Is.EqualTo 1)
+        Assert.That(errors.ToString(), Does.Contain "is the program itself")
+        Assert.That(File.ReadAllText path, Is.EqualTo source)
+        Assert.That(folder.GetFiles().Length, Is.EqualTo 1)
+    finally
+        Console.SetError(previous)
+        folder.Delete true

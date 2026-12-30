@@ -404,7 +404,7 @@ let rec statement context scope stmt =
     match stmt with
     | Assign(t,_,_) -> combine evaluated {targetWrite context scope t with MayThrow=true}
     | ProcCall(s,ch,args,_) -> combine (channelExpressions ch |> List.map (expression context scope) |> combineAll) (call context scope s args)
-    | BuiltInCall(Reference,_,_,_) | Remark _ | LineNumber _ -> evaluated
+    | BuiltInCall(Reference,_,_,_) | Remark _ | LineNumber _ | SourceLine _ -> evaluated
     | BuiltInCall(Print,_,_,_) -> combine evaluated {empty with InputOutput=true;MayThrow=true;Allocates=true}
     | BuiltInCall(NamedBuiltIn name,_,_,_) when name.Equals("STOP",StringComparison.OrdinalIgnoreCase) || name.Equals("QUIT",StringComparison.OrdinalIgnoreCase) ->
         combine evaluated {empty with MayThrow=true;ControlBarrier=true}

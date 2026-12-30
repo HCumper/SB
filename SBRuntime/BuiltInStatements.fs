@@ -51,13 +51,12 @@ module BuiltInStatements =
                 column <- 0
                 loop rest
             | Text sentinel :: rest when sentinel = printPlingSentinel ->
-                // '!': one space between items, none at the start of the line.
-                if column > 0 && (builder.Length = 0 || builder[builder.Length - 1] <> ' ') then appendSpaces 1
+                // '!': a space between items, none at the start of the line.
+                if column > 0 then appendSpaces 1
                 loop rest
             | Text sentinel :: target :: rest when sentinel = printToSentinel ->
-                // 'TO n': pad to column n (0-based).
-                let targetColumn = RuntimeValues.toInt target
-                if targetColumn > column then appendSpaces (targetColumn - column)
+                // 'TO n': spaces to column n (0-based), but always one.
+                appendSpaces (max 1 (RuntimeValues.toInt target - column))
                 loop rest
             | value :: rest ->
                 appendText (RuntimeValues.formatOutputValue value)
@@ -68,22 +67,16 @@ module BuiltInStatements =
 
     let formatPrintLine values = formatPrintLineAt 0 values
 
-    let splitInputLine (line: string option) =
-        match line with
-        | Some text ->
-            text.Split([| ',' |], StringSplitOptions.None)
-            |> Array.toList
-            |> List.map (fun segment -> segment.Trim())
-        | None -> []
+    /// How long BEEP's sound goes on, in milliseconds. BEEP counts 72 millionths of a second in 16 bits, and 0 is until
+    /// the next BEEP.
+    let beepMilliseconds duration =
+        match duration &&& 0xFFFF with
+        | 0 -> Int32.MaxValue
+        | units -> max 1 (units * 72 / 1000)
 
+    /// The value of a line read by INPUT, which takes a line for each variable.
     let parseInputValue expectedType raw =
         match expectedType with
         | InputString -> Text raw
-        | InputFloat ->
-            match Double.TryParse(raw, NumberStyles.Float ||| NumberStyles.AllowThousands, CultureInfo.InvariantCulture) with
-            | true, number -> RuntimeValues.ofFloat number
-            | false, _ -> RuntimeValues.ofFloat 0.0
-        | InputInt ->
-            match Int32.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture) with
-            | true, number -> RuntimeValues.ofInt number
-            | false, _ -> RuntimeValues.ofInt 0
+        | InputFloat -> RuntimeValues.ofFloat (RuntimeValues.parseNumber raw)
+        | InputInt -> RuntimeValues.ofInt (RuntimeValues.parseShortInteger raw)

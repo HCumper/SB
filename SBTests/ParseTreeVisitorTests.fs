@@ -23,6 +23,25 @@ let ``convertTreeToAst handles nested expressions correctly`` () =
     | BinaryExpr(_, _, "+", Identifier _, NumberLiteral _) -> Assert.Pass()
     | other -> Assert.Fail($"Unexpected AST: %A{other}")
 
+[<TestCase("div", "DIV")>]
+[<TestCase("mOd", "MOD")>]
+[<TestCase("and", "AND")>]
+[<TestCase("oR", "OR")>]
+[<TestCase("xOr", "XOR")>]
+let ``word operators are preserved regardless of case`` (spelling: string) (expected: string) =
+    let ast = parseInput $"7 {spelling} 2" |> convertTreeToExpr
+    match ast with
+    | [ BinaryExpr(_, _, operator, NumberLiteral(_, _, "7"), NumberLiteral(_, _, "2")) ] ->
+        Assert.That(operator, Is.EqualTo expected)
+    | other -> Assert.Fail($"Unexpected AST: %A{other}")
+
+[<Test>]
+let ``operators in a mixed-case chain retain their operands`` () =
+    let ast = parseInput "20 dIv 3 MOD 4" |> convertTreeToExpr
+    match ast with
+    | [ BinaryExpr(_, _, "MOD", BinaryExpr(_, _, "DIV", NumberLiteral(_, _, "20"), NumberLiteral(_, _, "3")), NumberLiteral(_, _, "4")) ] -> ()
+    | other -> Assert.Fail($"Unexpected AST: %A{other}")
+
 [<Test>]
 let ``convertAssignmentToAst handles equality expressions correctly`` () =
     let testTree = parseInput "y=x+3"
@@ -112,3 +131,30 @@ let ``a backslash argument that is a string variable is not a file name`` () =
     match channel "p \\f$,1", channel "p \\ram1_x,1" with
     | (Identifier(_, _, "f$") | PostfixName(_, _, "f$", None)), StringLiteral(_, _, text) -> Assert.That(text, Is.EqualTo "\"ram1_x\"")
     | other -> Assert.Fail $"Unexpected channels: {other}"
+
+[<TestCase("remark_1")>]
+[<TestCase("remarkLoop")>]
+[<TestCase("REMARKS")>]
+[<TestCase("remark2%")>]
+[<TestCase("remarked$")>]
+[<TestCase("remaining")>]
+[<TestCase("rem_1")>]
+let ``a name that begins with REMark is an ordinary name`` (name: string) =
+    match firstStatement $"10 {name}=5\n" with
+    | Assignment(_, (Identifier(_, _, actual) | PostfixName(_, _, actual, None)), NumberLiteral(_, _, "5")) ->
+        Assert.That(actual, Is.EqualTo name)
+    | other -> Assert.Fail $"Unexpected statement: {other}"
+
+// The QL's own SuperBASIC lists each of these as a REMark.
+[<TestCase("REMark")>]
+[<TestCase("REMark x=5")>]
+[<TestCase("remark=5")>]
+[<TestCase("remark$=5")>]
+[<TestCase("REMARK***")>]
+[<TestCase("REMark:x=5")>]
+[<TestCase("REM")>]
+[<TestCase("rem x=5")>]
+let ``REMark takes the rest of the line`` (statement: string) =
+    match firstStatement $"10 {statement}\n" with
+    | Remark(_, text) -> Assert.That(text, Is.EqualTo statement)
+    | other -> Assert.Fail $"Unexpected statement: {other}"

@@ -24,6 +24,9 @@ let pos =
       EditorLineNo = 1
       Column = 0 }
 
+/// A second statement in a line. Statements with one position are taken for parts of one.
+let otherPos = { pos with Column = pos.Column + 1 }
+
 let num value = mkNumberLiteral pos value
 let str value = mkStringLiteral pos value
 let id name = mkIdentifier pos name

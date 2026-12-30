@@ -57,6 +57,7 @@ let private analyzeAst ast =
           RoutineSymbols = Map.empty
           ParameterSymbols = Map.empty
           ActiveLoops = []
+          InClause = false
           WholeArrayArguments = Set.empty }
 
     let seededState = prePopulateSymbolTable initialState
@@ -350,7 +351,7 @@ let ``project planner fixture semantic analysis resolves mixed-case globals and 
 
 [<Test>]
 [<Category("ProgramFixture")>]
-let ``q3 fixture semantic output keeps folded shortlist value and structured call diagnostics clean`` () =
+let ``q3 fixture semantic output types shortlist and keeps structured call diagnostics clean`` () =
     let ast = parseAstFromFile "q3.SB"
     let analyzed = analyzeAstFull ast
 
@@ -358,7 +359,8 @@ let ``q3 fixture semantic output keeps folded shortlist value and structured cal
     | VariableSym sym ->
         // A name with no suffix is floating point.
         Assert.That(sym.Common.EvaluatedType, Is.EqualTo(SBType.Real))
-        Assert.That(sym.ValueText, Is.EqualTo(Some "9"))
+        // An assigned value is not kept: the variable may have another when the program gets there.
+        Assert.That(sym.ValueText.IsNone, Is.True)
     | other -> Assert.Fail($"Expected variable symbol for shortlist, got %A{other}")
 
     let quicksortCall =
@@ -393,7 +395,7 @@ let ``golfer fixture semantic output records string inkey result and select diag
 
 [<Test>]
 [<Category("ProgramFixture")>]
-let ``project planner fixture semantic output keeps folded field width values`` () =
+let ``project planner fixture semantic output types field widths`` () =
     let ast = parseAstFromFile "Project Planner.sb"
     let analyzed = analyzeAstFull ast
 
@@ -401,7 +403,8 @@ let ``project planner fixture semantic output keeps folded field width values`` 
     | VariableSym sym ->
         // A name with no suffix is floating point.
         Assert.That(sym.Common.EvaluatedType, Is.EqualTo(SBType.Real))
-        Assert.That(sym.ValueText, Is.EqualTo(Some "3"))
+        // An assigned value is not kept: the variable may have another when the program gets there.
+        Assert.That(sym.ValueText.IsNone, Is.True)
     | other -> Assert.Fail($"Expected variable symbol for fieldWidth3, got %A{other}")
 
     let unresolvedFieldWidthDiagnostic =
@@ -421,7 +424,8 @@ let ``ssb272 fixture semantic output preserves implicit integer defaults and get
     match analyzed.SymTab[globalScope].Symbols[normalizeIdentifier "d_labels"] with
     | VariableSym sym ->
         Assert.That(sym.Common.EvaluatedType, Is.EqualTo(SBType.Integer))
-        Assert.That(sym.ValueText, Is.EqualTo(Some "30"))
+        // An assigned value is not kept: the variable may have another when the program gets there.
+        Assert.That(sym.ValueText.IsNone, Is.True)
     | other -> Assert.Fail($"Expected variable symbol for d_labels, got %A{other}")
 
     match analyzed.SymTab[globalScope].Symbols[normalizeIdentifier "d_in$"] with

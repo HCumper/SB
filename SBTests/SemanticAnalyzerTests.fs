@@ -41,6 +41,7 @@ let private analyzeProgram (input: string) =
           RoutineSymbols = Map.empty
           ParameterSymbols = Map.empty
           ActiveLoops = []
+          InClause = false
           WholeArrayArguments = Set.empty }
 
     let seededState = prePopulateSymbolTable initialState
@@ -501,7 +502,7 @@ let ``assignment infers symbol types from expression results`` () =
     Assert.That(concatResult.IsSome, Is.True)
 
 [<Test>]
-let ``single assignment to foldable expression records constant valued symbol`` () =
+let ``an assigned constant is not kept as the variable's value`` () =
     let analyzed =
         analyzeProgram "10 base = 1 + 2\n20 total = base + 4\n"
 
@@ -510,18 +511,15 @@ let ``single assignment to foldable expression records constant valued symbol`` 
     match analyzed.SymTab[globalScope].Symbols[normalizeIdentifier "base"] with
     | VariableSym sym ->
         Assert.That(sym.Common.EvaluatedType, Is.EqualTo(SBType.Real))
-        Assert.That(sym.ValueText, Is.EqualTo(Some "3"))
+        Assert.That(sym.ValueText, Is.EqualTo(None))
     | other -> Assert.Fail($"Expected variable symbol for base, got %A{other}")
 
-    let foldedUse =
-        analyzed.ExpressionFacts
-        |> List.tryFind (fun fact ->
-            fact.Kind = ExpressionResult
-            && fact.Name = "+"
-            && fact.Position.EditorLineNo = 2
-            && fact.ValueText = Some "7")
-
-    Assert.That(foldedUse.IsSome, Is.True)
+[<TestCase("10 a$=\"abc\"\n20 READ a$\n30 PRINT a$+1\n40 DATA \"5\"\n")>]
+[<TestCase("10 a$=\"\"\n20 INPUT a$\n30 PRINT 2*a$\n")>]
+[<TestCase("10 a$=\"x\"\n20 fill\n30 PRINT SQRT(a$)\n40 DEFine PROCedure fill\n50 a$=\"16\"\n60 END DEFine\n")>]
+[<TestCase("10 PRINT \"7.5x\"+1\n")>]
+let ``text that may be a number when the program runs is accepted`` source =
+    Assert.That((analyzeProgram source).Errors, Is.Empty)
 
 [<Test>]
 let ``reassignment clears constant valued symbol state`` () =
@@ -731,6 +729,27 @@ let ``whole arrays can be passed to routines and indexed through a formal`` () =
 
     Assert.That(analyzed.Errors, Is.Empty)
 
+[<TestCase("k(pick(m,1))=1")>]
+[<TestCase("k(pick(m,pick(m,2))+1)=1")>]
+[<TestCase("n$(pick(m,1))=\"x\"")>]
+[<TestCase("n$(1,pick(m,1) TO 3)=\"x\"")>]
+[<TestCase("READ k(pick(m,1))")>]
+[<TestCase("INPUT k(pick(m,1))")>]
+let ``a whole array can be passed inside the index of a target`` (statement: string) =
+    let analyzed =
+        analyzeProgram $"10 DIM k(3),m(3),n$(3,5)\n20 {statement}\n30 DATA 1\n40 DEFine FuNction pick(q,i)\n50 RETurn q(i)\n60 END DEFine\n"
+
+    Assert.That(analyzed.Errors, Is.Empty)
+
+[<TestCase("k(m)=1")>]
+[<TestCase("k(m+1)=1")>]
+[<TestCase("k(k(m))=1")>]
+[<TestCase("READ k(m)")>]
+let ``an array is still no index by itself`` (statement: string) =
+    let analyzed = analyzeProgram $"10 DIM k(3),m(3)\n20 {statement}\n30 DATA 1\n"
+
+    Assert.That(analyzed.Errors, Has.Some.Contains("Array 'm' used without index"))
+
 [<Test>]
 let ``an omitted argument between separators still counts towards the arity`` () =
     let analyzed =
@@ -840,6 +859,19 @@ let ``next outside active loop is rejected`` () =
         analyzeProgram "10 NEXT i\n"
 
     Assert.That(analyzed.Errors, Has.Some.Contains("Loop control target 'i' is not active"))
+
+// As on the QL, the loop has ended with its line, and NEXT finds it finished.
+[<Test>]
+let ``next after a for loop on one line only gives a warning`` () =
+    let analyzed = analyzeProgram "10 FOR i=1 TO 3:PRINT i\n20 IF i=3 THEN NEXT i\n30 PRINT 1\n40 NEXT i\n"
+
+    Assert.That(analyzed.Errors, Is.Empty)
+    Assert.That(warnings analyzed |> List.filter _.StartsWith("NEXT i does nothing"), Has.Length.EqualTo 2)
+
+[<TestCase("10 FOR i=1 TO 3:PRINT i\n20 p\n30 DEFine PROCedure p\n40 NEXT i\n50 END DEFine\n")>]
+[<TestCase("10 REPeat i:n=n+1:IF n=3 THEN EXIT i\n20 NEXT i\n")>]
+let ``next after another loop is rejected`` source =
+    Assert.That((analyzeProgram source).Errors, Has.Some.Contains("Loop control target 'i' is not active"))
 
 [<Test>]
 let ``next matching active for loop is accepted`` () =

@@ -17,6 +17,9 @@ let private pos =
       EditorLineNo = 1
       Column = 0 }
 
+/// The position of another statement. Statements that follow each other and have the same one are parts of one.
+let private otherPos = { pos with Column = pos.Column + 1 }
+
 let private literalInt value = Literal(ConstInt value, HirType.Int, pos)
 let private literalString value = Literal(ConstString value, HirType.String, pos)
 
@@ -326,13 +329,15 @@ let ``generated csharp executable aligns numbered jumps into nested structured s
     Assert.That(stdout.Trim(), Is.EqualTo("NESTED"))
 
 [<Test>]
-let ``generated csharp executable exits current scope when a numbered jump falls off the end of a for body`` () =
+let ``generated csharp executable reports the end of a FOR loop that was never started`` () =
     let exitCode, stdout, stderr =
         generateCompileAndRun
             "10 COUNT=0\n15 GOTO 30\n20 FOR I=1 TO 1\n30 COUNT=COUNT+1\n40 END FOR I\n50 PRINT \"WRONG\"\n"
             None
 
-    Assert.That(exitCode, Is.EqualTo(0), stderr)
+    // The QL stops with "not found" as well.
+    Assert.That(exitCode, Is.Not.EqualTo(0))
+    Assert.That(stderr, Does.Contain "Not found")
     Assert.That(stdout.Trim(), Is.EqualTo(String.Empty))
 
 [<Test>]
@@ -620,7 +625,7 @@ let ``generated csharp executable tracks statement side graphics state`` () =
 let ``generated csharp executable accepts shared bridged screen statements`` () =
     let exitCode, stdout, stderr =
         generateCompileAndRun
-            "10 WINDOW 512,256,0,0\n20 AT 0,0\n30 INK 7\n40 PAPER 4\n50 PAPER#5,2\n60 CLS\n70 PRINT \"OK\"\n80 STOP\n"
+            "10 WINDOW 512,256,0,0\n20 AT 0,0\n30 INK 7\n40 PAPER 4\n50 OPEN #5,scr_200x100a0x0:PAPER#5,2:CLOSE #5\n60 CLS\n70 PRINT \"OK\"\n80 STOP\n"
             None
 
     Assert.That(exitCode, Is.EqualTo(0), stderr)
@@ -747,7 +752,7 @@ let ``generated csharp executable supports when error continue`` () =
                   BuiltInCall(Print, None, [ ReadVar(errorFlagSymbol, HirType.Int, pos) ], pos)
                   BuiltInCall(NamedBuiltIn "CONTINUE", None, [], pos) ],
                 pos)
-              BuiltInCall(NamedBuiltIn "POKE_W", None, [ literalInt -1; literalInt 1 ], pos)
+              BuiltInCall(NamedBuiltIn "POKE_W", None, [ literalInt -1; literalInt 1 ], otherPos)
               BuiltInCall(Print, None, [ literalString "DONE" ], pos)
               BuiltInCall(NamedBuiltIn "STOP", None, [], pos) ] }
 
@@ -771,12 +776,12 @@ let ``generated csharp executable continues a loop after an error in the last st
     Assert.That(exitCode, Is.EqualTo(0), stderr)
     Assert.That(stdout.Trim(), Is.EqualTo("1\n2\n3\nDONE"), shape)
 
-// The interpreter evaluates every bound once, before the first iteration: start, end and step for a
-// FOR loop, and prefix values, start, end, suffix values and step for a FOR sequence.
+// As on the QL, each value of the list is worked out once, when the loop comes to it: for a range the start,
+// the end and the step.
 [<TestCase("single-line FOR", "10 FOR i = f(1) TO f(2) STEP f(3) : PRINT \"BODY\"\n", "1\n2\n3\nBODY")>]
 [<TestCase("numbered FOR", "10 FOR i = f(1) TO f(2) STEP f(3)\n20 PRINT \"BODY\"\n30 END FOR i\n", "1\n2\n3\nBODY")>]
-[<TestCase("single-line FOR sequence", "10 FOR i = f(1), f(2) TO f(3) STEP f(4), f(5) : PRINT \"BODY\"\n", "1\n2\n3\n4\n5\nBODY\nBODY\nBODY")>]
-[<TestCase("numbered FOR sequence", "10 FOR i = f(1), f(2) TO f(3) STEP f(4), f(5)\n20 PRINT \"BODY\"\n30 END FOR i\n", "1\n2\n3\n4\n5\nBODY\nBODY\nBODY")>]
+[<TestCase("single-line FOR sequence", "10 FOR i = f(1), f(2) TO f(3) STEP f(4), f(5) : PRINT \"BODY\"\n", "1\nBODY\n2\n3\n4\nBODY\n5\nBODY")>]
+[<TestCase("numbered FOR sequence", "10 FOR i = f(1), f(2) TO f(3) STEP f(4), f(5)\n20 PRINT \"BODY\"\n30 END FOR i\n", "1\nBODY\n2\n3\n4\nBODY\n5\nBODY")>]
 let ``generated csharp executable evaluates for bounds in the same order as the interpreter`` (shape: string) (loop: string) (expected: string) =
     let exitCode, stdout, stderr =
         generateCompileAndRun
@@ -789,10 +794,10 @@ let ``generated csharp executable evaluates for bounds in the same order as the 
 // Each expectation is the interpreter's output for the same program.
 [<TestCase("restart_next_outer",
             "10 FOR i = 1 TO 2\n20 FOR j = 1 TO 3\n30 IF j = 2 THEN NEXT i\n40 PRINT i & \",\" & j\n50 END FOR j\n60 END FOR i\n70 PRINT \"DONE\"\n",
-            "1,1\n2,1\nDONE")>]
+            "1,1\n2,1\n2,2\n2,3\nDONE")>]
 [<TestCase("restart_next_outer_seq",
             "10 FOR i = 1 TO 2\n20 FOR j = 1, 2 TO 3\n30 IF j = 2 THEN NEXT i\n40 PRINT i & \",\" & j\n50 END FOR j\n60 END FOR i\n70 PRINT \"DONE\"\n",
-            "1,1\n2,1\nDONE")>]
+            "1,1\n2,1\n2,2\n2,3\nDONE")>]
 [<TestCase("restart_goto",
             "10 n = 0\n20 FOR i = 1 TO 3\n30 IF i = 2 AND n = 0 THEN n = 1 : GO TO 20\n40 PRINT i\n50 END FOR i\n",
             "1\n1\n2\n3")>]
@@ -847,7 +852,7 @@ let ``generated csharp executable continues a single-line repeat loop after an e
                 [ Assign(WriteVar(countSymbol, HirType.Int, pos), Binary(Add, count, literalInt 1, HirType.Int, pos), pos)
                   BuiltInCall(Print, None, [ count ], pos)
                   If(Binary(Equal, count, literalInt 3, HirType.Int, pos), [ Exit(LoopId 0, pos) ], None, pos)
-                  BuiltInCall(NamedBuiltIn "POKE_W", None, [ literalInt -1; literalInt 1 ], pos) ],
+                  BuiltInCall(NamedBuiltIn "POKE_W", None, [ literalInt -1; literalInt 1 ], otherPos) ],
                 pos)
               BuiltInCall(Print, None, [ literalString "DONE" ], pos)
               BuiltInCall(NamedBuiltIn "STOP", None, [], pos) ] }
@@ -878,7 +883,7 @@ let ``generated csharp executable supports numbered line jumps inside when error
                   BuiltInCall(Print, None, [ CallFunc(ernumSymbol, [], HirType.Int, pos) ], pos)
                   BuiltInCall(NamedBuiltIn "CONTINUE", None, [], pos) ],
                 pos)
-              BuiltInCall(NamedBuiltIn "POKE_W", None, [ literalInt -1; literalInt 1 ], pos)
+              BuiltInCall(NamedBuiltIn "POKE_W", None, [ literalInt -1; literalInt 1 ], otherPos)
               BuiltInCall(Print, None, [ literalString "DONE" ], pos)
               BuiltInCall(NamedBuiltIn "STOP", None, [], pos) ] }
 

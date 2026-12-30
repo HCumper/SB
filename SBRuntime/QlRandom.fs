@@ -2,72 +2,32 @@ namespace SBRuntime
 
 open System
 
-type QlRandom(seed: int) =
+/// SuperBASIC's random numbers, which come in the ROM's own order: RANDOMISE with a number gives the same ones
+/// as on the QL.
+type QlRandom private (start: uint32) =
     inherit Random()
 
-    static let modulus = 65536u
-    static let mask = modulus - 1u
+    let mutable state = start
 
-    let normalizeSeed value =
-        let mixed = (uint32 value * 40503u + 1u) &&& mask
-        if mixed = 0u then 1u else mixed
-
-    let mutable state = normalizeSeed seed
-
-    let step currentState =
-        let b16 = (currentState >>> 15) &&& 1u
-        let b14 = (currentState >>> 13) &&& 1u
-        let b13 = (currentState >>> 12) &&& 1u
-        let b11 = (currentState >>> 10) &&& 1u
-        let feedback = b16 ^^^ b14 ^^^ b13 ^^^ b11
-        ((currentState <<< 1) &&& mask) ||| feedback
-
-    do
-        for _ = 1 to 16 do
-            state <- step state
-
-    new () = QlRandom(Environment.TickCount)
-
-    member private _.NextRaw() =
-        state <- step state
+    let next () =
+        state <- state * 355u + 354u
         state
 
-    override this.Sample() =
-        double (this.NextRaw()) / double modulus
+    /// RANDOMISE number.
+    new (seed: int) =
+        let seed = uint32 seed
+        QlRandom((((seed >>> 16) ||| (seed <<< 16)) + seed) &&& ~~~1u)
 
-    override this.NextDouble() =
-        this.Sample()
+    /// RANDOMISE by itself, and a program that has none.
+    new () = QlRandom(Environment.TickCount * 7919)
 
-    override this.Next() =
-        int (this.Sample() * double Int32.MaxValue)
+    /// RND(first TO last). As on the QL, a range of all 65536 integers gives its first one.
+    member _.Between(first: int, last: int) =
+        let count = uint32 (last - first + 1) &&& 0xFFFFu
+        first + int (((next () >>> 16) * count) >>> 16)
 
-    override this.Next(maxValue: int) =
-        if maxValue < 0 then
-            raise (ArgumentOutOfRangeException(nameof maxValue))
-        elif maxValue = 0 then
-            0
-        else
-            let high = uint32 (this.NextRaw())
-            let low = uint32 (this.NextRaw())
-            let mutable mixed = (high <<< 16) ||| low
-            mixed <- mixed ^^^ (mixed >>> 16)
-            mixed <- mixed * 0x7FEB352Du
-            mixed <- mixed ^^^ (mixed >>> 15)
-            mixed <- mixed * 0x846CA68Bu
-            mixed <- mixed ^^^ (mixed >>> 16)
-            int ((uint64 mixed * uint64 maxValue) >>> 32)
-
-    override this.Next(minValue: int, maxValue: int) =
-        if minValue > maxValue then
-            raise (ArgumentOutOfRangeException(nameof minValue))
-        elif minValue = maxValue then
-            minValue
-        else
-            minValue + this.Next(maxValue - minValue)
-
-    override this.NextBytes(buffer: byte array) =
-        if isNull buffer then
-            raise (ArgumentNullException(nameof buffer))
-
-        for index = 0 to buffer.Length - 1 do
-            buffer[index] <- byte (this.Next(256))
+    override _.Sample() = float (next ()) / 4294967296.0
+    override this.NextDouble() = this.Sample()
+    override this.Next(minValue: int, maxValue: int) = if maxValue - minValue <= 1 then minValue else this.Between(minValue, maxValue - 1)
+    override this.Next(maxValue: int) = this.Next(0, maxValue)
+    override this.Next() = this.Next(0, 32768)

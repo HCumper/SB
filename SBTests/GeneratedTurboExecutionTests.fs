@@ -915,6 +915,17 @@ let ``a DEBUG_LEVEL at or above DEBUG keeps the lines`` () =
         Assert.That(output, Does.Contain("NOSUCH_KEYWORD"))
     finally Directory.Delete(directory, true)
 
+[<TestCase(true)>]
+[<TestCase(false)>]
+let ``mixed-case word operators produce the expected bytes and conditions`` (native: bool) =
+    let source =
+        "10 x%=346:yes%=1:no%=0\n20 b$=CHR$(x% mOd 256)&CHR$(x% div 256)\n30 PRINT CODE(b$(1));\" \";CODE(b$(2))\n40 PRINT no% or yes% aNd yes%;\" \";yes% and no%;\" \";no% xOr yes%\n50 STOP\n"
+    let codeMode = if native then "--native-regions" else "--no-native-regions"
+    withCompiledProgramMode true [ "--turbo-arguments"; codeMode ] ".bas" source (fun executable ->
+        let result = run 2000000L executable
+        Assert.That(result.Output, Is.EqualTo "90 1\n1 0 1\n")
+        Assert.That(result.ExitCode, Is.Zero))
+
 // QL AND/OR evaluate every operand: a failing later operand must still fail
 // when an earlier comparison already decides the result. Errors match threaded code.
 let fusedConditionErrors = [|
@@ -1083,6 +1094,16 @@ let ``rank-one array native IR preserves values loops resizing and local rebindi
         let result=run 2000000L executable
         Assert.That(result.Output, Is.EqualTo(expected))
         Assert.That(result.ExitCode, Is.Zero))
+
+[<TestCase("0.4", -4)>]
+[<TestCase("2.5", -4)>]
+[<TestCase("40000", -18)>]
+let ``ON GO TO and ON GO SUB report a number outside their list`` (selector: string, number: int) =
+    for jump in ["GO TO"; "GO SUB"] do
+        let source = $"10 i={selector}\n20 ON i {jump} 40,50\n30 PRINT \"wrong\"\n40 STOP\n50 STOP\n"
+        withCompiledProgram ".bas" source (fun executable ->
+            let error=Assert.Throws<M68kFault>(fun () -> run 2000000L executable |> ignore)
+            Assert.That(error.Message, Does.Contain($"ERNUM={number} ")))
 
 let rankOneFailures = [|
     for store in [false;true] do
@@ -1638,8 +1659,9 @@ let nativeForPrograms = [|
     "10 total%=0\n20 FOR i%=1 TO 10\n30 total%=total%+i%\n40 END FOR i%\n50 PRINT total%;\":\";i%\n60 STOP", "55:10\n"
     "10 total%=0:limit%=-4:stride%=-3\n20 FOR i%=8 TO limit% STEP stride%\n30 limit%=100:stride%=32767:total%=total%+i%\n40 END FOR i%\n50 PRINT total%;\":\";i%\n60 STOP", "10:-4\n"
     "10 n%=3:i%=9:total%=0\n20 FOR i%=5 TO n%\n30 total%=total%+i%\n40 END FOR i%\n50 PRINT total%;\":\";i%\n60 FOR i%=-5 TO -3 STEP -1\n70 total%=total%+i%\n80 END FOR i%\n90 PRINT total%;\":\";i%\n100 STOP", "0:5\n0:-5\n"
-    "10 i%=4:total%=0\n20 FOR i%=1 TO i%\n30 total%=total%+i%\n40 END FOR i%\n50 PRINT total%;\":\";i%\n60 STOP", "10:4\n"
-    "10 i%=3:total%=0\n20 FOR i%=1 TO 8 STEP i%\n30 total%=total%+i%\n40 END FOR i%\n50 PRINT total%;\":\";i%\n60 STOP", "12:7\n"
+    "10 i%=4:total%=0\n20 FOR i%=1 TO i%\n30 total%=total%+i%\n40 END FOR i%\n50 PRINT total%;\":\";i%\n60 STOP", "1:1\n"
+    "10 i%=4:total%=0\n20 FOR i%=i% TO i%+2\n30 total%=total%+1\n40 END FOR i%\n50 PRINT total%;\":\";i%\n60 STOP", "3:2\n"
+    "10 i%=3:total%=0\n20 FOR i%=1 TO 8 STEP i%\n30 total%=total%+i%\n40 END FOR i%\n50 PRINT total%;\":\";i%\n60 STOP", "36:8\n"
     "10 total%=0:stride%=0\n20 FOR i%=3 TO 2 STEP stride%\n30 total%=total%+i%\n40 END FOR i%\n50 PRINT total%;\":\";i%\n60 STOP", "0:3\n"
     "10 total%=0\n20 FOR outer%=1 TO 3\n30 FOR i%=1 TO 5 STEP 2\n40 total%=total%+i%\n50 END FOR i%\n60 END FOR outer%\n70 PRINT total%;\":\";outer%;\":\";i%\n80 STOP", "27:3:5\n"
     "10 total%=0\n20 FOR i%=1 TO 10\n30 total%=total%+i%:IF i%=3 THEN EXIT i%\n40 END FOR i%\n50 PRINT total%;\":\";i%\n60 STOP", "6:3\n"
@@ -2333,6 +2355,25 @@ let ``DIMN gives the bounds of an array passed to a REFERENCE parameter`` () =
     withCompiledProgram ".bas" source (fun executable ->
         let result = run 2000000L executable
         Assert.That(result.Output, Is.EqualTo "208\n")
+        Assert.That(result.ExitCode, Is.Zero))
+
+// A parameter that its routine does not index itself is an array all the same, when it is given one or passes
+// it on to one. The arrays that the calls pass tell DIMN how many bounds it has.
+[<Test>]
+let ``whole arrays go through parameters that are not indexed`` () =
+    let source = "10 DIM a(3),k%(2,2):a(1)=5:k%(2,1)=9\n20 unused a:pass a,k%:PRINT k%(2,1)\n30 STOP\n40 DEFine PROCedure unused(z)\n50 PRINT \"unused\"\n60 END DEFine\n70 DEFine PROCedure pass(z,m%)\n80 PRINT DIMN(z);DIMN(m%,2):use z,m%\n90 END DEFine\n100 DEFine PROCedure use(z,m%)\n110 PRINT z(1);m%(2,1):m%(2,1)=8\n120 END DEFine"
+    withCompiledProgram ".bas" source (fun executable ->
+        let result = run 2000000L executable
+        Assert.That(result.Output, Is.EqualTo "unused\n32\n59\n8\n")
+        Assert.That(result.ExitCode, Is.Zero))
+
+[<Test>]
+let ``a record array goes to a routine that uses only one of its fields`` () =
+    let rom = requireJsRom () // The check of the array's bound uses INT.
+    let source = "TYPE point\n  x\n  y\nEND TYPE\nDIM p(3) AS point\np(1).x=4\nshow p()\nDEFine PROCedure show(q() AS point)\n  PRINT q(1).x\nEND DEFine\n"
+    withCompiledProgram ".ssb" source (fun executable ->
+        let result = runWithRom (Some rom) 100000000L executable
+        Assert.That(result.Output, Is.EqualTo "4\n")
         Assert.That(result.ExitCode, Is.Zero))
 
 // Turbo's WHEN_ERROR 1 is tried first; unless it RETRYs, the error passes to WHEN ERROR.

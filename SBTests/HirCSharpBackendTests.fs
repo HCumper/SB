@@ -109,21 +109,21 @@ let ``generateCSharpFromHir emits globals routines data and structured control f
     Assert.That(generated, Does.Contain("public static class SampleProgram"))
     Assert.That(generated, Does.Contain("using SBGeneratedRuntime;"))
     Assert.That(generated, Does.Contain("using static SBGeneratedRuntime.GeneratedRuntime;"))
-    Assert.That(generated, Does.Contain("private static readonly Cell v0_X = new Cell();"))
+    Assert.That(generated, Does.Contain("private static readonly Cell v0_X = new Cell(0, CellType.Integer);"))
     Assert.That(generated, Does.Contain("private static readonly object?[] __data = new object?[] { 2, \"HELLO\" };"))
     Assert.That(generated, Does.Contain("private static readonly Dictionary<int, int> __restorePoints = new Dictionary<int, int> { { 20, 0 } };"))
     Assert.That(generated, Does.Contain("private static object? r1_PROC(Cell v2_P)"))
-    Assert.That(generated, Does.Contain("return v2_P.Value;"))
+    Assert.That(generated, Does.Contain("return CoerceAssignmentValue(\"int\", v2_P.Value);"))
     Assert.That(generated, Does.Contain("line_10: ;"))
-    Assert.That(generated, Does.Contain("throw new LoopControlException(0, true);"))
+    Assert.That(generated, Does.Contain("if (__loop0Advance()) goto __loop0Body;"))
     Assert.That(generated, Does.Contain("throw new LoopControlException(1, false);"))
-    Assert.That(generated, Does.Contain("ExecuteInput(null, new object?[] { \"How many?\" });"))
+    Assert.That(generated, Does.Contain("ExecuteInput(null, new object?[] { \"How many?\" }, true);"))
     Assert.That(generated, Does.Contain("v0_X.Value = ReadDataValue(\"int\");"))
-    Assert.That(generated, Does.Contain("RestoreToLine(AsInt(20));"))
+    Assert.That(generated, Does.Contain("RestoreToLine(AsInteger(20));"))
     Assert.That(generated, Does.Contain("__dispatchLine = 10;"))
     Assert.That(generated, Does.Contain("goto __dispatch;"))
-    Assert.That(generated, Does.Contain("case 2:"))
-    Assert.That(generated, Does.Contain("__dispatchLine = 20;"))
+    // There is no line 20 or later here, so the program ends.
+    Assert.That(generated, Does.Match("case 2:\\s+throw EndOfProgram\\(\\);"))
     Assert.That(generated, Does.Contain("var __gosubStack = new Stack<int>();"))
     Assert.That(generated, Does.Contain("__gosubStack.Push(0);"))
     Assert.That(generated, Does.Contain("__gosub_return_0: ;"))
@@ -166,7 +166,7 @@ let ``generateCSharpFromHir emits array access routine calls and builtin functio
     let generated = generateCSharpFromHir "ExprProgram" program
 
     Assert.That(generated, Does.Contain("private static readonly Cell v1_A = new Cell();"))
-    Assert.That(generated, Does.Contain("v1_A.Value = new Dictionary<string, Cell>(StringComparer.OrdinalIgnoreCase);"))
+    Assert.That(generated, Does.Contain("DimensionArray(v1_A, CellType.Integer);"))
     Assert.That(generated, Does.Contain("SetArrayValue(v1_A, CoerceAssignmentValue(\"int\", r2_DOUBLEIT()), 1);"))
     Assert.That(generated, Does.Contain("v0_TOTAL.Value = CoerceAssignmentValue(\"int\", InvokeBuiltInFunction(\"ABS\", IntegerResult(Negate(4))));"))
     Assert.That(generated, Does.Contain("ExecuteBuiltInStatement(\"PRINT\", null, GetArrayValue(v1_A, 1), v0_TOTAL.Value);"))
@@ -225,7 +225,7 @@ let ``generateCSharpFromHir emits string character reads and writes`` () =
 
     Assert.That(generated, Does.Contain("SetStringCharValue(v0_TEXT_, 2, \"Z\");"))
     Assert.That(generated, Does.Contain("v1_CH_.Value = GetStringCharValue(v0_TEXT_, 2);"))
-    Assert.That(generated, Does.Contain("SetStringCharValue(v0_TEXT_, 1, ReadInputValue(0, \"string\"));"))
+    Assert.That(generated, Does.Contain("SetStringCharValue(v0_TEXT_, 1, ReadInputValue(\"string\"));"))
     Assert.That(generated, Does.Contain("SetStringCharValue(v0_TEXT_, 1, ReadDataValue(\"string\"));"))
 
 [<Test>]
@@ -247,8 +247,12 @@ let ``generateCSharpFromHir emits dynamic scope lookups and sequence for support
 
     Assert.That(generated, Does.Contain("LookupDynamicCell(\"SCORE\").Value = 1;"))
     Assert.That(generated, Does.Contain("v0_COUNTER.Value = CoerceAssignmentValue(\"int\", LookupDynamicCell(\"SCORE\").Value);"))
-    Assert.That(generated, Does.Contain("var __loop0 = new ForLoop(v0_COUNTER, false, new object?[] { 1 }, new object?[] { 2 }, new object?[] { 5, 6, 1 }, new object?[] { 9 });"))
-    Assert.That(generated, Does.Contain("while (__loop0.Next())"))
+    Assert.That(generated, Does.Contain("__loop0 = new ForLoop(v0_COUNTER, false, 0, 4, false);"))
+    Assert.That(generated, Does.Contain("if (!ForLoop.HasPass(__loop0)) switch (__loop0!.Item)"))
+    // Each value is worked out when the loop comes to it.
+    Assert.That(generated, Does.Contain("case 1: __loop0!.Take(2); break;"))
+    Assert.That(generated, Does.Contain("case 2: __loop0!.Start(5); __loop0!.End(6); if (__loop0!.Step(1)) break; goto case 3;"))
+    Assert.That(generated, Does.Contain("default: return false;"))
 
 [<Test>]
 let ``generateCSharpFromHir flattens sequence for loops when the body has numbered line targets`` () =
@@ -272,9 +276,10 @@ let ``generateCSharpFromHir flattens sequence for loops when the body has number
 
     let generated = generateCSharpFromHir "FlatSequenceForProgram" program
 
-    Assert.That(generated, Does.Contain("case 30: __jumpedLoopId = 0; goto line_30;"))
-    Assert.That(generated, Does.Contain("__loop0 = new ForLoop(v0_COUNTER, false, new object?[] { 1 }, new object?[] { 2 }, new object?[] { 5, 6, 1 }, new object?[] { 9 });"))
-    Assert.That(generated, Does.Contain("if (__loop0?.Next() != true) goto __loop0Exit;"))
+    Assert.That(generated, Does.Contain("case 30: goto line_30;"))
+    Assert.That(generated, Does.Contain("__loop0 = new ForLoop(v0_COUNTER, false, 0, 4, false);"))
+    Assert.That(generated, Does.Contain("if (!ForLoop.HasPass(__loop0)) switch (__loop0!.Item)"))
+    Assert.That(generated, Does.Contain("default: goto __loop0Exit;"))
     Assert.That(generated, Does.Not.Contain("FOR ... TO ... with prefix/suffix sequence"))
 
 [<Test>]
@@ -296,16 +301,16 @@ let ``generateCSharpFromHir emits gosub dispatch and when error runtime hooks`` 
 
     let generated = generateCSharpFromHir "ErrorProgram" program
 
-    Assert.That(generated, Does.Contain("Func<Exception, ErrorAction>? __activeErrorHandler = null;"))
+    Assert.That(generated, Does.Contain("private static Func<Exception, ErrorAction>? __activeErrorHandler;"))
     Assert.That(generated, Does.Contain("ErrorAction __whenError0(Exception __sbError)"))
-    Assert.That(generated, Does.Contain("RecordLastError(__sbError, null, null, 100);"))
+    Assert.That(generated, Does.Contain("RecordLastError(__sbError, null, 100);"))
     Assert.That(generated, Does.Contain("__activeErrorHandler = __whenError0;"))
     Assert.That(generated, Does.Contain("catch (Exception __sbError)"))
     Assert.That(generated, Does.Contain("var __errorAction = __activeErrorHandler(__sbError);"))
     Assert.That(generated, Does.Contain("ExecuteBuiltInStatement(\"CONTINUE\", null);"))
     Assert.That(generated, Does.Contain("catch (RetryControlException ex)"))
     Assert.That(generated, Does.Contain("catch (ContinueControlException ex)"))
-    Assert.That(generated, Does.Contain("switch (AsInt(1))"))
+    Assert.That(generated, Does.Contain("var __chosen = AsInteger(1);"))
     Assert.That(generated, Does.Contain("case 1:"))
     Assert.That(generated, Does.Contain("__dispatchLine = 100;"))
     Assert.That(generated, Does.Contain("switch (__gosubStack.Pop())"))
@@ -396,10 +401,10 @@ let ``generateCSharpFromHir emits dynamic line control flow without not supporte
 
     let generated = generateCSharpFromHir "DynamicLineProgram" program
 
-    Assert.That(generated, Does.Contain("__dispatchLine = AsInt(v0_TARGET.Value);"))
+    Assert.That(generated, Does.Contain("__dispatchLine = FindLine(__lines, AsInteger(v0_TARGET.Value));"))
     Assert.That(generated, Does.Contain("__gosubStack.Push(0);"))
     Assert.That(generated, Does.Contain("__gosubStack.Push(1);"))
-    Assert.That(generated, Does.Contain("switch (AsInt(v1_SEL.Value))"))
+    Assert.That(generated, Does.Contain("var __chosen = AsInteger(v1_SEL.Value);"))
     Assert.That(generated, Does.Contain("case 1:"))
     Assert.That(generated, Does.Not.Contain("Dynamic GOTO is not supported by the generated backend yet."))
     Assert.That(generated, Does.Not.Contain("Dynamic GOSUB is not supported by the generated backend yet."))
@@ -443,7 +448,7 @@ let ``generateCSharpFromHir treats string character by reference actuals as inva
     Assert.That(generated, Does.Not.Contain("String character reference arguments are not supported by built-in calls in the generated C# backend yet."))
 
 [<Test>]
-let ``generateCSharpFromHir emits loop jump tracking for nested numbered lines in main when line control flow is present`` () =
+let ``generateCSharpFromHir emits nested numbered lines in main when line control flow is present`` () =
     let targetSymbol = SymbolId 0
 
     let program =
@@ -464,7 +469,7 @@ let ``generateCSharpFromHir emits loop jump tracking for nested numbered lines i
     Assert.That(generated, Does.Contain("line_100: ;"))
 
 [<Test>]
-let ``generateCSharpFromHir emits loop jump tracking for nested numbered lines in routines when line control flow is present`` () =
+let ``generateCSharpFromHir emits nested numbered lines in routines when line control flow is present`` () =
     let routineSymbol = SymbolId 0
 
     let program =
@@ -488,10 +493,9 @@ let ``generateCSharpFromHir emits loop jump tracking for nested numbered lines i
     let generated = generateCSharpFromHir "NestedRoutineLineProgram" program
 
     Assert.That(generated, Does.Not.Contain("#warning Routine 'PROC' contains numbered line targets inside structured scopes."))
-    Assert.That(generated, Does.Contain("int? __jumpedLoopId = null;"))
-    Assert.That(generated, Does.Contain("case 200: __jumpedLoopId = 0; goto line_200;"))
-    Assert.That(generated, Does.Contain("if (__jumpedLoopId == 0)"))
-    Assert.That(generated, Does.Contain("__loop0Body: ;"))
+    Assert.That(generated, Does.Contain("case 200: goto line_200;"))
+    // Its end goes round the loop again, however the body was reached.
+    Assert.That(generated, Does.Contain("goto __loop0Next;"))
     Assert.That(generated, Does.Contain("__loop0Next: ;"))
     Assert.That(generated, Does.Contain("__loop0Exit: ;"))
 

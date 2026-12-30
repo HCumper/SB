@@ -101,7 +101,7 @@ let library =
         stream.CopyTo memory
         memory.ToArray())
 
-/// The template library without two faults of Turbo's own. Each correction keeps the code's size,
+/// The template library without four faults of Turbo's own. Each correction keeps the code's size,
 /// so every offset in the library holds.
 let private correctedLibrary =
     lazy (
@@ -123,6 +123,27 @@ let private correctedLibrary =
         // with a signed branch (m_p_l1, L2344), so a negative one addresses memory outside the
         // array. MOVE.W (A1)+,D0; CMP.W (A0),D0; BPL.S m_p_range becomes BCC.S.
         correct 1 [| 0x30uy; 0x19uy; 0xB0uy; 0x50uy; 0x6Auy |] [| 0x30uy; 0x19uy; 0xB0uy; 0x50uy; 0x64uy |]
+        // x+1, x+2 and x+4 have a short way (fast_add_one, L1960) for an x that is less than 2^31 times the
+        // constant. A larger x takes the way for an x below 1 (do_slow_way, L1963), which shifts the wrong
+        // number and always puts a 1 on the stack: 2^31+1 is 1. This puts the constant on the stack, with
+        // the exponent that D0 still tells, and goes to fast_add, which finds the larger number itself:
+        // MOVE.W -(A1),D1; SUB.W D0,D1; CLR.W -(A1); MOVE.W #$4000,-(A1); MOVE.W D1,-(A1); BRA.S fast_add.
+        correct 1 [| 0x42uy; 0x69uy; 0xFFuy; 0xFCuy; 0x23uy; 0x7Cuy; 0x08uy; 0x01uy; 0x40uy; 0uy; 0xFFuy; 0xF8uy; 0x60uy; 0x72uy |]
+                  [| 0x32uy; 0x21uy; 0x92uy; 0x40uy; 0x42uy; 0x61uy; 0x33uy; 0x3Cuy; 0x40uy; 0uy; 0x33uy; 0x01uy; 0x60uy; 0x68uy |]
+        // 2^x has a short way for a whole x, which becomes the exponent of the result (power_float, L2944). It
+        // shifts the fraction out of x and looks for lost bits with BVS, but ASR never sets V: 2^.5 is 1. An x
+        // whose exponent does not fit 12 bits, as in 2^2047, makes a number that is not a float. This tests the
+        // bits that the shift moves to the low word and then the exponent, and leaves any other x to the ROM's
+        // RI.POWFP. It leaves out the result's mantissa, which the 2 on the stack already has:
+        // MOVEQ #15,D2; SUB.W D0,D2; BLE.S work_hard1; TST.W D1; BNE.S work_hard1; ASR.L D2,D1; TST.W D1;
+        // BNE.S work_hard1; SWAP D1; ADD.W #$801,D1; MOVE.W D1,D2; ANDI.W #$F000,D2; BNE.S work_hard1;
+        // ADDQ.L #6,A1; MOVE.W D1,(A1); BRA.S dunit.
+        correct 1 [| 0x04uy; 0x40uy; 0uy; 0x0Fuy; 0x44uy; 0x40uy; 0x6Fuy; 0x1Cuy; 0x4Auy; 0x41uy; 0x66uy; 0x18uy
+                     0x48uy; 0x41uy; 0xE0uy; 0x61uy; 0x69uy; 0x12uy; 0x5Cuy; 0x89uy; 0xD2uy; 0x7Cuy; 0x08uy; 0x01uy
+                     0x32uy; 0x81uy; 0x23uy; 0x7Cuy; 0x40uy; 0uy; 0uy; 0uy; 0uy; 0x02uy; 0x60uy; 0x16uy |]
+                  [| 0x74uy; 0x0Fuy; 0x94uy; 0x40uy; 0x6Fuy; 0x1Euy; 0x4Auy; 0x41uy; 0x66uy; 0x1Auy; 0xE4uy; 0xA1uy
+                     0x4Auy; 0x41uy; 0x66uy; 0x14uy; 0x48uy; 0x41uy; 0xD2uy; 0x7Cuy; 0x08uy; 0x01uy; 0x34uy; 0x01uy
+                     0x02uy; 0x42uy; 0xF0uy; 0uy; 0x66uy; 0x06uy; 0x5Cuy; 0x89uy; 0x32uy; 0x81uy; 0x60uy; 0x16uy |]
         bytes)
 
 exception private CodegenFailure of string

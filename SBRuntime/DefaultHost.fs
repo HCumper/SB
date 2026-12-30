@@ -3,6 +3,7 @@ namespace SBRuntime
 open System
 open System.IO
 open System.Collections.Generic
+open System.Runtime.InteropServices
 open SBDisplay
 
 // Minimal default host implementation for console-style execution and tests.
@@ -116,6 +117,9 @@ module private CompositeColor =
             | _ -> (row + column) &&& 1 = 1
         (if isContrast then main ^^^ ((color >>> 3) &&& 7) else main) ||| (color &&& flashBit)
 
+    /// Whether the colour is two colours, which differ from pixel to pixel.
+    let isStipple color = (color >>> 3) &&& 7 <> 0
+
 module private DevicePaths =
     let private unsupportedFileDevices =
         [ "CON"; "SCR"; "NUL"; "PRT" ]
@@ -158,7 +162,7 @@ module private DevicePaths =
         else
             let normalized = trimmed.ToUpperInvariant()
 
-            if unsupportedFileDevices |> List.exists normalized.StartsWith then
+            if unsupportedFileDevices |> List.exists (fun device -> normalized = device || normalized.StartsWith(device + "_")) then
                 Result.Error(InvalidHostArgument $"Device path '{pathSpec}' does not refer to a file-backed device.")
             else
                 match tryResolveDirectoryBackedPath normalized with
@@ -275,15 +279,29 @@ type private ScreenBuffer(initialMode: ScreenModeInfo) =
     /// Draws a rectangle in a colour, or combines the colour with what is there (OVER -1).
     /// A stipple is taken from the pixel stippleRight columns and stippleDown rows away.
     member _.Paint(x: int, y: int, width: int, height: int, color: int, isExclusive: bool, stippleRight: int, stippleDown: int) =
-        for row in max 0 y .. min mode.Height (y + height) - 1 do
-            for column in max 0 x .. min mode.Width (x + width) - 1 do
-                let drawn = CompositeColor.at (mode.Mode = QlMode8) (column + stippleRight) (row + stippleDown) color
-                pixels[row, column] <- if isExclusive then pixels[row, column] ^^^ drawn else drawn
+        let left, right = max 0 x, min mode.Width (x + width)
+        if left < right then
+            for row in max 0 y .. min mode.Height (y + height) - 1 do
+                let colorAt column = CompositeColor.at (mode.Mode = QlMode8) (column + stippleRight) (row + stippleDown) color
+                if CompositeColor.isStipple color || isExclusive then
+                    for column in left .. right - 1 do
+                        let drawn = colorAt column
+                        pixels[row, column] <- if isExclusive then pixels[row, column] ^^^ drawn else drawn
+                else
+                    MemoryMarshal.CreateSpan(&pixels[row, left], right - left).Fill(colorAt left)
     /// Moves an area's picture right and down, and fills what is left behind.
     member this.Move(x: int, y: int, width: int, height: int, right: int, down: int, color: int) =
         let left, top = max 0 x, max 0 y
         let width, height = min mode.Width (x + width) - left, min mode.Height (y + height) - top
-        if width > 0 && height > 0 then
+        if right = 0 && width > 0 && abs down < height then
+            // A scroll moves whole rows.
+            let kept = height - abs down
+            let from, target = (if down > 0 then top, top + down else top - down, top)
+            for index in 0 .. kept - 1 do
+                let row = if down > 0 then kept - 1 - index else index
+                Buffer.BlockCopy(pixels, ((from + row) * mode.Width + left) * sizeof<int>, pixels, ((target + row) * mode.Width + left) * sizeof<int>, width * sizeof<int>)
+            this.Paint(left, (if down > 0 then top else top + kept), width, abs down, color, false, 0, 0)
+        elif width > 0 && height > 0 then
             let before = pixels[top .. top + height - 1, left .. left + width - 1]
             this.Paint(left, top, width, height, color, false, 0, 0)
             // The QL pans by words of 16 columns. In a word that also takes some of the picture,
@@ -801,61 +819,30 @@ type private DefaultScreenChannel(id: ChannelId, kind: ChannelKind, screenReader
               Surface = picture })
 
 type private DefaultFileChannel(id: ChannelId, path: string, mode: FileOpenMode) =
-    let sharedStream, reader, writer =
+    let file =
         match mode with
-        | OpenForInput ->
-            None, Some(new StreamReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))), None
-        | OpenForOutput ->
-            None, None, Some(new StreamWriter(File.Open(path, FileMode.Create, FileAccess.Write, FileShare.Read)))
-        | OpenForAppend ->
-            None, None, Some(new StreamWriter(File.Open(path, FileMode.Append, FileAccess.Write, FileShare.Read)))
-        | OpenForUpdate ->
-            let stream = File.Open(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read)
-            Some stream, Some(new StreamReader(stream)), Some(new StreamWriter(stream))
+        | OpenForInput -> QlFile.OpenForReading path
+        | OpenForOutput -> QlFile.Create path
+        | OpenForAppend -> QlFile.OpenForAppending path
+        | OpenForUpdate -> QlFile.OpenForUpdate path
 
-    interface IChannel with
+    interface IFileChannel with
+        member _.File = file
         member _.Id = id
         member _.Kind = FileChannel
-        member _.WriteText text =
-            match writer with
-            | Some streamWriter ->
-                streamWriter.WriteLine(text)
-                streamWriter.Flush()
-            | None -> ()
-        member _.ReadText() =
-            match reader with
-            | Some streamReader when not streamReader.EndOfStream -> Some(streamReader.ReadLine())
-            | _ -> None
-        member _.IsEndOfFile() =
-            match reader with
-            | Some streamReader -> streamReader.EndOfStream
-            | None -> false
-        member _.Flush() =
-            match writer with
-            | Some streamWriter -> streamWriter.Flush()
-            | None -> ()
-        member _.Close() =
-            match sharedStream with
-            | Some stream ->
-                stream.Dispose()
-            | None ->
-                match reader with
-                | Some streamReader -> streamReader.Dispose()
-                | None -> ()
-
-                match writer with
-                | Some streamWriter -> streamWriter.Dispose()
-                | None -> ()
+        member _.WriteText text = file.Write text
+        member _.ReadText() = file.ReadLine() |> Option.ofObj
+        member _.IsEndOfFile() = file.IsEndOfFile
+        member _.Flush() = ()
+        member _.Close() = (file :> IDisposable).Dispose()
 
 type private DefaultChannelManager(defaultChannels: IChannel list, screenReader: ChannelId -> string option, writer: string -> unit, mirrorScreens: bool, currentMode: unit -> ScreenModeInfo, buffer: ScreenBuffer, gate: obj) as this =
     let channels = Dictionary<ChannelId, IChannel>()
-    let fixedChannels = HashSet<ChannelId>()
     let screenChannels = Dictionary<ChannelId, DefaultScreenChannel>()
 
     do
         for channel in defaultChannels do
             channels[channel.Id] <- channel
-            fixedChannels.Add(channel.Id) |> ignore
             match channel with
             | :? DefaultScreenChannel as screenChannel -> screenChannels[channel.Id] <- screenChannel
             | _ -> ()
@@ -864,42 +851,27 @@ type private DefaultChannelManager(defaultChannels: IChannel list, screenReader:
         let trimmed = name.Trim()
         let normalized = trimmed.ToUpperInvariant()
 
-        if normalized.StartsWith("CON") then
+        let isDevice name = normalized = name || normalized.StartsWith(name + "_")
+        let openScreen kind =
             match ScreenDeviceStrings.tryParseScreenChannelConfig normalized with
             | Some config ->
-                let channel = DefaultScreenChannel(requestedId, ConsoleChannel, screenReader, writer, mirrorScreens, mirrorScreens, currentMode(), Some config, buffer, gate)
+                let channel = DefaultScreenChannel(requestedId, kind, screenReader, writer, mirrorScreens, mirrorScreens, currentMode(), Some config, buffer, gate)
                 Result.Ok(channel :> IChannel)
-            | None ->
-                Result.Error(InvalidHostArgument $"Console device string '{name}' is invalid.")
-        elif normalized.StartsWith("SCR") then
-            match ScreenDeviceStrings.tryParseScreenChannelConfig normalized with
-            | Some config ->
-                let channel = DefaultScreenChannel(requestedId, ScreenChannel, screenReader, writer, mirrorScreens, mirrorScreens, currentMode(), Some config, buffer, gate)
-                Result.Ok(channel :> IChannel)
-            | None ->
-                Result.Error(InvalidHostArgument $"Screen device string '{name}' is invalid.")
-        elif normalized.StartsWith("NUL") then
-            Result.Ok(NullChannel(requestedId) :> IChannel)
-        elif normalized.StartsWith("PRT") then
-            Result.Ok(DefaultPrinterChannel(requestedId, writer) :> IChannel)
-        elif Path.IsPathRooted(trimmed) then
-            try
-                let mode = fileModeOverride |> Option.defaultValue OpenForUpdate
-                let channel = DefaultFileChannel(requestedId, trimmed, mode) :> IChannel
-                Result.Ok channel
-            with
-            | ex -> Result.Error(DeviceOpenFailed ex.Message)
+            | None -> Result.Error(SuperBasicFailure(SuperBasicError.NotFound()))
+
+        if isDevice "CON" then openScreen ConsoleChannel
+        elif isDevice "SCR" then openScreen ScreenChannel
+        elif isDevice "NUL" then Result.Ok(NullChannel(requestedId) :> IChannel)
+        elif isDevice "PRT" then Result.Ok(DefaultPrinterChannel(requestedId, writer) :> IChannel)
         else
-            match DevicePaths.tryResolveDirectoryBackedPath normalized with
-            | Some fullPath ->
+            DevicePaths.resolveFilePath trimmed
+            |> Result.bind (fun path ->
                 try
                     let mode = fileModeOverride |> Option.defaultValue OpenForUpdate
-                    let channel = DefaultFileChannel(requestedId, fullPath, mode) :> IChannel
-                    Result.Ok channel
+                    Result.Ok(DefaultFileChannel(requestedId, path, mode) :> IChannel)
                 with
-                | ex -> Result.Error(DeviceOpenFailed ex.Message)
-            | None ->
-                Result.Error(UnsupportedHostOperation $"Channel '{name}' is not supported by DefaultHost.")
+                | :? SuperBasicError as error -> Result.Error(SuperBasicFailure error)
+                | ex -> Result.Error(DeviceOpenFailed ex.Message))
 
     member _.TryGet(channelId: ChannelId) =
         lock gate (fun () ->
@@ -935,23 +907,10 @@ type private DefaultChannelManager(defaultChannels: IChannel list, screenReader:
 
     member _.OpenResolved(requestedId: ChannelId, name: string, fileModeOverride: FileOpenMode option) =
         lock gate (fun () ->
-            match channels.TryGetValue requestedId with
-            | true, existingChannel ->
-                if fixedChannels.Contains(requestedId) then
-                    Result.Error(InvalidHostArgument $"Channel #{requestedId} already exists.")
-                else
-                    createNamedChannel requestedId name fileModeOverride
-                    |> Result.bind (fun replacement ->
-                        existingChannel.Close()
-                        channels[requestedId] <- replacement
-                        screenChannels.Remove(requestedId) |> ignore
-                        match replacement with
-                        | :? DefaultScreenChannel as screenChannel -> screenChannels[requestedId] <- screenChannel
-                        | _ -> ()
-                        Result.Ok())
-            | false, _ ->
-                createNamedChannel requestedId name fileModeOverride
-                |> Result.bind this.Register)
+            // As on the QL, a channel that is open is closed first, and stays so if the new one can't be opened.
+            (this :> IChannelManager).Close requestedId |> ignore
+            createNamedChannel requestedId name fileModeOverride
+            |> Result.bind this.Register)
 
     interface IChannelManager with
         member _.Open(name: string) =
@@ -960,7 +919,11 @@ type private DefaultChannelManager(defaultChannels: IChannel list, screenReader:
                 while channels.ContainsKey(ChannelId candidate) do
                     candidate <- candidate + 1
                 let channelId = ChannelId candidate
-                createNamedChannel channelId name None
+                // PRINT\\file makes the file if there is none.
+                match createNamedChannel channelId name None with
+                | Result.Error(SuperBasicFailure error) when error.Number = SuperBasicError.NotFound().Number ->
+                    createNamedChannel channelId name (Some OpenForOutput)
+                | opened -> opened
                 |> Result.bind this.Register
                 |> Result.map (fun () -> channelId))
 
@@ -977,13 +940,10 @@ type private DefaultChannelManager(defaultChannels: IChannel list, screenReader:
             lock gate (fun () ->
                 match channels.TryGetValue channelId with
                 | true, channel ->
-                    if fixedChannels.Contains(channelId) then
-                        Result.Error(InvalidHostArgument $"Channel #{channelId} is a default channel and cannot be closed.")
-                    else
-                        channel.Close()
-                        channels.Remove(channelId) |> ignore
-                        screenChannels.Remove(channelId) |> ignore
-                        Result.Ok()
+                    channel.Close()
+                    channels.Remove(channelId) |> ignore
+                    screenChannels.Remove(channelId) |> ignore
+                    Result.Ok()
                 | false, _ -> Result.Error(ChannelNotFound channelId))
 
 /// Draws as the QL's ROM does (QlDrawing), each window with its own ink, FILL, OVER and position.
@@ -1272,7 +1232,7 @@ type private DefaultRuntimeHost(options: DefaultHostOptions, consoleWriter: (str
         tryReadByte address
         |> Result.bind (fun b0 ->
             tryReadByte (address + 1)
-            |> Result.map (fun b1 -> (int b0 <<< 8) ||| int b1))
+            |> Result.map (fun b1 -> int (int16 ((int b0 <<< 8) ||| int b1))))
     let peekLong address =
         tryReadByte address
         |> Result.bind (fun b0 ->
@@ -1295,22 +1255,7 @@ type private DefaultRuntimeHost(options: DefaultHostOptions, consoleWriter: (str
             member _.OpenFile(_path, _mode) =
                 Result.Error(UnsupportedHostOperation "DefaultHost requires an explicit channel id for file open.")
             member _.OpenFileAs(channelId, path, mode) =
-                let trimmed = path.Trim()
-                let looksLikeDevice =
-                    trimmed.Contains("_") && not (trimmed.Contains(Path.DirectorySeparatorChar) || trimmed.Contains(Path.AltDirectorySeparatorChar) || Path.IsPathRooted(trimmed))
-
-                if looksLikeDevice then
-                    channelManager.OpenResolved(channelId, trimmed, Some mode)
-                else
-                    match channelManager.TryGet channelId with
-                    | Some _ -> Result.Error(InvalidHostArgument $"Channel #{channelId} already exists.")
-                    | None ->
-                        try
-                            let fullPath = Path.GetFullPath(path)
-                            let channel = DefaultFileChannel(channelId, fullPath, mode) :> IChannel
-                            channelManager.Register(channel)
-                        with
-                        | ex -> Result.Error(DeviceOpenFailed ex.Message)
+                channelManager.OpenResolved(channelId, path, Some mode)
             member _.ListDirectory(pathSpec) =
                 DevicePaths.listDirectoryEntries pathSpec
             member _.Exists(path) =
@@ -1326,9 +1271,10 @@ type private DefaultRuntimeHost(options: DefaultHostOptions, consoleWriter: (str
                             let targetDirectory = Path.GetDirectoryName(resolvedTarget)
                             if not (String.IsNullOrWhiteSpace targetDirectory) then
                                 Directory.CreateDirectory(targetDirectory) |> ignore
-                            File.Copy(resolvedSource, resolvedTarget, true)
+                            QlFile.Copy(resolvedSource, resolvedTarget)
                             Result.Ok()
                         with
+                        | :? SuperBasicError as error -> Result.Error(SuperBasicFailure error)
                         | ex -> Result.Error(DeviceOpenFailed ex.Message)))
             member _.Move(sourcePath, targetPath) =
                 DevicePaths.resolveFilePath sourcePath
@@ -1339,19 +1285,19 @@ type private DefaultRuntimeHost(options: DefaultHostOptions, consoleWriter: (str
                             let targetDirectory = Path.GetDirectoryName(resolvedTarget)
                             if not (String.IsNullOrWhiteSpace targetDirectory) then
                                 Directory.CreateDirectory(targetDirectory) |> ignore
-                            if File.Exists(resolvedTarget) then
-                                File.Delete(resolvedTarget)
-                            File.Move(resolvedSource, resolvedTarget)
+                            QlFile.Move(resolvedSource, resolvedTarget)
                             Result.Ok()
                         with
+                        | :? SuperBasicError as error -> Result.Error(SuperBasicFailure error)
                         | ex -> Result.Error(DeviceOpenFailed ex.Message)))
             member _.Delete(path) =
                 DevicePaths.resolveFilePath path
                 |> Result.bind (fun resolvedPath ->
                     try
-                        File.Delete(resolvedPath)
+                        QlFile.Delete resolvedPath
                         Result.Ok()
                     with
+                    | :? SuperBasicError as error -> Result.Error(SuperBasicFailure error)
                     | ex -> Result.Error(DeviceOpenFailed ex.Message)) }
     let environment =
         { new IEnvironmentProvider with

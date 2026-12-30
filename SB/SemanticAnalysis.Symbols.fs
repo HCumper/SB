@@ -1,6 +1,7 @@
 module SemanticAnalysisSymbols
 
 open Types
+open SyntaxAst
 open ProcessingTypes
 open ScopeNames
 open BuiltIns
@@ -293,3 +294,37 @@ let recordCall name position (state: ProcessingState) =
         state
         |> recordFact CallSite None name state.CurrentScope position None None
         |> appendDiagnostic SemanticDiagnosticCode.UnresolvedCall (Some name) (Some position) $"Unresolved call '{name}' at {position.EditorLineNo}:{position.Column}"
+
+/// The lines of the main program (scope globalScope) or of a routine.
+let private linesOfScope scope (Program(_, lines)) =
+    if scope = globalScope then lines
+    else
+        lines
+        |> List.collect (fun (Line(_, _, stmts)) -> stmts)
+        |> List.tryPick (function
+            | ProcedureDef(_, name, _, body, _, _)
+            | FunctionDef(_, name, _, body, _, _) when normalizeIdentifier name = normalizeIdentifier scope -> Some body
+            | _ -> None)
+        |> Option.defaultValue []
+
+/// Where a FOR of the name has its loop on one line: FOR i=1 TO 3:PRINT i. On the QL a later NEXT i
+/// finds that loop finished, and does nothing. (A loop with another after it on the line isn't one:
+/// only the inner one ends with the line there.)
+let tryFindOneLineLoop scope name ast =
+    let name = normalizeIdentifier name
+    let rec inBlock block =
+        match block with
+        | StatementBlock stmts -> List.tryPick inStmt stmts
+        | LineBlock lines -> inLines lines
+    and inLines lines = lines |> List.tryPick (fun (Line(_, _, stmts)) -> List.tryPick inStmt stmts)
+    and inStmt stmt =
+        match stmt with
+        | ForStmt(pos, loop, _, _, _, _, _, StatementBlock stmts, _)
+            when normalizeIdentifier loop = name && not (stmts |> List.exists (function ForStmt _ | RepeatStmt _ -> true | _ -> false)) -> Some pos
+        | ForStmt(_, _, _, _, _, _, _, body, _)
+        | RepeatStmt(_, _, body, _) -> inBlock body
+        | IfStmt(_, _, thenBlock, elseBlock) -> inBlock thenBlock |> Option.orElseWith (fun () -> Option.bind inBlock elseBlock)
+        | SelectStmt(_, _, clauses) -> clauses |> List.tryPick (fun (SelectClause(_, _, _, body)) -> Option.bind inBlock body)
+        | WhenStmt(_, _, body, _) -> inLines body
+        | _ -> None
+    inLines (linesOfScope scope ast)

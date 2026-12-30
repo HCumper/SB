@@ -3,7 +3,9 @@
 #
 # A snippet is one or more lines of BASIC separated by //, then => and what they print. "not turbo:"
 # leaves out compiled QDOS code, where Turbo's own runtime gives another answer: its FOR loops do not
-# move the last value to the end, its integer sums are 16 bits wide, and it does not check slices.
+# move the last value to the end, its integer sums are 16 bits wide, it does not check slices, and it
+# passes an array's elements by value. A name is also either an array or a simple variable there.
+# REFERENCE, which Turbo needs before a routine with an array parameter, is left out on the ROM.
 
 # DIV rounds down; MOD has the sign of the divisor. Both round their operands to 16-bit integers.
 PRINT 7 DIV 2!-7 DIV 2!7 DIV -2!-7 DIV -2 => 3 -4 -4 3
@@ -41,6 +43,8 @@ r=0^-1 => error-18
 PRINT 0^0!(-2)^3!-2^2!2^10!2^-1!9^.5 => 1 -8 4 1024 .5 3
 r=(-8)^(1/3) => error-18
 not turbo: PRINT 2^.5!2^1.5 => 1.414214 2.828427
+# Turbo's library lost the fraction of such a power of 2; SB corrects that.
+bgl=2 // PRINT INT(2^.5*1000)!INT(bgl^1.5*1000)!INT(2^2.75*1000)!INT(bgl^-1.5*1000)!bgl^10!2^-3!INT((bgl^(3+2^-20)-8)*1E7) => 1414 2828 6727 353 1024 .125 52
 
 # INSTR ignores case.
 PRINT "world" INSTR "Hello World"!"zz" INSTR "Hello"!"" INSTR "abc"!"a" INSTR ""!"" INSTR ""!"L" INSTR "hello"!"abcd" INSTR "abc" => 7 0 1 0 1 3 0
@@ -214,3 +218,56 @@ DIM dj(5) // r=1:r=dj(-1) // PRINT r => error-4 1
 DIM dk(5) // dk(6)=1 => error-4
 DIM dl(2,2) // r=dl(2,3) => error-4
 DIM dm$(2,3) // r$=dm$(3) => error-4
+
+# A name that a routine does not declare is the one in the routine that called it, if there is one there:
+# also when it is passed on to another routine, and when a global variable has the same name.
+pra // DEFine PROCedure pra:LOCal va:va=5:qra:END DEFine // DEFine PROCedure qra:PRINT fna(va):END DEFine // DEFine FuNction fna(x):RETurn x+1:END DEFine => 6
+prb // DEFine PROCedure prb:LOCal vb:vb=5:qrb:PRINT vb:END DEFine // DEFine PROCedure qrb:incb vb:END DEFine // DEFine PROCedure incb(x):x=x+1:END DEFine => 6
+prc 5 // DEFine PROCedure prc(vc):qrc:PRINT vc:END DEFine // DEFine PROCedure qrc:incc vc:END DEFine // DEFine PROCedure incc(x):x=x+1:END DEFine => 6
+vd=1:prd:PRINT vd // DEFine PROCedure prd:LOCal vd:vd=5:qrd:PRINT vd:END DEFine // DEFine PROCedure qrd:incd vd:PRINT vd+1:END DEFine // DEFine PROCedure incd(x):x=x+1:END DEFine => 7 6 1
+pre // DEFine PROCedure pre:LOCal ve$:ve$="abc":qre:PRINT ve$:END DEFine // DEFine PROCedure qre:PRINT fne$(ve$);fne$(ve$(2)):sete ve$:END DEFine // DEFine FuNction fne$(x$):RETurn x$&"!":END DEFine // DEFine PROCedure sete(x$):x$="new":END DEFine => abc!b! new
+prf // DEFine PROCedure prf:LOCal vf%:vf%=5:qrf:PRINT vf%:END DEFine // DEFine PROCedure qrf:incf vf%:END DEFine // DEFine PROCedure incf(x%):x%=x%+1:END DEFine => 6
+prg // DEFine PROCedure prg:LOCal vg:vg=5:qrg:PRINT vg:END DEFine // DEFine PROCedure qrg:rrg:END DEFine // DEFine PROCedure rrg:incg vg:END DEFine // DEFine PROCedure incg(x):x=x+1:END DEFine => 6
+qrh:PRINT vh:prh:PRINT vh // DEFine PROCedure prh:LOCal vh:vh=5:qrh:PRINT vh:END DEFine // DEFine PROCedure qrh:seth vh:END DEFine // DEFine PROCedure seth(x):x=3:END DEFine => 3 3 3
+REFERENCE xi$(0,0) // DEFine FuNction fni(w$,xi$):IF xi$(2)=w$:RETurn 2:ELSE :RETurn 0:END DEFine // pri // DEFine PROCedure pri:LOCal vi$(3,4):vi$(2)="ab":qri:END DEFine // DEFine PROCedure qri:PRINT fni("ab",vi$);vi$(2):END DEFine => 2ab
+REFERENCE xj(0) // DEFine PROCedure setj(xj):xj(2)=xj(2)+1:END DEFine // prj // DEFine PROCedure prj:LOCal vj(3):vj(2)=7:qrj:PRINT vj(2):END DEFine // DEFine PROCedure qrj:setj vj:END DEFine => 8
+REFERENCE xk(0) // DEFine PROCedure setk(xk):xk(2)=xk(2)+1:END DEFine // DIM vk(3):vk(2)=1:prk:PRINT vk(2) // DEFine PROCedure prk:LOCal vk(4):vk(2)=7:qrk:PRINT vk(2):END DEFine // DEFine PROCedure qrk:setk vk:vk(1)=3:PRINT vk(1):END DEFine => 3 8 1
+REFERENCE xl(0) // DEFine FuNction fnl(xl):RETurn xl(2):END DEFine // REFERENCE yl(0) // DEFine PROCedure prl(yl):qrl:END DEFine // DEFine PROCedure qrl:PRINT fnl(yl):END DEFine // DIM vl(3):vl(2)=8:prl vl => 8
+not turbo: prm // DEFine PROCedure prm:LOCal vm(3):vm(2)=5:qrm:PRINT vm(2):END DEFine // DEFine PROCedure qrm:incm vm(2):END DEFine // DEFine PROCedure incm(x):x=x+1:PRINT x:END DEFine => 6 6
+prn // DEFine PROCedure prn:LOCal vn(3,6):qrn:END DEFine // DEFine PROCedure qrn:PRINT DIMN(vn);DIMN(vn,2):END DEFine => 36
+REFERENCE xo(0) // DEFine FuNction fno(xo):RETurn xo(2):END DEFine // DIM ko(3):pro:PRINT ko(3) // DEFine PROCedure pro:LOCal vo(3):vo(2)=3:qro:END DEFine // DEFine PROCedure qro:ko(fno(vo))=9:END DEFine => 9
+not turbo: REFERENCE xq(0) // DEFine FuNction fnq(xq):RETurn xq(2):END DEFine // vq=1:prq:PRINT vq // DEFine PROCedure prq:LOCal vq(3):vq(2)=4:qrq:END DEFine // DEFine PROCedure qrq:PRINT fnq(vq):END DEFine => 4 1
+REFERENCE xab$(0,0) // DEFine FuNction fnab(xab$):IF xab$(2)="ab":RETurn 2:ELSE :RETurn 0:END DEFine // prab // DEFine PROCedure prab:LOCal wab$(3,4):qrab:PRINT wab$(3):END DEFine // DEFine PROCedure qrab:wab$(2)="ab":PRINT fnab(wab$):wab$(3)="cd":END DEFine => 2 cd
+REFERENCE xac(0) // DEFine FuNction fnac(xac):RETurn xac(1)+xac(2):END DEFine // prac // DEFine PROCedure prac:LOCal wac(3):qrac:PRINT wac(1):END DEFine // DEFine PROCedure qrac:wac(1)=3:wac(2)=4:PRINT fnac(wac):END DEFine => 7 3
+# An array of a routine that has returned is out of reach: here wa is a new simple variable.
+not turbo: praa:qraa // DEFine PROCedure praa:LOCal wa(3):wa(1)=2:PRINT wa(1):END DEFine // DEFine PROCedure qraa:setaa wa:PRINT wa+1:END DEFine // DEFine PROCedure setaa(x):x=3:END DEFine => 2 4
+
+# A string array passed to a routine: x$(2) is its second element there, and not a character.
+REFERENCE xr$(0,0) // DEFine PROCedure shr(xr$):PRINT xr$(2);LEN(xr$(2)):xr$(2)="wxyz":PRINT xr$(2):END DEFine // DIM vr$(3,4):vr$(2)="ab":shr vr$:PRINT vr$(2) => ab2 wxyz wxyz
+REFERENCE xs$(0,0) // DEFine PROCedure shs(xs$):PRINT xs$(2,1);xs$(2,2 TO 2):END DEFine // DIM vs$(3,4):vs$(2)="ab":shs vs$ => ab
+REFERENCE yt$(0,0) // DEFine PROCedure prt(yt$):sht yt$:END DEFine // REFERENCE xt$(0,0) // DEFine PROCedure sht(xt$):PRINT xt$(2):END DEFine // DIM vt$(3,4):vt$(2)="ab":prt vt$ => ab
+REFERENCE yu$(0,0) // DEFine PROCedure pru(yu$):qru:END DEFine // DEFine PROCedure qru:shu yu$:PRINT yu$(2):END DEFine // REFERENCE xu$(0,0) // DEFine PROCedure shu(xu$):PRINT xu$(2):xu$(2)="cd":END DEFine // DIM vu$(3,4):vu$(2)="ab":pru vu$ => ab cd
+REFERENCE xv(0,0) // DEFine PROCedure shv(xv):PRINT DIMN(xv);DIMN(xv,2):END DEFine // DIM vv(3,6):shv vv => 36
+REFERENCE xw$(0,0) // DEFine PROCedure shw(xw$):xw$(1)="abcdefgh":END DEFine // DIM vw$(3,4):shw vw$:PRINT vw$(1) => abcd
+REFERENCE xx$(0,0) // DEFine PROCedure shx(xx$):rx$=xx$(9):END DEFine // DIM vx$(3,4):shx vx$ => error-4
+pry // DEFine PROCedure pry:LOCal vy$(3,4):vy$(1)="ab":qry:PRINT vy$(1):END DEFine // DEFine PROCedure qry:vy$(1)=vy$(1)&"cdef":PRINT vy$(1);LEN(vy$(1)):END DEFine => abcd4 abcd
+prz // DEFine PROCedure prz:LOCal vz$:vz$="abc":qrz:PRINT vz$:END DEFine // DEFine PROCedure qrz:PRINT vz$(2):vz$(2)="X":END DEFine => b aXc
+
+# Values that were never set, a range of RND, TAN, large INT, and no key pressed. The tests' 68000 emulator has
+# no RND and no keyboard, and Turbo's own library prints 300000000.
+DIM za(3),zb$(2,4):PRINT za(1);"/";zb$(1);"/";LEN(zb$(1)) => 0//0
+prza // DEFine PROCedure prza:LOCal zc(2):PRINT zc(1):END DEFine => 0
+not turbo: PRINT RND(10 TO 20)>=10!RND(10 TO 20)<=20!RND(5 TO 5) => 1 1 5
+PRINT INT(TAN(1)*1000)!INT(-2.5) => 1557 -3
+not turbo: PRINT INT(3E8)!INT(-3E8-.5) => 3E8 -3E8
+not turbo: PRINT LEN(INKEY$)!CODE(INKEY$) => 0 0
+
+# The ROM scales a number by tens in its own arithmetic and rounds its 8th digit, a tie away from 0. Turbo prints 9
+# digits. Its library's short way for x+1 gave 1 for an x of 2^31 or more; SB corrects that.
+not turbo: PRINT 2^-11!3*2^-10!38.640625!4.2890625!1628574.5!53378465!-25.765625 => 4.882813E-4 2.929688E-3 38.64063 4.289063 1.628575E6 5.337847E7 -25.76563
+bga=2^31:bgb=bga+1:bgc=bga+2:bgd=2*bga:bge=bgd+2:bgf=2*bgd:bgg=bgf+4 // PRINT bgb-bga!bgc-bga!bge-bgd!bgg-bgf!1+bga-bga => 2 2 4 8 2
+bgh=2^31:bgi=1+bgh:bgj=-bgh-1 // PRINT bgi-bgh!bgj+bgh!-bgh+1+bgh => 2 -2 0
+bgk=2^30 // PRINT bgk==bgk+1!INT(bgk+.5)==bgk => 1 1
+PRINT 1.0000E-305==1E-305!1000E-308==1E-305!1.23E-307/1E-307 => 1 1 1.23
+not turbo: PRINT 1.23E-307!1.23*1E-307!1E-305!1.0000E-305!.00001E-300!1.7976931348E308 => 1.23E-307 1.23E-307 1E-305 1E-305 1E-305 1.797693E308
+not turbo: a$="1.0000E-305":PRINT a$+0!"123456E300"/1E300 => 1E-305 123456

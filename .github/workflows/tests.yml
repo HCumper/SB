@@ -1,0 +1,50 @@
+# Builds SB and runs every test, in parts that run side by side.
+name: Tests
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  runtime:
+    name: Interpreter and runtime
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          # The SDK that releases are built with, and the runtime that the tests run on.
+          dotnet-version: |
+            10.0.x
+            11.0.100
+      - run: dotnet test .\SBRuntimeTests\SBRuntimeTests.fsproj
+
+  compiler:
+    name: Compiler ${{ matrix.part }}/8
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [ 1, 2, 3, 4, 5, 6, 7, 8 ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.100
+      # Without gcc the tests of the C back end would be left out silently, so stop here if there is none.
+      - run: gcc --version
+      - run: dotnet build .\SBTests\SBTests.fsproj
+      - run: dotnet test .\SBTests\SBTests.fsproj --no-build -- "NUnit.Where=partition == ${{ matrix.part }}/8"

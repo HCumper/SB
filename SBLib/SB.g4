@@ -252,7 +252,7 @@ forTerminator:
 repeatStmt:
     Repeat ID (
         Colon stmtlist (Colon endRepeat ID?)? // short form
-        | Newline repeatBodyLine* repeatTerminator
+        | (Colon Comment)? Newline repeatBodyLine* repeatTerminator
     )
 ;
 
@@ -519,8 +519,9 @@ Newline: '\r'? '\n';
 Let: 'LET' -> skip;
 
 // ---------- Comments ----------
-// REMark, or its short form REM, consumes to end of line as a single token
-Comment: 'REMark' ~[\r\n]* | 'REM' (~[0-9A-Za-z_%$\r\n] ~[\r\n]*)?;
+// REMark, or its short form REM, consumes to end of line as a single token.
+// A name that only begins with it, such as remark_1 or remaining, is an ID, as on the QL.
+Comment: 'REMark' (~[0-9A-Z_\r\n] ~[\r\n]*)? | 'REM' (~[0-9A-Z_%$\r\n] ~[\r\n]*)?;
 
 // ---------- Identifiers ----------
 // Must appear after ALL keyword rules so keywords take lexer precedence

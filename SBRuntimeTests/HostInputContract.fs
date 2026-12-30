@@ -29,6 +29,8 @@ type ScriptedDisplayHarness =
     { Host: IRuntimeHost
       Display: IDisplaySurface
       EnqueueScreenLine: int -> string -> unit
+      // In one step, so that the running program can't take the line before the flush.
+      EnqueueThenFlush: int -> string -> unit
       FlushPendingInput: unit -> unit }
 
 let createAvaloniaHarness () =
@@ -96,6 +98,11 @@ let createScriptedDisplayHarness () =
             lock gate (fun () ->
                 let queue = getQueue channelId
                 queue.Enqueue(text))
+      EnqueueThenFlush =
+        fun channelId text ->
+            lock gate (fun () ->
+                (getQueue channelId).Enqueue text
+                host.Input.Flush())
       FlushPendingInput =
         fun () ->
             lock gate (fun () ->
@@ -297,8 +304,7 @@ let runQueuedFlushScenario (channelId: int) =
 
     Assert.That(waitForPaneTextInDisplay harness.Display channelId "Prompt" 3000, Is.True, $"Timed out waiting for scripted channel #{channelId} prompt.")
 
-    harness.EnqueueScreenLine channelId "STALE"
-    harness.Host.Input.Flush()
+    harness.EnqueueThenFlush channelId "STALE"
 
     Assert.That(worker.Join(500), Is.False, $"Interpreter should still be waiting after flushing scripted channel #{channelId} input.")
 
@@ -312,8 +318,7 @@ let runQueuedBuiltInFlushScenario () =
 
     Assert.That(waitForPaneTextInDisplay harness.Display 1 "WHICH LEVEL?" 3000, Is.True, "Timed out waiting for scripted prompt after FLUSH.")
 
-    harness.EnqueueScreenLine 1 ""
-    harness.Host.Input.Flush()
+    harness.EnqueueThenFlush 1 ""
     harness.EnqueueScreenLine 1 "2"
 
     assertCompleted worker getResult "WHICH LEVEL?|2" "after scripted FLUSH followed by prompt input"

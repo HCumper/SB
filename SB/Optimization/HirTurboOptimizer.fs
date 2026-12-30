@@ -87,7 +87,7 @@ let private foldIntegers op a b =
 let private foldComparison op a b =
     let answer =
         match op with
-        | Equal -> Some(a = b) | NotEqual -> Some(a <> b)
+        | Equal | AlmostEqual -> Some(a = b) | NotEqual -> Some(a <> b)
         | LessThan -> Some(a < b) | LessThanOrEqual -> Some(a <= b)
         | GreaterThan -> Some(a > b) | GreaterThanOrEqual -> Some(a >= b)
         | _ -> None
@@ -297,7 +297,7 @@ let validate (before: HirProgram) (after: HirProgram) =
         | _ -> []
     let channelContract = function Some(ExplicitChannel e) | Some(ImplicitChannel e) -> exprContract e | None -> []
     let rec contract body = body |> List.collect (function
-        | LineNumber(n, p) -> [ $"line:{n}:{p}" ]
+        | LineNumber(n, p) | SourceLine(n, p) -> [ $"line:{n}:{p}" ]
         | Goto(e, p) -> [ $"goto:{e}:{p}" ] | Gosub(e, p) -> [ $"gosub:{e}:{p}" ]
         | OnGoto(e, targets, p) -> [ $"on-goto:{e}:{targets}:{p}" ]
         | OnGosub(e, targets, p) -> [ $"on-gosub:{e}:{targets}:{p}" ]

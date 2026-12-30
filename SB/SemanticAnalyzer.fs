@@ -4,6 +4,7 @@ open Types
 open ProcessingTypes
 open ScopeNames
 open SymbolTableManager
+open System.Collections.Generic
 open FSharpPlus
 open FSharpPlus.Data
 open SyntaxAst
@@ -46,7 +47,7 @@ let private popLoop (state: ProcessingState) =
     | _ :: rest -> { state with ActiveLoops = rest }
     | [] -> state
 
-let private validateLoopControl name pos (state: ProcessingState) =
+let private validateLoopControl isNext name pos (state: ProcessingState) =
     let normalized = normalizeLoopName name
     let loopExists =
         if normalized = "" then not state.ActiveLoops.IsEmpty
@@ -55,6 +56,10 @@ let private validateLoopControl name pos (state: ProcessingState) =
     if loopExists then
         state
     else
+    match (if isNext then tryFindOneLineLoop state.CurrentScope name state.Ast else None) with
+    | Some loop ->
+        appendWarning SemanticDiagnosticCode.InvalidLoopControl (Some name) (Some pos) $"NEXT {name} does nothing, because the loop FOR {name} at {describeSourcePosition loop} is on one line and ends there. (If EXIT or GO TO left that loop early, the QL would go on with it.)" state
+    | None ->
         appendDiagnostic SemanticDiagnosticCode.InvalidLoopControl (if normalized = "" then None else Some name) (Some pos) $"Loop control target '{name}' is not active at {pos.EditorLineNo}:{pos.Column}" state
 
 let private validateClosingName construct openingName closingName (closingLine: int option) pos (state: ProcessingState) =
@@ -92,8 +97,11 @@ let private recordParameterSymbol routineName parameterName resolvedName (state:
           Name = normalizeIdentifier resolvedName }
     { state with ParameterSymbols = Map.add (normalizeIdentifier routineName, normalizeIdentifier parameterName) resolved state.ParameterSymbols }
 
-let private canUseDynamicScopeFallback (state: ProcessingState) =
+/// Whether a name that is not declared here can be a variable of the routine that called this one.
+/// A clause of the main program can use any routine's names: it runs where the error happens.
+let private canUseDynamicScopeFallback name (state: ProcessingState) =
     state.CurrentScope <> globalScope
+    || state.InClause && state.SymTab |> Map.exists (fun scope table -> scope <> globalScope && table.Symbols.ContainsKey(normalizeIdentifier name))
 
 let private isStaticallyResolved state name =
     tryResolveSymbol state.CurrentScope name state.SymTab |> Option.isSome
@@ -277,7 +285,9 @@ and private collectWritableDeclarations mode expr =
         | Identifier(_, pos, name)
         | PostfixName(_, pos, name, None) ->
             do! State.put (ensureWritableDeclared mode currentState.CurrentScope name pos currentState)
-        | PostfixName(_, pos, name, Some _) ->
+        // Inside a routine this may be an array of a routine that calls it, and in a clause one of the
+        // routine that had the error: see declareSharedVariables.
+        | PostfixName(_, pos, name, Some _) when currentState.CurrentScope = globalScope && not currentState.InClause ->
             if not (BuiltIns.isCallableBuiltIn name) then
                 do! State.put (ensureWritableDeclared mode currentState.CurrentScope name pos currentState)
         | _ -> ()
@@ -411,8 +421,11 @@ and collectDeclarations (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
                 }
             do! collectClauses clauses
 
-        | WhenStmt(_, _, body, _) ->
+        | WhenStmt(_, condition, body, _) ->
+            do! State.put { currentState with InClause = condition.IsNone }
             do! collectDeclarationLineList mode body
+            let! afterBody = State.get
+            do! State.put { afterBody with InClause = false }
 
         | ReturnStmt _
         | RestoreStmt _
@@ -443,7 +456,7 @@ and private resolveExpr mode expr : State<ProcessingState, unit> =
         // deferred to inferExprType so those concerns stay centralized.
         | PostfixName(_, pos, name, None) ->
             let nextState =
-                if canUseDynamicScopeFallback currentState && not (isStaticallyResolved currentState name) then
+                if canUseDynamicScopeFallback name currentState && not (isStaticallyResolved currentState name) then
                     currentState
                 else
                     referenceSymbol None name pos currentState
@@ -460,7 +473,7 @@ and private resolveExpr mode expr : State<ProcessingState, unit> =
             do! State.put recordedState
         | PostfixName(_, pos, name, Some args) ->
             let nextState =
-                if canUseDynamicScopeFallback currentState && not (isStaticallyResolved currentState name) then
+                if canUseDynamicScopeFallback name currentState && not (isStaticallyResolved currentState name) then
                     currentState
                 else
                     referenceSymbol None name pos currentState
@@ -496,7 +509,7 @@ and private resolveExpr mode expr : State<ProcessingState, unit> =
         | Identifier(_, _, "") -> ()
         | Identifier(_, pos, name) ->
             let nextState =
-                if canUseDynamicScopeFallback currentState && not (isStaticallyResolved currentState name) then
+                if canUseDynamicScopeFallback name currentState && not (isStaticallyResolved currentState name) then
                     currentState
                 else
                     referenceSymbol None name pos currentState
@@ -543,7 +556,7 @@ and private resolveWritableExpr mode expr : State<ProcessingState, unit> =
         let nextState, args =
             match expr with
             | Identifier(_, _, name)
-            | PostfixName(_, _, name, _) when canUseDynamicScopeFallback currentState && not (isStaticallyResolved currentState name) ->
+            | PostfixName(_, _, name, _) when canUseDynamicScopeFallback name currentState && not (isStaticallyResolved currentState name) ->
                 currentState,
                 match expr with
                 | PostfixName(_, _, _, Some args) -> args
@@ -560,9 +573,12 @@ and private resolveWritableExpr mode expr : State<ProcessingState, unit> =
                     recordResolvedSymbol currentState.CurrentScope expr resolvedScope (Symbol.normalizedName symbol) withTargetType
                 | None -> withTargetType
             | _ -> withTargetType
-        let typedArgsState = inferExprList args recordedState
-        do! State.put typedArgsState
+        // The indexes are resolved before they are typed, as in any other expression: resolving
+        // marks the arrays they pass whole, as in k(find(n$,3))=1.
+        do! State.put recordedState
         do! resolveExprList mode args
+        let! stateAfterArgs = State.get
+        do! State.put (inferExprList args stateAfterArgs)
     }
 
 and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingState, unit> =
@@ -623,7 +639,7 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
 
         // Assignment is the densest statement-level semantic path:
         // resolve the writable target, resolve the RHS, infer the RHS type,
-        // propagate any folded constant value onto the target symbol, then
+        // note it for the target symbol, then
         // finally validate assignment compatibility using the target's pre- and
         // post-update types.
         //
@@ -637,7 +653,7 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
             let rhsType, stateAfterRhs = inferExprType stateAfterResolution rhs
             let rhsValue = tryEvaluateConstantExpr stateAfterRhs rhs
             let lhsType = inferWritableTargetType stateAfterRhs lhs
-            let stateAfterUpdate = updateWritableTargetType lhs rhsType rhsValue stateAfterRhs
+            let stateAfterUpdate = updateWritableTargetType lhs rhsType stateAfterRhs
             let stateWithRecordedTypes =
                 stateAfterUpdate
                 |> recordExprType stateAfterResolution.CurrentScope rhs rhsType
@@ -823,7 +839,7 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
                 | [] -> SBType.Integer
                 | first :: rest -> List.fold classifyNumericResultType first rest
             let counterExpr = mkIdentifier pos name
-            let stateAfterCounter = updateWritableTargetType counterExpr counterType None typedBoundsState
+            let stateAfterCounter = updateWritableTargetType counterExpr counterType typedBoundsState
             let finalState =
                 if List.zip boundExprs boundTypes |> List.exists (fun (expr, t) -> not (isConvertibleToNumber stateAfterBounds expr t)) then
                     appendDiagnostic SemanticDiagnosticCode.InvalidForBounds None (Some pos) $"FOR bounds and step must be numeric at {pos.EditorLineNo}:{pos.Column}" (recordTargetType stateAfterBounds.CurrentScope counterExpr counterType stateAfterCounter)
@@ -923,7 +939,11 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
                         typedConditionState
                 do! State.put finalState
             | None -> ()
+            let! beforeBody = State.get
+            do! State.put { beforeBody with InClause = condition.IsNone }
             do! resolveLineList mode body
+            let! afterBody = State.get
+            do! State.put { afterBody with InClause = false }
 
         | ReturnStmt(_, value)
         | RestoreStmt(_, value) ->
@@ -963,9 +983,8 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
                     | _ -> ()
                 | _ -> ()
 
-        | ExitStmt(pos, name)
-        | NextStmt(pos, name) ->
-            do! State.put (validateLoopControl name pos currentState)
+        | ExitStmt(pos, name) -> do! State.put (validateLoopControl false name pos currentState)
+        | NextStmt(pos, name) -> do! State.put (validateLoopControl true name pos currentState)
 
         | Remark _ -> ()
     }
@@ -975,15 +994,63 @@ and private resolveStmt (mode: SymbolAddMode) (node: Stmt) : State<ProcessingSta
 /// toolkit's PFPAGEBBOXGET x,y, or a DEFine PROCedure that assigns its parameter. Turbo, which
 /// knows every name as a variable, compiles these too. Such a name is declared here, after the
 /// routines and the toolkit names are known. A ROM keyword takes values, so an undeclared name
-/// passed to one (INK GREEN%) is still reported.
-let private declareArgumentVariables mode (Program(_, lines)) (initialState: ProcessingState) =
-    let mutable state = initialState
+/// passed to one (INK GREEN%) is still reported. A name that a routine assigns with a subscript is
+/// declared here too. But either may be an array that is a LOCal or a parameter of a routine that
+/// calls this one, directly or through others. No call or assignment creates an array, so that name
+/// is left to be found when the program runs. A clause of the main program can use the names of the
+/// routine that had the error, and finds a variable without a value if that has no such name.
+let private declareSharedVariables mode (Program(_, lines)) (initialState: ProcessingState) =
+    let passedNames = ResizeArray<string * string * SourcePosition>()
+    let subscriptedTargets = ResizeArray<string * string * SourcePosition>()
+    let routinesNamesInClauses = ResizeArray<string * string * SourcePosition>()
+    let mutable inClause = false
+    // The routines that use each name, so those that call a routine, and the routines' own arrays.
+    let users = Dictionary<string, HashSet<string>>()
+    let routineArrays = HashSet<string * string>()
+    for KeyValue(scopeName, table) in initialState.SymTab do
+        for KeyValue(name, symbol) in table.Symbols do
+            if scopeName <> globalScope && symbol.IsArraySym then
+                routineArrays.Add(normalizeIdentifier scopeName, name) |> ignore
+    let noteUse scope name =
+        let key = normalizeIdentifier name
+        if not (users.ContainsKey key) then users[key] <- HashSet<string>()
+        users[key].Add(normalizeIdentifier scope) |> ignore
+    // A parameter is an array if its routine or a REFERENCE subscripts it, but s$(2) may be a character.
+    let noteSubscripts scope name (args: Expr list) =
+        let key = normalizeIdentifier name
+        match Map.tryFind scope initialState.SymTab |> Option.bind (fun table -> Map.tryFind key table.Symbols) with
+        | Some(ParameterSym _) when args.Length > 1 || not (key.EndsWith '$') ->
+            routineArrays.Add(normalizeIdentifier scope, key) |> ignore
+        | _ -> ()
+    let isCallersArray scope name =
+        let visited = HashSet<string>()
+        let rec isSeenFrom routine =
+            match users.TryGetValue routine with
+            | true, callers ->
+                callers
+                |> Seq.exists (fun caller ->
+                    visited.Add caller
+                    && (routineArrays.Contains(caller, normalizeIdentifier name) || isSeenFrom caller))
+            | _ -> false
+        isSeenFrom (normalizeIdentifier scope)
     let takesReferences scope name =
         not (BuiltIns.isCallableBuiltIn name || BuiltIns.isCoreKeyword name || isInputStatement name)
-        && match tryResolveSymbol scope name state.SymTab with
+        && match tryResolveSymbol scope name initialState.SymTab with
            | Some(_, (ProcedureSym _ | FunctionSym _ | BuiltInSym _)) -> true
            | _ -> false
+    let noteInClause scope name pos =
+        if inClause && scope = globalScope then
+            let declared =
+                initialState.SymTab
+                |> Map.toList
+                |> List.choose (fun (scopeName, table) -> if scopeName = globalScope then None else Map.tryFind (normalizeIdentifier name) table.Symbols)
+            if not declared.IsEmpty && not (declared |> List.exists _.IsArraySym) then
+                routinesNamesInClauses.Add(scope, name, pos)
     let rec expr scope node =
+        match node with
+        | PostfixName(_, pos, name, _)
+        | Identifier(_, pos, name) -> noteInClause scope name pos
+        | _ -> ()
         match node with
         | GroupedExpr(_, _, inner)
         | UnaryExpr(_, _, _, inner) -> expr scope inner
@@ -991,20 +1058,29 @@ let private declareArgumentVariables mode (Program(_, lines)) (initialState: Pro
         | BinaryExpr(_, _, _, lhs, rhs) ->
             expr scope lhs
             expr scope rhs
-        | PostfixName(_, _, name, Some args) -> call scope name args
-        | PostfixName _
-        | Identifier _
+        | PostfixName(_, _, name, Some args) ->
+            noteSubscripts scope name args
+            call scope name args
+        | PostfixName(_, _, name, None)
+        | Identifier(_, _, name) -> noteUse scope name
         | NumberLiteral _
         | StringLiteral _ -> ()
     and call scope name args =
+        noteUse scope name
         let byReference = takesReferences scope name
         for arg in args do
             match withoutArgumentSeparator arg with
             | Identifier(_, pos, argName)
             | PostfixName(_, pos, argName, None) when byReference && argName <> "" ->
-                if (tryResolveSymbol scope argName state.SymTab).IsNone then
-                    state <- ensureWritableDeclared mode scope argName pos state
+                noteUse scope argName
+                passedNames.Add(scope, argName, pos)
             | other -> expr scope other
+    let target scope node =
+        match node with
+        | PostfixName(_, pos, name, Some _) when (scope <> globalScope || inClause) && not (BuiltIns.isCallableBuiltIn name) ->
+            subscriptedTargets.Add(scope, name, pos)
+        | _ -> ()
+        expr scope node
     let rec line scope (Line(_, _, stmts)) = stmts |> List.iter (stmt scope)
     and block scope body =
         match body with
@@ -1014,18 +1090,21 @@ let private declareArgumentVariables mode (Program(_, lines)) (initialState: Pro
         match node with
         | ProcedureDef(_, name, _, body, _, _)
         | FunctionDef(_, name, _, body, _, _) -> body |> List.iter (line name)
+        | ProcedureCall(_, name, args) when isInputStatement name ->
+            args |> List.iter (withoutArgumentSeparator >> target scope)
         | ProcedureCall(_, name, args) -> call scope name args
         | ChannelProcedureCall(_, name, channel, args)
         | ImplicitChannelProcedureCall(_, name, channel, args) ->
             expr scope channel
-            call scope name args
+            if isInputStatement name then args |> List.iter (withoutArgumentSeparator >> target scope)
+            else call scope name args
         | DimStmt(_, items) -> items |> List.iter (snd >> List.iter (expr scope))
         | LocalStmt(_, items) -> items |> List.iter (snd >> Option.iter (List.iter (expr scope)))
         | ManifestStmt(_, items) -> items |> List.iter (snd >> expr scope)
         | Assignment(_, lhs, rhs) ->
-            expr scope lhs
+            target scope lhs
             expr scope rhs
-        | ReadStmt(_, items)
+        | ReadStmt(_, items) -> items |> List.iter (target scope)
         | ReferenceStmt(_, items)
         | DataStmt(_, items) -> items |> List.iter (expr scope)
         | ForStmt(_, _, prefix, start, finish, suffix, step, body, _) ->
@@ -1043,7 +1122,9 @@ let private declareArgumentVariables mode (Program(_, lines)) (initialState: Pro
                 body |> Option.iter (block scope)
         | WhenStmt(_, condition, body, _) ->
             condition |> Option.iter (expr scope)
+            inClause <- condition.IsNone
             body |> List.iter (line scope)
+            inClause <- false
         | GotoStmt(_, target)
         | GosubStmt(_, target) -> expr scope target
         | OnGotoStmt(_, selector, targets)
@@ -1055,7 +1136,16 @@ let private declareArgumentVariables mode (Program(_, lines)) (initialState: Pro
         | NextStmt _
         | Remark _ -> ()
     lines |> List.iter (line globalScope)
-    state
+    let declareUnlessArray state (scope, name, pos) =
+        if isCallersArray scope name then state else ensureWritableDeclared mode scope name pos state
+    let isRoutinesArray name = routineArrays |> Seq.exists (fun (_, array) -> array = normalizeIdentifier name)
+    let stateWithTargets =
+        (initialState, subscriptedTargets)
+        ||> Seq.fold (fun state (scope, name, pos) ->
+            if scope = globalScope && isRoutinesArray name then state else declareUnlessArray state (scope, name, pos))
+    (stateWithTargets, Seq.append routinesNamesInClauses passedNames)
+    ||> Seq.fold (fun state (scope, name, pos) ->
+        if (tryResolveSymbol scope name state.SymTab).IsSome then state else declareUnlessArray state (scope, name, pos))
 
 let addToTable (mode: SymbolAddMode) (node: Ast) (_incomingState: ProcessingState) : State<ProcessingState, unit> =
     monad {
@@ -1070,6 +1160,6 @@ let addToTable (mode: SymbolAddMode) (node: Ast) (_incomingState: ProcessingStat
         // from trying to resolve uses while declarations are still incomplete.
         do! collectDeclarationLineList mode children
         let! declared = State.get
-        do! State.put (declareArgumentVariables mode node declared)
+        do! State.put (declareSharedVariables mode node declared)
         do! resolveLineList mode children
     }

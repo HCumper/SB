@@ -117,6 +117,7 @@ let ``fillImplicitTypesAndModifyNamesInState updates symbol type to Integer when
           RoutineSymbols = Map.empty
           ParameterSymbols = Map.empty
           ActiveLoops = []
+          InClause = false
           WholeArrayArguments = Set.empty }
     let updatedState = fillImplicitTypesAndModifyNamesInState state
     let updatedSymbol = updatedState.SymTab["global"].Symbols[normalizeIdentifier "var"]
@@ -148,6 +149,7 @@ let ``fillImplicitTypesAndModifyNamesInState updates symbol type to String when 
           RoutineSymbols = Map.empty
           ParameterSymbols = Map.empty
           ActiveLoops = []
+          InClause = false
           WholeArrayArguments = Set.empty }
     let updatedState = fillImplicitTypesAndModifyNamesInState state
     let updatedSymbol = updatedState.SymTab["global"].Symbols[normalizeIdentifier "var"]
@@ -179,6 +181,7 @@ let ``fillImplicitTypesAndModifyNamesInState applies implicit typing case-insens
           RoutineSymbols = Map.empty
           ParameterSymbols = Map.empty
           ActiveLoops = []
+          InClause = false
           WholeArrayArguments = Set.empty }
     let updatedState = fillImplicitTypesAndModifyNamesInState state
     let updatedSymbol = updatedState.SymTab["global"].Symbols[normalizeIdentifier "VAR"]
@@ -210,6 +213,7 @@ let ``fillImplicitTypesAndModifyNamesInState updates symbol type to Real when ru
           RoutineSymbols = Map.empty
           ParameterSymbols = Map.empty
           ActiveLoops = []
+          InClause = false
           WholeArrayArguments = Set.empty }
     let updatedState = fillImplicitTypesAndModifyNamesInState state
     let updatedSymbol = updatedState.SymTab["global"].Symbols[normalizeIdentifier "var"]

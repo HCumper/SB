@@ -16,9 +16,6 @@ module BuiltInFunctions =
     let private secondsSinceQlEpoch (clock: unit -> DateTime) =
         int64 (clock().ToUniversalTime().Subtract(qlEpoch).TotalSeconds)
 
-    let private fromQlSeconds (seconds: int64) =
-        qlEpoch.AddSeconds(float seconds)
-
     /// The QL counts waiting time in frames, 50 a second.
     let private ticksPerFrame = TimeSpan.TicksPerSecond / 50L
 
@@ -103,46 +100,27 @@ module BuiltInFunctions =
         | "ATAN" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (Math.Atan(RuntimeValues.normalizeNumber value)))
         | "CHR$" ->
             oneArg (fun value ->
-                let codePoint = RuntimeValues.toInt value &&& 255
+                let codePoint = RuntimeValues.toWord value &&& 255
                 Text(string (char codePoint)))
-        | "COS" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (Math.Cos(RuntimeValues.normalizeNumber value)))
+        | "COS" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (QlFloat.cosine (RuntimeValues.normalizeNumber value)))
         | "COT" ->
-            oneArg (fun value ->
-                let tangent = Math.Tan(RuntimeValues.normalizeNumber value)
-                RuntimeValues.makeNumeric isFloat (1.0 / tangent))
-        | "DATE$" ->
-            match args with
-            | [] ->
-                let text =
-                    clock().ToUniversalTime().ToString("yyyy MMM dd HH:mm:ss", CultureInfo.InvariantCulture)
-                Result.Ok(Text text)
-            | [ value ] ->
-                let text =
-                    (fromQlSeconds (int64 (RuntimeValues.toInt value)))
-                        .ToString("yyyy MMM dd HH:mm:ss", CultureInfo.InvariantCulture)
-                Result.Ok(Text text)
-            | _ -> Result.Error(ArityMismatch $"Built-in function '{name}' expects zero or one argument.")
+            oneArg (fun value -> RuntimeValues.makeNumeric isFloat (QlFloat.cotangent (RuntimeValues.normalizeNumber value)))
+        | "DATE$"
         | "DAY$" ->
+            let written = if normalized = "DAY$" then RuntimeValues.dayName else RuntimeValues.dateText
             match args with
-            | [] ->
-                let text = clock().ToUniversalTime().ToString("dddd", CultureInfo.InvariantCulture)
-                Result.Ok(Text text)
-            | [ value ] ->
-                let text =
-                    (fromQlSeconds (int64 (RuntimeValues.toInt value)))
-                        .ToString("dddd", CultureInfo.InvariantCulture)
-                Result.Ok(Text text)
+            | [] -> Result.Ok(Text(written (secondsSinceQlEpoch clock)))
+            | [ value ] -> Result.Ok(Text(written (int64 (RuntimeValues.toInt value))))
             | _ -> Result.Error(ArityMismatch $"Built-in function '{name}' expects zero or one argument.")
-        | "DEG" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (RuntimeValues.normalizeNumber value * 180.0 / Math.PI))
+        | "DEG" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (QlFloat.toDegrees (RuntimeValues.normalizeNumber value)))
         | "EOF" ->
             oneArg (fun value ->
-                if isEndOfFile (RuntimeValues.toInt value) then RuntimeValues.ofInt 1
-                else RuntimeValues.ofInt 0)
-        | "EXP" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (Math.Exp(RuntimeValues.normalizeNumber value)))
+                RuntimeValues.ofFloat (if isEndOfFile (RuntimeValues.toInt value) then 1.0 else 0.0))
+        | "EXP" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (QlFloat.exponential (RuntimeValues.normalizeNumber value)))
         | "FILL$" ->
             match args with
             | [ source; length ] ->
-                match RuntimeValues.fillString (RuntimeValues.toText source) (RuntimeValues.toInt length) with
+                match RuntimeValues.fillString (RuntimeValues.toText source) (RuntimeValues.toWord length) with
                 | Some text -> Result.Ok(Text text)
                 | None -> Result.Error(UnsupportedArguments "FILL$ needs a string that is not empty and a length of 0 or more.")
             | _ -> Result.Error(ArityMismatch $"Built-in function '{name}' expects two arguments.")
@@ -158,7 +136,7 @@ module BuiltInFunctions =
                     | Some { KeyCode = keyCode } -> keyCode
                     | None -> 0
                 RuntimeValues.ofInt value)
-        | "INT" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (Math.Floor(RuntimeValues.normalizeNumber value)))
+        | "INT" -> oneArg (fun value -> RuntimeValues.ofFloat (QlFloat.wholePart (RuntimeValues.normalizeNumber value)))
         | "KEYROW" ->
             oneArg (fun value ->
                 let row = RuntimeValues.toInt value
@@ -191,7 +169,7 @@ module BuiltInFunctions =
             match args with
             | [] -> Result.Ok(RuntimeValues.makeNumeric isFloat Math.PI)
             | _ -> Result.Error(ArityMismatch $"Built-in function '{name}' expects no arguments.")
-        | "RAD" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (RuntimeValues.normalizeNumber value * Math.PI / 180.0))
+        | "RAD" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (QlFloat.toRadians (RuntimeValues.normalizeNumber value)))
         | "ROUND" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (Math.Round(RuntimeValues.normalizeNumber value)))
         | "SGN" ->
             oneArg (fun value ->
@@ -201,14 +179,14 @@ module BuiltInFunctions =
                     elif number < 0.0 then -1.0
                     else 0.0
                 RuntimeValues.makeNumeric isFloat sign)
-        | "SIN" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (Math.Sin(RuntimeValues.normalizeNumber value)))
+        | "SIN" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (QlFloat.sine (RuntimeValues.normalizeNumber value)))
         | "STR$" -> oneArg (fun value -> Text(RuntimeValues.toText value))
         | "SQRT" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (Math.Sqrt(RuntimeValues.normalizeNumber value)))
-        | "TAN" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (Math.Tan(RuntimeValues.normalizeNumber value)))
+        | "TAN" -> oneArg (fun value -> RuntimeValues.makeNumeric isFloat (QlFloat.tangent (RuntimeValues.normalizeNumber value)))
         | "VAL" ->
             oneArg (fun value ->
                 match Double.TryParse(RuntimeValues.toText value, NumberStyles.Float ||| NumberStyles.AllowThousands, CultureInfo.InvariantCulture) with
-                | true, number -> RuntimeValues.ofFloat number
+                | true, number -> RuntimeValues.ofFloat (QlFloat.round number)
                 | false, _ -> RuntimeValues.ofInt 0)
         | "LEFT$" ->
             twoArgs (fun source length ->
@@ -223,8 +201,7 @@ module BuiltInFunctions =
         | "DATE" ->
             match args with
             | [] ->
-                let seconds = int (secondsSinceQlEpoch clock)
-                Result.Ok(RuntimeValues.ofInt seconds)
+                Result.Ok(RuntimeValues.ofFloat (float (int (secondsSinceQlEpoch clock))))
             | _ -> Result.Error(ArityMismatch $"Built-in function '{name}' expects no arguments.")
         | "INKEY$" ->
             parseKeyboardArgs ()
@@ -234,20 +211,22 @@ module BuiltInFunctions =
                     | Some { Character = Some ch } -> string ch
                     | Some { Character = None; KeyCode = keyCode } when keyCode >= 0 && keyCode <= 255 -> string (char keyCode)
                     | Some _ -> nullCharacterString
-                    | None -> nullCharacterString
+                    | None -> String.Empty
                 Text text)
         | "RND" ->
             match args with
             | [] -> Result.Ok(RuntimeValues.ofFloat (random().NextDouble()))
-            | [ Numeric lower; Numeric upper ] when allowRangePair ->
-                let lowerBound = RuntimeValues.toInt (Numeric lower)
-                let upperBound = RuntimeValues.toInt (Numeric upper)
-                let minimum = min lowerBound upperBound
-                let maximum = max lowerBound upperBound
-                Result.Ok(RuntimeValues.makeNumeric isFloat (double (random().Next(minimum, maximum + 1))))
-            | [ upper ] ->
-                let maxValue = max 1 (RuntimeValues.toInt upper)
-                Result.Ok(RuntimeValues.makeNumeric isFloat (double (random().Next(1, maxValue + 1))))
+            // RND(n) is RND(0 TO n).
+            | [ _ ]
+            | [ _; _ ] when args.Length = 1 || allowRangePair ->
+                let bounds = args |> List.map (fun value -> RuntimeValues.roundToInteger (RuntimeValues.toFloat value))
+                let first, last = (if args.Length = 1 then 0.0 else bounds.Head), List.last bounds
+                if not (RuntimeValues.fitsInteger first && RuntimeValues.fitsInteger last) then
+                    raise (SuperBasicError.Overflow())
+                elif first > last then
+                    Result.Error(UnsupportedArguments "RND's first number is larger than its last.")
+                else
+                    Result.Ok(RuntimeValues.ofInt (random().Next(int first, int last + 1)))
             | _ -> Result.Error(UnsupportedArguments $"Built-in function '{name}' received unsupported arguments.")
         | "REPL$" ->
             match args with

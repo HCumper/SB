@@ -154,8 +154,17 @@ module internal InteractiveInput =
                 tryGetScreenChannel host channelId
                 |> Option.defaultWith (fun () -> failwith $"Screen channel {channelId} is not available.")
 
+        // The program gets the QL's codes for ENTER and the cursor keys.
         let queueKeyForRuntime (keyInfo: KeyInfo) =
-            enqueueKey keyInfo
+            let code =
+                match keyInfo.KeyCode with
+                | 13 -> QlKeys.Enter
+                | 28 -> QlKeys.Left
+                | 29 -> QlKeys.Right
+                | 30 -> QlKeys.Up
+                | 31 -> QlKeys.Down
+                | code -> code
+            enqueueKey { keyInfo with KeyCode = code }
 
         member _.PulseGameplayKey() =
             lock gate (fun () -> beginGameplayKeyHold ())
