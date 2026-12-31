@@ -4,7 +4,7 @@ SB is a compiler and interpreter for SuperBASIC and Structured SuperBASIC. You c
 
 ## Compile and run your first QL program
 
-1. Download `SB-win-x64.zip` from the [SB 1.2.0 release](https://github.com/HCumper/SB/releases/tag/v1.2.0). Extract it to a writable folder and open PowerShell there. The ZIP includes the Windows runtime, compiler, and examples.
+1. Download `SB-win-x64.zip` from the [SB 1.3.0 release](https://github.com/HCumper/SB/releases/tag/v1.3.0). Extract it to a writable folder and open PowerShell there. The ZIP includes the Windows runtime, compiler, and examples.
 2. Run these commands in PowerShell.
 
    ```powershell
@@ -33,7 +33,7 @@ The supplied concordance counts and sorts words. In PowerShell, compile the same
 
 At the QL prompt, run `EXEC_W mdv1_con_native` and `EXEC_W mdv1_con_thread`. Each prints `concordance:7936`.
 
-Use `.\SB.exe --help` to see the other outputs and options. For source written for the original Turbo compiler, `--turbo-arguments` passes ordinary scalar parameters by value, and `--extensions=<names|file>` names the [toolkit keywords](turbo-dialect.md#toolkit-keywords) it calls that SB does not know. `--extensions=*` takes every procedure and function the program does not define as one. Under SB's default rules, assigning to a formal parameter can change the caller's matching variable.
+Use `.\SB.exe --help` to see the other outputs and options. For source written for the original Turbo compiler, `--turbo-arguments` passes ordinary scalar parameters by value, and `--extensions=<names|file>` names the [toolkit keywords](turbo-dialect.md#toolkit-keywords) it calls that SB does not know. `--extensions=*` takes every procedure and function the program does not define as one. A line such as `REMark %%win1_movemem_cde,0,12` [builds a file of extensions into the program](../README.md#extensions-built-into-the-program), as in Turbo. Under SB's default rules, assigning to a formal parameter can change the caller's matching variable.
 
 ## Build a generated C program on Windows
 

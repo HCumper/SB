@@ -1,6 +1,6 @@
 # How SB turns SuperBASIC into a QL executable
 
-SB runs on the development machine. When you choose the `turbo` backend, SB reads your SuperBASIC program, generates Motorola 68000 code, and writes an executable that QDOS can load. The Windows package includes the code generator and its Turbo runtime templates. Q-emuLator enters the picture when you want to **run** the resulting QL program. This guide follows SB 1.2.0. For installation and the first example, see the [Windows quick start](quickstart.md).
+SB runs on the development machine. When you choose the `turbo` backend, SB reads your SuperBASIC program, generates Motorola 68000 code, and writes an executable that QDOS can load. The Windows package includes the code generator and its Turbo runtime templates. Q-emuLator enters the picture when you want to **run** the resulting QL program. This guide follows SB 1.3.0. For installation and the first example, see the [Windows quick start](quickstart.md).
 
 ## One front end, several outputs
 
