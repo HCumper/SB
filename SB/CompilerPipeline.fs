@@ -896,6 +896,17 @@ type private CollectingErrorListener(lineMap: int array, basicLineNumbers: int o
                 | None -> $"line {source}:{charPositionInLine} {msg}"
             errors <- message :: errors
 
+/// Every remark of a program with its place, for those that ask the compiler for something. The
+/// syntax tree leaves out a remark at the end of a line such as FOR i=1 TO 3.
+let remarksIn (source: PreparedSource) =
+    let lexer = createLexer (AntlrInputStream source.EffectiveText)
+    lexer.RemoveErrorListeners()
+    [ for token in lexer.GetAllTokens() do
+          if token.Type = SBLexer.Comment then
+              let line = source.LineMap |> Array.tryItem (token.Line - 1) |> Option.defaultValue token.Line
+              let number = source.BasicLineNumbers |> Array.tryItem (line - 1) |> Option.flatten
+              token.Text, { BasicLineNo = number; EditorLineNo = line; Column = token.Column } ]
+
 let parsePreparedSource syntaxChecking (preparedSource: PreparedSource) : Result<IParseTree * AntlrInputStream * string list, ParseError> =
     try
         let inputStream = AntlrInputStream(preparedSource.EffectiveText)
@@ -1657,7 +1668,7 @@ let private parseSourceFile settings =
 
         let! ast = processRecoveredParseToAST preparedSource parseWarnings (parseTree, inputStream) settings.Verbose
         match validateLineSequence ast with
-        | [] -> return (parseTree, inputStream, ast), parseWarnings
+        | [] -> return (parseTree, preparedSource, ast), parseWarnings
         // A tree recovered from syntax errors can have line numbers out of order because of them,
         // so only the syntax errors are reported then.
         | errors ->

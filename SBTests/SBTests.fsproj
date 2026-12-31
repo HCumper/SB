@@ -25,6 +25,7 @@
         <Compile Include="TurboExecutionHarness.fs" />
         <Compile Include="TurboCodegenTests.fs" />
         <Compile Include="GeneratedTurboExecutionTests.fs" />
+        <Compile Include="EmbeddedExtensionsTests.fs" />
         <Compile Include="UtilityTests.fs" />
         <Compile Include="AstVerificationTests.fs" />
         <Compile Include="AstDiagnosticsTests.fs" />

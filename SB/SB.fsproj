@@ -26,6 +26,7 @@
         <Compile Include="HIRPrettyPrinter.fs" />
         <Compile Include="HirCBackend.fs" />
         <Compile Include="HirCSharpBackend.fs" />
+        <Compile Include="EmbeddedExtensions.fs" />
         <Compile Include="HirTurboIrBackend.fs" />
         <Compile Include="Optimization\HirEffects.fs" />
         <Compile Include="Optimization\HirControlFlow.fs" />

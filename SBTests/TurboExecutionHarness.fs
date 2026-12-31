@@ -112,6 +112,8 @@ let private runMachine (rom: byte[] option) (toolkit: Resident list) (maxSteps: 
     // Without a ROM image, RI.EXEC is unsupported and UT.CSTR is approximated.
     let simulated vector index action = if rom.IsNone then hook vector index action
     simulated 0x11Cu 5u (fun _ -> raise (M68kFault "Unsupported ROM arithmetic service RI.EXEC."))
+    // BV.CHRIX makes room on the maths stack, which always has some here.
+    simulated 0x11Au 7u (fun _ -> ok ())
     // UT.CSTR compares the strings at A6+A0 and A6+A1. Comparison type D0.B:
     // bit 0 ignores case, bit 1 compares runs of digits by value. D0 is -1, 0 or 1.
     // An approximation of the ROM's collation, enough for differential tests.

@@ -207,12 +207,26 @@ let private run settings =
     match loadProgramFromInput settings with
     | Error parseError ->
         printParseError parseError
-    | Ok(parseTree, inputStream, ast) ->
+    | Ok(parseTree, source, ast) ->
+        // A REMark %% line names a file of extensions to build into a program for the QL.
+        let embedded, embeddingWarnings, embeddingErrors =
+            if callsToolkits settings.Backend then
+                EmbeddedExtensions.load (Path.GetDirectoryName(Path.GetFullPath settings.InputFileName)) (remarksIn source)
+            else [], [], []
+        embeddingWarnings @ embeddingErrors |> List.iter Console.Error.WriteLine
+        if not embeddingErrors.IsEmpty then 1
+        else
+
+        if settings.Verbose then
+            for extension in embedded do
+                let keywords = String.Join(", ", extension.Keywords)
+                Console.WriteLine($"Building in {extension.Path} ({extension.Code.Length} bytes): {keywords}")
         let extensions =
-            if callsToolkits settings.Backend then settings.Extensions
+            if callsToolkits settings.Backend then
+                embedded |> List.collect _.Keywords |> List.map Types.normalizeIdentifier |> Set.ofList |> Set.union settings.Extensions
             else Set.remove ExtensionNames.anyUndefined settings.Extensions
         let state = runSemanticAnalysisWithExtensions extensions ast
-        logDiagnostics { InputFile = settings.InputFileName; OutputFile = settings.OutputFileName; Verbose = settings.Verbose } (parseTree, inputStream) ast
+        logDiagnostics { InputFile = settings.InputFileName; OutputFile = settings.OutputFileName; Verbose = settings.Verbose } (parseTree, source) ast
         if settings.Verbose then
             printSymbolTable state.SymTab
         if not state.Errors.IsEmpty then
@@ -320,7 +334,7 @@ let private run settings =
                 | "turboir"
                 | "turbo-ir"
                 | "ir" ->
-                    match generateTurboIrWithTarget (fun target -> { target with TurboArguments = settings.TurboArguments }) settings.TurboHirOptimization settings.TurboNativeRegions state hirProgram with
+                    match generateTurboIrWithTarget (fun target -> { target with TurboArguments = settings.TurboArguments; EmbeddedExtensions = embedded }) settings.TurboHirOptimization settings.TurboNativeRegions state hirProgram with
                     | Result.Ok output ->
                         for warning in output.Warnings do
                             Console.Error.WriteLine($"Turbo IR warning: {warning}")
@@ -339,7 +353,7 @@ let private run settings =
                 | "turboexe"
                 | "turbo-exe" ->
                     let taskName = turboTaskName settings.OutputFileName
-                    match generateTurboExecutableWithTarget (fun target -> { target with TurboArguments = settings.TurboArguments }) settings.TurboHirOptimization settings.TurboNativeRegions settings.TurboLocalRegisterAllocation state taskName hirProgram with
+                    match generateTurboExecutableWithTarget (fun target -> { target with TurboArguments = settings.TurboArguments; EmbeddedExtensions = embedded }) settings.TurboHirOptimization settings.TurboNativeRegions settings.TurboLocalRegisterAllocation state taskName hirProgram with
                     | Result.Ok(ir, executable) ->
                         for warning in ir.Warnings do
                             Console.Error.WriteLine($"Turbo IR warning: {warning}")
@@ -389,6 +403,7 @@ Turbo options
   --turbo-arguments / --no-turbo-arguments  Select Turbo or SB parameter rules
   --extensions=<names|file>                 Accept these resident toolkit keywords too
   --extensions=*                            Take every undefined procedure or function as one
+  A line REMark %%%%file,a,b builds an extension file into the program, as in Turbo
   --dump-hir=<prefix>                       Write HIR optimization diagnostics
 
 Example

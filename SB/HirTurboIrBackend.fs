@@ -10,9 +10,9 @@ module HirTurboIrBackend
 //
 // The emitter targets the specification's first conformance level (spec 12):
 // all executable code is threaded/P mode (255), all data is native/N mode (254),
-// with no modules, embedded extensions, ROM array-reference arguments or local
-// WHEN handlers. Choices that are not dictated by the specification are marked
-// "TURBO-IR ASSUMPTION"; SB features with no IR equivalent are marked
+// with no modules, ROM array-reference arguments or local WHEN handlers. Extension
+// files can be built in (spec 9.2). Choices that are not dictated by the specification
+// are marked "TURBO-IR ASSUMPTION"; SB features with no IR equivalent are marked
 // "TURBO-IR GAP" and reported as errors or warnings, never dropped silently.
 //
 // Types follow SuperBASIC and Turbo, not SB's inferred HIR types. A name ending
@@ -45,6 +45,9 @@ type IrOperand =
     /// Byte-counted payload (261 names, 224/227 descriptors): B(count), the bytes, zero
     /// padding so the whole record stays an even number of bytes.
     | Bytes8 of byte[]
+    /// Data of any length (385's extension files): L(length), the bytes, then one zero byte if the
+    /// length is odd.
+    | Blob of byte[]
 
 /// One record of the stream: an instruction and its operands, or a bare label definition.
 /// Comments only annotate the listing; they are not part of the stream.
@@ -135,6 +138,8 @@ type TurboIrOptions = {
     /// Append values and LEN calls whose DIMmed string is allocated at every
     /// occurrence: their records may run without P mode's missing-string check.
     AllocatedStringSites: Set<HirExpr>
+    /// Files of extensions to build into the program, which REMark %% lines name.
+    EmbeddedExtensions: EmbeddedExtensions.EmbeddedExtension list
 }
 
 type TurboIrOutput = {
@@ -178,6 +183,7 @@ let defaultOptions = {
     CertifiedNativeForLoops = Map.empty
     CertifiedMemoryForLoops = Set.empty
     AllocatedStringSites = Set.empty
+    EmbeddedExtensions = []
 }
 
 /// Internal listing annotation consumed by native-region selection. The binary
@@ -345,6 +351,8 @@ module private Op =
     let upString = 259
     let downString = 260
     let romName = 261
+    /// Files of extensions built into the program. Execution passes over them (spec 9.2).
+    let extensionFiles = 385
     let simpleString = 262
     let quickZero = 263
     let storeString = 264
@@ -517,6 +525,11 @@ let serialize (items: IrItem seq) =
                     out.Add(byte bytes.Length)
                     out.AddRange bytes
                     if (bytes.Length + 1) % 2 = 1 then out.Add 0uy
+                | Blob bytes ->
+                    addWord out (bytes.Length >>> 16)
+                    addWord out bytes.Length
+                    out.AddRange bytes
+                    if bytes.Length % 2 = 1 then out.Add 0uy
     out.ToArray()
 
 let private renderText (bytes: byte[]) =
@@ -539,6 +552,7 @@ let private renderOperand opcode operand =
         |> Array.map (fun b -> (int b).ToString("X2", CultureInfo.InvariantCulture))
         |> String.concat " "
         |> sprintf "[%s]"
+    | Blob bytes -> $"[{bytes.Length} bytes]"
 
 /// Renders the stream as one record per line: "opcode operands ; comment" or "label:".
 let formatListing (items: IrItem seq) =
@@ -642,7 +656,7 @@ let decode (bytes: byte[]) : Result<IrItem list, string> =
                         let length = (readWord () <<< 16) ||| readWord ()
                         let payload = readBytes length
                         if length % 2 = 1 then readByte () |> ignore
-                        [ Text16 payload ]
+                        [ Blob payload ]
                     | _ -> failwith $"Unknown opcode {word} at byte {position.Value - 2}."
                 items.Add(Instruction(word, operands, ""))
         Result.Ok(List.ofSeq items)
@@ -1045,6 +1059,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
     let mutable endOfDataLabel: int option = None
     let mutable nextControlLabel = TurboIrLabels.firstControl
     let mutable windowCount = options.WindowCount
+    let embeddedSpellings = EmbeddedExtensions.spellings options.EmbeddedExtensions
     let mutable current = code
 
     let describe = describeSourcePosition
@@ -1846,7 +1861,7 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
             resultType
 
     member private this.WarnIfNotRom(name: string) =
-        if not (qlRomNames.Contains name) then
+        if not (qlRomNames.Contains name || embeddedSpellings.ContainsKey(normalizeIdentifier name)) then
             warn ("rom:" + name) $"'{name}' is not a QL ROM keyword; the compiled program needs a resident extension that provides it."
 
     /// TURBO_V(name) gives the address of a name's vector, which Turbo takes from the name itself
@@ -3131,7 +3146,11 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
         current <- residentNames
         for vector in vectorOrder do
             if vector.Kind = ResidentVector then
-                match this.EncodeText(residentNameSpelling vector.Name, program.Main |> List.tryHead |> Option.map (fun _ -> { BasicLineNo = None; EditorLineNo = 0; Column = 0 }) |> Option.defaultValue { BasicLineNo = None; EditorLineNo = 0; Column = 0 }) with
+                let spelling =
+                    embeddedSpellings
+                    |> Map.tryFind (normalizeIdentifier vector.Name)
+                    |> Option.defaultWith (fun () -> residentNameSpelling vector.Name)
+                match this.EncodeText(spelling, program.Main |> List.tryHead |> Option.map (fun _ -> { BasicLineNo = None; EditorLineNo = 0; Column = 0 }) |> Option.defaultValue { BasicLineNo = None; EditorLineNo = 0; Column = 0 }) with
                 | Some bytes when bytes.Length <= 255 -> opc Op.romName [ Word vector.Id; Bytes8 bytes ] vector.Name
                 | _ -> errors.Add $"Resident routine name '{vector.Name}' cannot be encoded."
 
@@ -3161,6 +3180,8 @@ type private Emitter(options: TurboIrOptions, program: HirProgram) =
                   yield Instruction(Op.retryHere, [], "")
                   yield Instruction(Op.retry1Here, [], "")
                   yield! code
+                  if not options.EmbeddedExtensions.IsEmpty then
+                      yield Instruction(Op.extensionFiles, [ Blob(EmbeddedExtensions.programData options.EmbeddedExtensions) ], "extension files")
                   yield Instruction(Op.jump, [ LabelRef TurboIrLabels.afterLinkage ], "")
                   yield Instruction(Op.fast, [], "")
                   yield LabelDef(TurboIrLabels.linkage, "GLOBAL/EXTERNAL linkage list (empty)")

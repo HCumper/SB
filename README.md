@@ -136,6 +136,8 @@ sb sample sample.generated.cs
 
 ## Toolkit Extensions
 
+A small extension file can be [built into the program](#extensions-built-into-the-program). The rest of this section is about toolkits that are loaded on the QL before the program runs.
+
 QL programs often call procedures and functions that a toolkit adds to SuperBASIC when it is loaded, such as Toolkit II's `FLEN` or the Turbo Toolkit's `SET_PRIORITY`. These resident routines are not part of the program, so SB has to know which names are toolkit keywords.
 
 SB already knows the keywords of the QL ROM, the Turbo Toolkit, Toolkit II and SMSQ/E, including the Pointer Environment, Hotkey System, Window Manager and device drivers. A program can call them without any option. The Turbo Toolkit's are listed in [BuiltIns.fs](SB/BuiltIns.fs), and the others in [ExtensionNames.fs](SB/ExtensionNames.fs).
@@ -186,7 +188,7 @@ How SB treats a name:
 
 Load the toolkit on the QL before running the compiled program. When the program starts, Turbo's runtime looks up each keyword in SuperBASIC's name list and stops with a message such as `MORE is not loaded.` for one it cannot find. The lookup matches upper and lower case exactly. SB writes the names in upper case, as nearly every toolkit defines them, except the Turbo Toolkit's `GetHEAD` and `SetHEAD`.
 
-SB passes arguments to a resident routine as Turbo does:
+SB passes arguments to a resident routine, or one built into the program, as Turbo does:
 
 - The separators `,` `;` `\` `!` and `TO` reach the routine, as in `FLEN(\f$)` or `COPY a$ TO b$`.
 - A numeric variable on its own, an element of a numeric array, or a whole array is passed by reference, so the routine can change it: `GET #3,n(1)`. An expression, `n%+0` included, is a value. Strings are values, elements of a string array included, so a routine that changes one changes a copy. So are the arguments of routines that Turbo's name table gives typed parameters, such as `OPEN` and `SIN`.
@@ -194,6 +196,24 @@ SB passes arguments to a resident routine as Turbo does:
 - A row of an array, or a range of its elements as in `SORT a$(1 TO 5)`, cannot be passed.
 
 Only the `turbo` and `turboir` backends can call toolkit routines. The other backends accept the names, and the interpreter stops with an error when it reaches a call to one. [Turbo's dialect](docs/turbo-dialect.md#toolkit-keywords) has more detail.
+
+### Extensions Built into the Program
+
+A program can carry a small file of extensions with it, so nothing has to be loaded first. As in Turbo, a remark anywhere in the program asks for that:
+
+```text
+240 REMark %%win1_Dev_QStar_movemem_cde,0,12
+```
+
+- After `%%` comes the file's name on the QL. SB looks for the file in the folder of the program and ignores the parts of the name that are not there. This line finds `movemem_cde`, `movemem.cde`, `QStar_movemem_cde`, or `movemem_cde` in a folder `QStar`. Upper and lower case are the same, and the longest name wins.
+- The first number is the offset in the file of start-up code to call before the program runs, or 0 if it has none.
+- The second number is the offset of the table that defines the keywords, the one the file gives to the ROM's `BP.INIT`. In a file made for `LRESPR` it often follows 10 or 12 bytes of code.
+
+SB reads the keywords from the file, so `--extensions` does not need to name them. With verbose output it lists each file with its keywords. A program can have up to eight files.
+
+If SB cannot find a file, it warns and leaves it out. The program then needs its keywords loaded on the QL, and `--extensions` to name them. An offset with no start-up code or keywords at it is an error, because the program would crash. SB does not build in the configuration files that Turbo marks with a first number of 1: it warns and leaves them out.
+
+This is for the `turbo` and `turboir` backends. For the others the line is only a remark.
 
 ## Appsettings
 

@@ -358,6 +358,26 @@ the Turbo Toolkit defines in mixed case (P 11874, 11878).
 Only Turbo's 15 compiler directives (P 11790-11846), such as `TURBO_taskn` and `TURBO_optim`, are
 left out of the program. Any other `TURBO_` name is a call.
 
+### Extension files in the program
+
+`REMark %%win1_movemem_cde,0,12` builds a file of extensions into the program, as Turbo does
+(P 22094-22178). The first number is the offset in the file of code to call when the program starts,
+or 0 for none. The second is the offset of its keyword definitions, the table for `BP.INIT`. Such a
+keyword goes before one of the same name in SuperBASIC's name list. The README describes
+[how SB finds the file](../README.md#extensions-built-into-the-program).
+
+- SB reads the keywords from the file and writes each one as the file spells it, since the runtime
+  compares them byte for byte.
+- A file that SB cannot find, or a line that it cannot read, gives a warning and is left out, as in
+  Turbo. So is a ninth file in Turbo, but SB makes that an error.
+- Turbo checks only that both offsets lie inside the file. SB checks the whole table of keywords, and
+  a wrong offset is an error.
+- With a first number of 1 the file is one of Turbo's `_INS` configuration files. SB does not build
+  these in and gives a warning.
+- The header that some emulators put before a file on the PC is left out.
+
+The `turboir` output holds the files too, in the record that Turbo's parser writes (P 27126-27274).
+
 ## Running a parser built from the source
 
 The source is a configuration template: its settings are `DATA -4444` placeholders after a

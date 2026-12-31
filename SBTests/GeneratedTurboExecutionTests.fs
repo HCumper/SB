@@ -10,20 +10,25 @@ open SBTests.TurboExecutionHarness
 // These tests exercise the real CLI, preprocessing/parsing/semantics/HIR, both Turbo
 // generators, the on-disk QDOS header, and the bundled runtime on the 68000 CPU.
 // Expected text is independent of the old Turbo generator and of the SB interpreter.
-let private withCompiledProgramMode enabled extraArguments extension (source: string) action =
+/// Compiles a program that has other files in its folder, and gives action the exit code, the
+/// messages and the executable, if there is one.
+let compileWithFiles (files: (string * byte[]) list) arguments extension (source: string) action =
     let directory = Path.Combine(Path.GetTempPath(), $"turbo-execution-{Guid.NewGuid():N}")
     Directory.CreateDirectory(directory) |> ignore
     try
         let input = Path.Combine(directory, "program" + extension)
         let output = Path.Combine(directory, "test_exe")
         File.WriteAllText(input, source.Trim() + "\n")
+        for name, contents in files do
+            let path = Path.Combine(directory, name)
+            Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
+            File.WriteAllBytes(path, contents)
         let start = ProcessStartInfo("dotnet")
         start.WorkingDirectory <- directory
         start.UseShellExecute <- false
         start.RedirectStandardOutput <- true
         start.RedirectStandardError <- true
-        let mode = if enabled then "--hir-opt" else "--no-hir-opt"
-        for argument in [ typeof<TurboCodegen.TurboCodegenOutput>.Assembly.Location; input; output; "false"; "turbo"; mode ] @ extraArguments do
+        for argument in [ typeof<TurboCodegen.TurboCodegenOutput>.Assembly.Location; input; output; "false"; "turbo" ] @ arguments do
             start.ArgumentList.Add argument
         use compiler = new Process(StartInfo = start)
         Assert.That(compiler.Start(), Is.True, "Unable to start the SB CLI.")
@@ -34,11 +39,16 @@ let private withCompiledProgramMode enabled extraArguments extension (source: st
             compiler.WaitForExit()
             Assert.Fail("The SB CLI exceeded its 30-second time limit.")
         let diagnostics = stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult()
-        Assert.That(compiler.ExitCode, Is.Zero, $"SB CLI failed: {diagnostics}")
-        Assert.That(File.Exists output, Is.True, "The CLI did not write an executable.")
-        action (File.ReadAllBytes output)
+        action compiler.ExitCode diagnostics (if File.Exists output then Some(File.ReadAllBytes output) else None)
     finally
         Directory.Delete(directory, true)
+
+let private withCompiledProgramMode enabled extraArguments extension (source: string) action =
+    let mode = if enabled then "--hir-opt" else "--no-hir-opt"
+    compileWithFiles [] (mode :: extraArguments) extension source (fun exitCode diagnostics executable ->
+        Assert.That(exitCode, Is.Zero, $"SB CLI failed: {diagnostics}")
+        Assert.That(executable.IsSome, Is.True, "The CLI did not write an executable.")
+        action executable.Value)
 
 let withCompiledProgram extension source action = withCompiledProgramMode true [] extension source action
 

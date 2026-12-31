@@ -391,6 +391,18 @@ let ``the port matches the reference code generator on the spec example`` () =
 let ``the port matches the reference code generator`` (name: string) =
     assertSameAsReference (irOf (programs |> List.find (fun (n, _) -> n = name) |> snd))
 
+/// SB's record of extension files (spec 9.2), of an even, an odd and a long length.
+[<TestCase(4)>]
+[<TestCase(5)>]
+[<TestCase(70000)>]
+let ``the port matches the reference code generator on extension files`` (length: int) =
+    let items = irOf "10 a$=\"abc\":PRINT a$\n20 STOP" |> decode |> Result.defaultWith failwith
+    let files = Instruction(385, [ Blob(Array.init length byte) ], "")
+    let last = items |> List.findIndexBack (function Instruction(220, _, _) -> true | _ -> false)
+    let ir = serialize (List.insertAt (last + 1) files items)
+    Assert.That(decode ir |> Result.defaultWith failwith |> List.contains files, Is.True)
+    assertSameAsReference ir
+
 /// The same program with its body and routines switched to native code (254 after the body label,
 /// 255 before the linkage branch), so the native template, jump and string paths are exercised.
 let private nativeBodyOf (ir: byte[]) =
